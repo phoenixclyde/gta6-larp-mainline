@@ -3,7 +3,7 @@
 **Mainline fork of [larpcity/larp](https://git.larpcity.xyz/larpcity/larp)** (GPL-3.0-or-later) — the GTA6 (Xbox Series, title 1.0.2.1, image `b99f876b74d4a77f…`) Windows runtime.
 Maintained by [phoenixclyde](https://github.com/phoenixclyde). No game files, code or assets are in this repository; you need your own copy of the game.
 
-> **Status banner**: this is a **private working mainline**. Upstream's GitHub repo was taken down on 2026-12-16 (Take-Two DMCA); the canonical upstream is self-hosted at `git.larpcity.xyz`. Keep this repository private unless a deliberate decision to publish is made.
+> **Status banner**: this is the project mainline (public since 2026-12-19 21:06; see `docs/DECISIONS.md` D-008 in the working copy). Upstream's GitHub repo was taken down on 2026-12-16 (Take-Two DMCA); the canonical upstream is self-hosted at `git.larpcity.xyz`. The repo was private until the owner explicitly chose to publish.
 
 ## What is in this mainline (pinned 2026-12-19)
 
@@ -35,9 +35,8 @@ On top, exactly **two local commits**:
 ## Sync with upstream
 
 ```bash
-git remote add larpcity https://git.larpcity.xyz/larpcity/larp.git
-git fetch larpcity main
-git rebase larpcity/main          # our two commits stay on top
+git fetch origin main             # origin = https://git.larpcity.xyz/larpcity/larp.git
+git rebase origin/main            # our two commits stay on top
 # build, then run mainline/scripts/preflight.py before any play test
 ```
 
