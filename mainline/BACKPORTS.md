@@ -84,6 +84,8 @@ Items to evaluate (most are env-switch style on its larp-amd base):
 
 **2026-12-20 03:30 T-015 triage note**: LMB 本窗仅 2 条：`5c6340cd22` = v0.6.3 发布快照（18 文件 +984/-269：`emit/buffer_tests|exchanges|lower.rs`、`perf_flags.rs`、`sort_ray_tiles` 测试等），`309fb14f1f` = v0.6.2 首次整仓快照（300 文件，not-relevant）。我方基线已有 `shadow_ray_tile_sync`/`tiled_shadows`/`fog_tile_bounds`/`buffer_tests`/`perf_flags`，其余视觉项（阴影比较采样器、纹理闪烁、发光头发、白雾、树消失、水面鬼影等）需与 larp-frontier v0.6.3 逐项 diff 后再定；Allan `b31fca6d32` v60 带入同源 v0.6.3 编译器内容，与 B-006 合并同一次 diff（T-120，P3）。
 
+**2026-12-20 04:00 T-120 复核（D-019，`albus/triage-T120-20261220.md`）**：LMB v0.6.3 `5c6340cd22` 的循环退出守卫折叠与本树等价（`lower.rs` folded_latch/latch_next）；perf_flags 三开关本树无此模块；**缺失仅 `group_derived/bounds`（群组索引 LDS 标题上限钳制，`lower.rs:12952-12953`）→ T-122 P3/M**（改 lower.rs 会变 `sources()` 哈希→shader cache 重建）；scan_blocks/LDS reduction 留 evaluate-first。Allan 超集项 grep 0 留档。
+
 ## B-007 · VODKA 0.8.0 other items
 
 - PS5 Pro preset, 120 fps cap, F9 showing real FPS alongside displayed when FG active. Check our `settings.rs` frame-rate choices (our tree currently exposes 15/20/25/30/40/60 in F10; `LARP_FRAME_RATE` env accepts 1..1000 — verify whether 120 via env works on main 6213361c). **Status**: candidate (UX, low risk).
@@ -96,6 +98,8 @@ Items to evaluate (most are env-switch style on its larp-amd base):
 
 **Source**: `github.com/VictoryX-dev/Revive` (original VictoryX line; AMD-first; Tauri launcher; pre-releases on merge). From its README (found 12-19): it found that putting the copy queue behind the host queue caused streaming hitches; default changed to unordered copies (`VICTORYX_PIECES_COPY_UNORDERED`) — A/B average frame **+8–12 %**; LZ4 pack of PSO cache (`VICBLOB2`); `IoRing` DirectStorage.
 **Our action**: compare with our `larp-gpu` copy/submission path (we already have `LARP_OPT_COPY_BATCH=0` on AMD for 0x887A0006 + #2593 barrier skip). The idea = submission ordering/queueing of copy work; read its README/diff to see whether the gain is from ordering or async compute; test as one variable (perf car) after stability. **Priority**: medium-high (fps, independent of ray-query guard). **Status**: candidate.
+
+**2026-12-20 04:00 T-096 评估（D-019，`albus/triage-T096-revive-20261220.md`）**：**already-in-baseline**——ReVive 的 +8–12% 是 ordered vs unordered A/B（jaxe 排序、后被 ReVive `d64150f` 默认反转关闭）；本树 `host.rs:15722-15819` 无 copy→host wait、`copy_queue.Wait` 仅 `host.rs:18076` 几何 tile unmap → 本就 unordered，无收益可移植；**D-014 首候选作废**。附带 `VICBLOB2` LZ4 PSO pack（`blobs.rs:569` 仍 VICBLOB1）/IoRing 缺失 → T-121 P4 evaluate-first。
 
 ## B-009 · Jaxe (JaxeMaster) — AMD RX 6000+ layer with versioned launcher
 
