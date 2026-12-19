@@ -129,3 +129,5 @@
 > **R-08 更新（2026-12-20 04:19）**：离线落码 **T-122** `52ac8a2c`（`lower.rs` `group_derived`+`bounds` 夹取，+162/-9；2 单测 pass，lib 487 pass/2 既有基线失败；Cache: FULL 下次 shader cache 全重建；未入部署 exe，DOING 待实车）。总账 124 项不变：DONE 84、DOING 3、有效 119 → binary **70.6%** / weighted **71.8%**（`R-20261220-08`）。
 
 > **R-09 更新（2026-12-20 04:22）**：关闭 T-095（120fps 可 env 用，UI/UX 项不做）；T-123 评估后降 P3/BLOCKED（Aetos 方案需改返回 Arc + 7 调用点，纯 perf 无实测热点）；`cargo check -p larp --release` rc=0 复核 T-114/T-118/T-122 组合可编译（未重建 exe）。总账 124：DONE 85、DOING 3、有效 119 → binary **71.4%** / weighted **72.7%**（`R-20261220-09`）。
+
+> **R-10 更新（2026-12-20 04:36）**：离线轮：T-084 静态取证完成（`albus/ring-release-recon-20261220.md`：dtor 0 命中已解释=内联于 `0x4F67B10`；真实释放链与 generation 布局；可 hook 6 点；ring 相关性仍待活车）；新增 T-125 活车只计数探针（BLOCKED）；T-083 收口。总账 125：DONE 87、DOING 3、有效 120 → binary **72.5%** / weighted **73.8%**（`R-20261220-10`）。
