@@ -161,3 +161,5 @@ Items to evaluate (most are env-switch style on its larp-amd base):
 | T-099 | 优先级重排（D-014） | 本 triage | DONE | 见 `DECISIONS.md` D-014 |
 
 - **已在基线/明确不移植（不再排期）**：`c21b51c3bb`/`10d6e2ae6e`（上游 #368）、`9eaebdc8d4`/`02c46ad57c`（上游 #454/#441178b1）、`b86717595c`（shadow FastSet）、`9d732b4753`/`5eb2c10b85`（c16059b3）、`38e57bdabf`（3384f9f0）、`64ecb2a40e`（#371/B-004）、`14e5066900`/`d6710c42a0`/`6a180282b7`（13/12 shader 均在 21 guarded）；`eb0b597f03`（job WaitOnAddress 勿移植）、`f0f9529b63`（Wine）、`9719ac4978`/`bee70e658d`/`e4cf540288`（无 mip-bias 采样器功能）、`8f400a64e1`/`61a735b97e`（设计不同）、XeSS/neural/LOOP_TAILS（watch）；tequila 多数 NVIDIA 向 shader/perf、分叉自有模块不适用。
+
+- **2026-12-20 03:41 离线可移植性实测（D-016/D-017）**：T-110/T-112/T-113 不能直接 apply（75,890B/8 文件/50 hunks 5 文件失败；15,130B 依赖不存在的 `card_pool::trim`；26,792B 依赖不存在的 `submitahead.rs`）→ 降 P3/BLOCKED 待重设计；T-114/T-115/T-117 初评保留 TODO；**T-118 已适配落码 `5cd730ca`**（host.rs `queue_progress` 替换 7 处裸 `GetCompletedValue`，`cargo check` pass；未入 087E967E，待独立一车复验）。
