@@ -58,7 +58,7 @@
 | 33 | T-071 | P2 | CANCELLED | P1-5 单变量 LARP_AGILITY=0 | D-011（on-recurrence）：失败分支诊断项取消；挂起复发另立 T 重开 |
 | 34 | T-072 | P2 | CANCELLED | P1-6 降 GPU 压力单变量（upscaler≥balanced / LARP_RT_WHOLE=1 / GI high→medium 择一） | D-011（on-recurrence）：失败分支诊断项取消；挂起复发另立 T 重开 |
 | 35 | T-118 | P3 | DOING | sixseven fence u64::MAX 队列进度校验（主机队列依赖/退役地板不得把 removed fence 当已完成） | 03:40 已适配并 cargo check -p larp-gpu --release rc=0：host.rs 新增 queue_progress()，替换 7 处裸 GetCompletedValue（copy wait/order/诊断 sent/has_flights/flights/geometry tile unmap/relay fetch；本树无 tiles_fence 对应点）；代码提交 5cd730ca（host.rs +19/-14），未入部署 exe 087E967E；实车复验待后续独立一车 |
-| 36 | T-122 | P3 | DOING | LMB v0.6.3 group_derived/bounds：群组索引 LDS 标题上限钳制（本树假设在界内无强制） | 04:10 设计完成：LMB lower.rs 约 +80/-25 + 测试；本树 lower.rs:12952-12953 缺钳制、自有 scratch 在标题 LDS 之后（7463-7513）；上游 frontier 2d1a3881 也无；tequila 544dc3bb55 已有 hash 白名单移植；lower.rs 在 larp_shader::sources()（lib.rs:98）→ 改后 shader cache 键全变需一次性重建；方案=通用默认开（或白名单）+ 单测；下一步落码 |
+| 36 | T-122 | P3 | DOING | LMB v0.6.3 group_derived/bounds：群组索引 LDS 标题上限钳制（本树假设在界内无强制） | 04:22 已落码 52ac8a2c（lower.rs +162/-9）：group_derived（groupId→phi/ALU 闭包，不穿 EXEC 掩码）+ bounds=(标题 LDS dwords, derived)；ds() 对地址寄存器派生自 groupId 的访问逐 dword IULT 夹取，越界读/原子返回 0、写/原子 guard 掉；sub-dword/b32-b128/atomic 路径同 LMB；2 个 group_derived 单测 pass；lib 全套 487 pass/2 fail（两 fail 基线同样复现=既有 GPU warp 问题）；未入部署 exe 087E967E，实车验证待后续车；Cache: FULL（lower.rs 在 sources()→shader cache 全重建） |
 | 37 | T-031 | P3 | TODO | 每日 watch 新版脚本首次自动运行验证（01:17 UTC=09:17 CST） | 待 12-20 09:17 CST 后查 Actions run |
 | 38 | T-084 | P3 | TODO | 真实释放/回收点与对象头 generation 字段取证 | 待开始 |
 | 39 | T-085 | P3 | TODO | generation check 实现（析构 unregister+gen++；prepare/collect/job 校验） | 待开始 |
@@ -152,7 +152,7 @@
 ### 0.3 本轮进度（脚本生成，勿手改）
 
 <!-- PROGRESS:START -->
-Last computed: **2026-12-20 04:10** (by `mainline/scripts/plan_status.py`)
+Last computed: **2026-12-20 04:19** (by `mainline/scripts/plan_status.py`)
 
 - 总事项: 124（有效 119，取消 5）
 - 状态: DONE 84 · DOING 3 · NEXT 0 · TODO 13 · BLOCKED 19 · CANCELLED 5
@@ -172,6 +172,7 @@ Last computed: **2026-12-20 04:10** (by `mainline/scripts/plan_status.py`)
 | R-20261220-05 | 2026-12-20 03:50 | 76/115 | 66.1% (加权 67.0%) | R-05 离线：T-114 适配落码 119856cb(rt.rs 可见性，3/3 单测 pass，未入部署 exe，DOING)；T-115/T-117 评估降 P3/BLOCKED(D-018) |
 | R-20261220-06 | 2026-12-20 04:00 | 82/118 | 69.5% (加权 70.3%) | R-06 离线：T-096 ReVive 已证伪(本树本就不排序)/T-120 评估池收口→新增 T-121/T-122/T-123；T-090/092/093/094/096/120 关闭；T-119 降 BLOCKED；D-019 |
 | R-20261220-07 | 2026-12-20 04:10 | 84/119 | 70.6% (加权 71.8%) | R-07 离线：T-091 BedLarp 评估(7项已在基线，RDNA_FLOAT余位→T-124 env-only)；T-121 VICBLOB2/IoRing 实测收口(缓存175.7MB/154k小文件→不立项)；T-122 LMB bounds 设计完成(DOING)；D-020 |
+| R-20261220-08 | 2026-12-20 04:19 | 84/119 | 70.6% (加权 71.8%) | R-08 离线：T-122 落码 52ac8a2c(lower.rs group_derived+bounds 夹取，+162/-9；2 单测 pass，lib 487/2 既有失败；Cache FULL；未入部署 exe；D-021) |
 <!-- HISTORY:END -->
 
 ### 0.5 总账（唯一台账，按编号）
@@ -300,7 +301,7 @@ Last computed: **2026-12-20 04:10** (by `mainline/scripts/plan_status.py`)
 | T-119 | 移植 | vodka DRED 并发/removal reason、clamp 前 flush、流式纹理 2D read 修复 | P3 | BLOCKED | T-015；166e067792/03bb7da03c/28398694f6/0ed001f0bd/65c272daeb | 03:53 评估：5 补丁均不盲移植——0ed001f0bd 仅 +2 行调用 list.flush_pending_barriers()（本树无该函数，clamp 靠 barriers::Read::widen/Wait::ClampAfter）；65c272daeb 目标 fn read_levels/level_delta（本树 mips.rs 无同名函数，shown_whole 在 complete() 路径）；DRED 三补丁为 host.rs 大改（+137/+208/+39 行，apply 失败；本树 fail 路径 4691 已有 has_dred_report/removal_data，旧 d7baab88/1072b960 已在）→ 降 P3/BLOCKED，DRED 待逐条细核 | 2026-12-20 |
 | T-120 | 移植 | 评估池：Aetos 1.9.6 小项、PANDIK VRAM pack、LMB v0.6.3 diff、Allan v58–60、tequila stall lease | P3 | DONE | T-015；albus/triage-T120-20261220.md | T-120 评估完成：LMB 5c6340cd22 → 仅 group_derived/bounds 缺失（T-122）、scan_blocks/LDS reduction evaluate-first；Aetos 1e85539c83 → 多数已有、仅 texture_layout 缓存缺失（T-123）；PANDIK 全默认关/0 符号不移植；tequila stall lease 本树无 phase1/2 卡顿证据（留 evaluate-first）；Allan 超集项 grep 0（留档 evaluate-first） | 2026-12-20 |
 | T-121 | 移植 | ReVive 附带项：VICBLOB2 LZ4 PSO 缓存压缩 / IoRing DirectStorage 评估（非 fps 主打） | P4 | DONE | T-096；albus/triage-T096-revive-20261220.md | 实测收口（04:05）：本机 Larp-prod cache/pipelines 两 blob 目录 154,205 文件/175.7MB（A: 79,313 文件 91.2MB，其中 VICBLOB1 79,309 文件 74.6MB≈0.94KB/个、VICMAN 4 文件 16.7MB）；小文件 LZ4 收益有限且需加 lz4 依赖+VICBLOB2 迁移 → 不立项。IoRing：本树已有 dstorage HLE（crates/larp-hle/src/modules/dstorage*.rs、cache/dstorage data.bin 2.7GB）→ 不需要 | 2026-12-20 |
-| T-122 | 移植 | LMB v0.6.3 group_derived/bounds：群组索引 LDS 标题上限钳制（本树假设在界内无强制） | P3 | DOING | T-120；LMB 5c6340cd22；albus/design-T122-lmb-group-bounds-20261220.md | 04:10 设计完成：LMB lower.rs 约 +80/-25 + 测试；本树 lower.rs:12952-12953 缺钳制、自有 scratch 在标题 LDS 之后（7463-7513）；上游 frontier 2d1a3881 也无；tequila 544dc3bb55 已有 hash 白名单移植；lower.rs 在 larp_shader::sources()（lib.rs:98）→ 改后 shader cache 键全变需一次性重建；方案=通用默认开（或白名单）+ 单测；下一步落码 | 2026-12-20 |
+| T-122 | 移植 | LMB v0.6.3 group_derived/bounds：群组索引 LDS 标题上限钳制（本树假设在界内无强制） | P3 | DOING | T-120；LMB 5c6340cd22；albus/design-T122-lmb-group-bounds-20261220.md | 04:22 已落码 52ac8a2c（lower.rs +162/-9）：group_derived（groupId→phi/ALU 闭包，不穿 EXEC 掩码）+ bounds=(标题 LDS dwords, derived)；ds() 对地址寄存器派生自 groupId 的访问逐 dword IULT 夹取，越界读/原子返回 0、写/原子 guard 掉；sub-dword/b32-b128/atomic 路径同 LMB；2 个 group_derived 单测 pass；lib 全套 487 pass/2 fail（两 fail 基线同样复现=既有 GPU warp 问题）；未入部署 exe 087E967E，实车验证待后续车；Cache: FULL（lower.rs 在 sources()→shader cache 全重建） | 2026-12-20 |
 | T-123 | 移植 | Aetos 1.9.6 resource::texture_layout 分片缓存（纯 perf，本树无缓存） | P3 | TODO | T-120；Aetos 1e85539c83；albus/triage-T120-20261220.md | evaluate-first P3/S-M：本树 resource.rs:162 texture_layout 每次重建（Texture::new 已归一 mips=0）；需先量热路径收益 | 2026-12-20 |
 | T-124 | 移植 | BedLarp LARP_RDNA_FLOAT 余位（MAX_MIN/LEGACY/FRACT）env-only 一车（不设默认） | P3 | BLOCKED | T-091；albus/triage-T091-bedlarp-20261220.md | 需发车：~275 行；MED3 已有 LARP_FAST_MED3=1；其余位仅 env 试验、绝不设默认（Aetos 实验 shader hang 前例）；等机主开车日 | 2026-12-20 |
 <!-- LEDGER:END -->
