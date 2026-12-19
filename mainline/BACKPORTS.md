@@ -56,15 +56,33 @@ Items to evaluate (most are env-switch style on its larp-amd base):
 - "gated NVIDIA-only paths cleanly for AMD Radeon and Intel Arc GPUs" — no RDNA4-specific fix.
 **Our action**: check which are already in our newer main (`LARP_SUBRENDER_WORKERS`, priority code in `hle`), and whether any FSR-FG pacing fix is missing upstream. **Status**: candidate, low-medium.
 
-## B-006 · larp-more-better (LMB) visual-quality fixes
+## B-006 · larp-more-better (LMB) — visual fixes + build/perf ideas
 
-**Source**: referenced by vodka-rdna 1.4.2 ("Visual-quality fixes from larp-more-better v0.6.3: shadow comparison samplers compare again, less texture shimmer, held settings that caused glowing hair, white fog outdoors, vanishing trees and blocky lamp tiles (`LARP_ULTRA_HOLDS=0`), hair tile shadows, water ghosting and fog fixes") and by VODKA 0.8.0. **Our action**: check if these are already in upstream main (grep docs/BACKPORTS notes); if not, evaluate port. **Status**: candidate (quality).
+**Source**: `github.com/larp-more-better/larp-more-better` (★864; v0.7.0-hotfix2 pre 12-18 10:43Z; stable v0.6.3 12-16 23:01Z; upstream `git.gtahub.st/cuddlyblanket/larp-frontier`). Referenced by vodka-rdna 1.4.2 ("visual-quality fixes from larp-more-better v0.6.3: shadow comparison samplers compare again, less texture shimmer, held settings that caused glowing hair, white fog outdoors, vanishing trees and blocky lamp tiles (`LARP_ULTRA_HOLDS=0`), hair tile shadows, water ghosting and fog fixes") and VODKA 0.8.0.
+**Other ideas**: Fat-LTO + PGO dual-arch build (`larp.exe` x86-64-v3 + `larp-znver5.exe`), "RT pool −42%", hotfix via drop-in zip without recompiling shaders, `lmb.toml` + F10/F9 settings, Native Graphics tab.
+**Our action**: check whether main already has the visual fixes (grep / release notes); if not, evaluate port (GPL-3.0). Build tricks: PGO/LTO we can adopt in our build pipeline. **Status**: candidate (quality/perf).
 
 ## B-007 · VODKA 0.8.0 other items
 
 - PS5 Pro preset, 120 fps cap, F9 showing real FPS alongside displayed when FG active. Check our `settings.rs` frame-rate choices (our tree currently exposes 15/20/25/30/40/60 in F10; `LARP_FRAME_RATE` env accepts 1..1000 — verify whether 120 via env works on main 6213361c). **Status**: candidate (UX, low risk).
 - `LARP_COPY_ENHANCED_BARRIER` (skip COPY-queue GLOBAL enhanced barrier on AMD) — **already in our base (6213361c, from #2593)**. **done**.
 - #6475 shadow query helpers / #3624 FSR 2x pacing via FidelityFX swapchain — **already in base**. **done**.
+
+---
+
+## B-008 · ReVive (VictoryX-dev) — copy-queue reorder (+8–12 % fps) & PSO cache ideas
+
+**Source**: `github.com/VictoryX-dev/Revive` (original VictoryX line; AMD-first; Tauri launcher; pre-releases on merge). From its README (found 12-19): it found that putting the copy queue behind the host queue caused streaming hitches; default changed to unordered copies (`VICTORYX_PIECES_COPY_UNORDERED`) — A/B average frame **+8–12 %**; LZ4 pack of PSO cache (`VICBLOB2`); `IoRing` DirectStorage.
+**Our action**: compare with our `larp-gpu` copy/submission path (we already have `LARP_OPT_COPY_BATCH=0` on AMD for 0x887A0006 + #2593 barrier skip). The idea = submission ordering/queueing of copy work; read its README/diff to see whether the gain is from ordering or async compute; test as one variable (perf car) after stability. **Priority**: medium-high (fps, independent of ray-query guard). **Status**: candidate.
+
+## B-009 · Jaxe (JaxeMaster) — AMD RX 6000+ layer with versioned launcher
+
+**Source**: `github.com/JaxeMaster/Jaxe` (★72; v2026.12.18.7 12-18 07:05Z; manager MrEikka; mirrors `git.gtahub.st/MrEikka/jaxe`). Layer for AMD RX 6000+; version switch + rollback launcher, per-install `jaxe.ini`, shared saves, FasterMP (ex-SixM) multiplayer component; VODKA 0.7.7 credits MrEikka/jaxe (fixes flowed in via ByBogdy).
+**Our action**: scan its changelog for AMD-specific fixes not yet in larpcity main (shader switches / memory). Low priority compared to B-001; keep watched in `upstream-status.md` (**added**). **Status**: candidate.
+
+## B-010 · XSEmu / other runners (watch only)
+
+`zortos293/XSEmu` (★1,694) translates Xbox Series shader machine code → HLSL → DXIL; generic Xbox GDK runner, GTA6 only reaches "world without lighting". Not a source of GTA6-specific fixes for us; **watch only** (added to watcher).
 
 ---
 

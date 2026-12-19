@@ -11,10 +11,13 @@ Maintained for `phoenixclyde/gta6-larp-mainline`. Last manual review: **2026-12-
 | **VGLALALA/vodka-rdna** (GitHub) | releases, README | `https://github.com/VGLALALA/vodka-rdna` | AMD-only fixes: RDNA4 shader guard #349, FSR version option, XeFG 3x/4x |
 | **recompdev/tequila** (GitHub) | releases, CHANGELOG | `https://github.com/recompdev/tequila` | CPU scheduling / pacing fixes (NVIDIA-leaning) |
 | **sanzaru-js/BedLarp** (GitHub) | README / commits | `https://github.com/sanzaru-js/BedLarp` | RX 9000/RDNA4 tuned build (larp-amd 4.6): shader switches, FG async queue |
-| **larp-more-better** (LMB) | releases | see `PROJECTS.md` | visual-quality fixes reused by vodka-rdna 1.4.2 and VODKA 0.8.0 |
+| **larp-more-better** (LMB) | releases | `github.com/larp-more-better/larp-more-better` (upstream `git.gtahub.st/cuddlyblanket/larp-frontier`) | visual-quality fixes reused by vodka-rdna 1.4.2 and VODKA 0.8.0; Fat-LTO/PGO ideas |
+| **JaxeMaster/Jaxe** | releases, README | `github.com/JaxeMaster/Jaxe` | AMD RX 6000+ layer; fixes that flow into VODKA |
+| **VictoryX-dev/Revive** | README, commits | `github.com/VictoryX-dev/Revive` | copy-queue reorder +8–12 % fps, PSO cache (`VICBLOB2`) |
+| **zortos293/XSEmu** | releases | `github.com/zortos293/XSEmu` | generic Xbox GDK runner (watch only) |
 | **larpcitybackup/larp** (GitHub mirror) | repo existence / releases | `https://github.com/larpcitybackup/larp` | backup mirror referenced by upstream README |
 | **AMD release notes** | Adrenalin driver releases | `https://www.amd.com/en/resources/support-articles/release-notes/...` | driver fixes/known issues for RX 9070 XT / RDNA4 / FSR |
-| Community trackers | rankings, new forks | `gta6wiki.wiki`, `cnflarp.app`, `darner.app`, vgtimes/dsogaming/gamegpu | discovery of new projects (see `PROJECTS.md`) |
+| Community trackers | rankings, new forks | `gta6wiki.wiki`（线索 wiki）, `portwatchvi.com` / `portwatch-vi.xyz`, `darner.app` | discovery of new projects (see `PROJECTS.md`). ⚠ `cnflarp.app` 12-19 已 302 跳广告域，不要访问 |
 
 ## Automated watcher
 

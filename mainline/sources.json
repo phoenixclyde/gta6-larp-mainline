@@ -11,9 +11,13 @@
     }
   ],
   "github": [
-    { "id": "vodka", "repo": "skuza-oss/vodka", "role": "active fork; v0.8.0 RDNA4 ray-query guard; issues #2950 #4311 #3993 #4331" },
-    { "id": "vodka-rdna", "repo": "VGLALALA/vodka-rdna", "role": "AMD-focused fork; #349 shader guard, FSR version option, XeFG" },
+    { "id": "vodka", "repo": "skuza-oss/vodka", "role": "most active fork; v0.8.0 RDNA4 ray-query guard; issues #2950 #4311 #3993 #4331" },
+    { "id": "vodka-rdna", "repo": "VGLALALA/vodka-rdna", "role": "AMD-focused fork; #349 shader guard, FSR version option, XeFG 3x/4x" },
     { "id": "tequila", "repo": "recompdev/tequila", "role": "VODKA fork; CPU scheduling / pacing" },
-    { "id": "bedlarp", "repo": "sanzaru-js/BedLarp", "role": "larp-amd 4.6 tuned for RX 9000/RDNA4" }
+    { "id": "lmb", "repo": "larp-more-better/larp-more-better", "role": "LMB fork (larp-frontier upstream); visual/perf fixes reused by VODKA/vodka-rdna" },
+    { "id": "jaxe", "repo": "JaxeMaster/Jaxe", "role": "AMD RX6000+ layer; version rollback launcher; fixes flow into VODKA" },
+    { "id": "revive", "repo": "VictoryX-dev/Revive", "role": "original VictoryX line; copy-queue reorder +8-12% fps, LZ4 PSO cache" },
+    { "id": "xsemu", "repo": "zortos293/XSEmu", "role": "generic Xbox GDK runner (XCL line)" },
+    { "id": "bedlarp", "repo": "sanzaru-js/BedLarp", "role": "larp-amd 4.6 tuned for RX 9000/RDNA4 (shader switches, FG async queue)" }
   ]
 }

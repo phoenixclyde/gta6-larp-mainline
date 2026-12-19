@@ -94,14 +94,17 @@ def watch_github(src, token):
         out["pushed_at"] = j.get("pushed_at") or j.get("updated_at") or ""
         out["default_branch"] = j.get("default_branch", "main")
         out["stars"] = j.get("stargazers_count")
-    j, err = safe(lambda: get_json(api + "/releases?per_page=1", token))
+    j, err = safe(lambda: get_json(api + "/releases?per_page=10", token))
     if err:
         out["errors"].append("releases " + err)
     elif isinstance(j, list) and j:
-        r = j[0]
-        out["version"] = r.get("tag_name", "")
-        out["version_time"] = r.get("published_at", "")
-        out["version_name"] = short(r.get("name", ""))
+        # pick the newest published, non-draft release (API order is not guaranteed)
+        rels = [r for r in j if not r.get("draft")]
+        if rels:
+            r = max(rels, key=lambda x: x.get("published_at") or x.get("created_at") or "")
+            out["version"] = r.get("tag_name", "")
+            out["version_time"] = r.get("published_at") or r.get("created_at") or ""
+            out["version_name"] = short(r.get("name", ""))
     branch = out.get("default_branch", "main")
     j, err = safe(lambda: get_json(api + "/commits?per_page=1&sha=" + branch, token))
     if err:
