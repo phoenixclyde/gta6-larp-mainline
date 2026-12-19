@@ -1,0 +1,74 @@
+{
+  "generated": "2026-12-19T12:10:18Z",
+  "sources": {
+    "bedlarp": {
+      "commit": "2b2bba8e23",
+      "commit_msg": "Merge BedLarp v15 (frame-generation fixes, victory-bogdy picks, larpcity fixes)",
+      "commit_time": "2026-12-12T18:00:35Z",
+      "default_branch": "main",
+      "errors": [],
+      "kind": "github",
+      "name": "sanzaru-js/BedLarp",
+      "pushed_at": "2026-12-12T18:00:39Z",
+      "stars": 1,
+      "url": "https://github.com/sanzaru-js/BedLarp"
+    },
+    "larpcity-larp": {
+      "commit": "6213361c57",
+      "commit_msg": "perf(shader): opt-in float fast paths (IEEE legacy mul, native f16, plain med3) (#325)",
+      "commit_time": "2026-12-19T05:38:33Z",
+      "errors": [],
+      "kind": "gitea",
+      "name": "larpcity/larp (upstream)",
+      "pushed_at": "2026-12-19T06:48:10Z",
+      "url": "https://git.larpcity.xyz/larpcity/larp",
+      "version": "v1.4-rc.2",
+      "version_time": "2026-12-16T22:00:53Z"
+    },
+    "tequila": {
+      "commit": "7c09631b53",
+      "commit_msg": "0.4.3: credit Toxik for T-pose testing and Devcloud for the ASI mod clash",
+      "commit_time": "2026-12-19T03:20:31Z",
+      "default_branch": "main",
+      "errors": [],
+      "kind": "github",
+      "name": "recompdev/tequila",
+      "pushed_at": "2026-12-19T03:27:24Z",
+      "stars": 229,
+      "url": "https://github.com/recompdev/tequila",
+      "version": "v0.4.3",
+      "version_name": "Tequila v0.4.3",
+      "version_time": "2026-12-19T03:27:29Z"
+    },
+    "vodka": {
+      "commit": "da4549a766",
+      "commit_msg": "chore(release): release v0.8.1",
+      "commit_time": "2026-12-19T05:07:21Z",
+      "default_branch": "main",
+      "errors": [],
+      "kind": "github",
+      "name": "skuza-oss/vodka",
+      "pushed_at": "2026-12-19T05:31:05Z",
+      "stars": 14438,
+      "url": "https://github.com/skuza-oss/vodka",
+      "version": "v0.8.1",
+      "version_name": "VODKA v0.8.1",
+      "version_time": "2026-12-19T05:31:10Z"
+    },
+    "vodka-rdna": {
+      "commit": "18569b68ae",
+      "commit_msg": "Merge pull request #364 from VGLALALA/sting/awesome-ride-irq9uc",
+      "commit_time": "2026-12-19T09:28:12Z",
+      "default_branch": "main",
+      "errors": [],
+      "kind": "github",
+      "name": "VGLALALA/vodka-rdna",
+      "pushed_at": "2026-12-19T09:56:20Z",
+      "stars": 601,
+      "url": "https://github.com/VGLALALA/vodka-rdna",
+      "version": "v1.4.2",
+      "version_name": "v1.4.2 — faster AMD shaders, RDNA 4 ray-query crash fix, visual-quality fixes, pipelines prepared before launc",
+      "version_time": "2026-12-19T03:04:14Z"
+    }
+  }
+}

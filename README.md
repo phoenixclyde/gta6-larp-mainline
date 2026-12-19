@@ -1,3 +1,5 @@
+> **gta6-larp-mainline (phoenixclyde fork)** — mainline snapshot of upstream `6213361c` + AMD native-Windows defaults + `LARP_WINDOW_AT`; tracking of other GTA6 projects and backports lives in [`MAINLINE.md`](MAINLINE.md) and [`mainline/`](mainline/). Upstream retained below.
+
 # LarpCity (`larp`)
 
 [![CI](https://github.com/larpcitybackup/larp/actions/workflows/ci.yml/badge.svg)](https://github.com/larpcitybackup/larp/actions/workflows/ci.yml)

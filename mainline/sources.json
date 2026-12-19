@@ -1,0 +1,19 @@
+{
+  "updated": "2026-12-19",
+  "gitea": [
+    {
+      "id": "larpcity-larp",
+      "name": "larpcity/larp (upstream)",
+      "base": "https://git.larpcity.xyz",
+      "repo": "larpcity/larp",
+      "branch": "main",
+      "role": "mainline base"
+    }
+  ],
+  "github": [
+    { "id": "vodka", "repo": "skuza-oss/vodka", "role": "active fork; v0.8.0 RDNA4 ray-query guard; issues #2950 #4311 #3993 #4331" },
+    { "id": "vodka-rdna", "repo": "VGLALALA/vodka-rdna", "role": "AMD-focused fork; #349 shader guard, FSR version option, XeFG" },
+    { "id": "tequila", "repo": "recompdev/tequila", "role": "VODKA fork; CPU scheduling / pacing" },
+    { "id": "bedlarp", "repo": "sanzaru-js/BedLarp", "role": "larp-amd 4.6 tuned for RX 9000/RDNA4" }
+  ]
+}
