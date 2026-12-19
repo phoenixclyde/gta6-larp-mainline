@@ -1,5 +1,5 @@
 {
-  "generated": "2026-12-19T12:10:18Z",
+  "generated": "2026-12-19T12:13:55Z",
   "sources": {
     "bedlarp": {
       "commit": "2b2bba8e23",
@@ -49,7 +49,7 @@
       "kind": "github",
       "name": "skuza-oss/vodka",
       "pushed_at": "2026-12-19T05:31:05Z",
-      "stars": 14438,
+      "stars": 14442,
       "url": "https://github.com/skuza-oss/vodka",
       "version": "v0.8.1",
       "version_name": "VODKA v0.8.1",

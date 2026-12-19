@@ -135,10 +135,16 @@ def main():
         s = watch_github(src, token)
         snap[src["id"]] = s
 
+    # If one source failed this run (rate limit, timeout), keep the previous values
+    # for the fields we could not read, so a transient error never looks like a change.
     for sid, s in snap.items():
         p = prev.get(sid) or {}
-        keys = ("version", "version_time", "commit", "commit_time", "pushed_at")
-        if p and any(p.get(k) != s.get(k) for k in keys):
+        for k in ("version", "version_time", "version_name", "commit", "commit_time",
+                  "commit_msg", "pushed_at", "stars", "default_branch"):
+            if not s.get(k) and p.get(k):
+                s[k] = p[k]
+                s["stale"] = True
+        if p and any(p.get(k) != s.get(k) for k in ("version", "version_time", "commit", "commit_time", "pushed_at")):
             changed.append((sid, s))
 
     doc = {"generated": now, "sources": snap}

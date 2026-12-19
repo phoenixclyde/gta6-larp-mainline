@@ -1,8 +1,13 @@
 # Upstream status (auto-generated)
 
-Generated: **%s** by `mainline/scripts/upstream_watch.py` (workflow `mainline-upstream-watch`). Do not edit by hand.
+Generated: **2026-12-19T12:13:55Z** by `mainline/scripts/upstream_watch.py` (workflow `mainline-upstream-watch`). Do not edit by hand.
 
-No changes since previous snapshot.
+## CHANGED since previous snapshot
+
+- **skuza-oss/vodka**: version `?` → `v0.8.1`, commit `?` → `da4549a766` (2026-12-19T05:07:21Z)
+- **VGLALALA/vodka-rdna**: version `?` → `v1.4.2`, commit `?` → `18569b68ae` (2026-12-19T09:28:12Z)
+- **recompdev/tequila**: version `?` → `v0.4.3`, commit `?` → `7c09631b53` (2026-12-19T03:20:31Z)
+- **sanzaru-js/BedLarp**: version `?` → `?`, commit `?` → `2b2bba8e23` (2026-12-12T18:00:35Z)
 
 | Project | Latest version | Version time | Latest commit | Commit time | Commit |
 |---|---|---|---|---|---|
