@@ -1974,6 +1974,11 @@ struct Lower<'a> {
     gone_slot: Option<u32>,
     /// This thread's dword of those (made in the entry block).
     gone_own: Option<V>,
+    /// The title's LDS dwords and the IR values derived from the group id:
+    /// LDS accesses whose address register value is one of these are clamped
+    /// to the title's dwords per dword (out-of-bounds reads give 0, writes
+    /// drop; LMB v0.6.3 `bounds`, GPL-3.0).
+    bounds: Option<(u32, HashSet<Value>)>,
     /// Per IR block: every lane runs it ([`all_lane_blocks`]); with `left` only.
     every: &'a Option<Vec<bool>>,
     /// Each [`Atom::QuadLive`] as its kill's branch takes it ([`Self::quad_live`]), and
@@ -4760,6 +4765,35 @@ pub(super) fn own_loop_blocks(st: &Structured) -> Option<Vec<bool>> {
     Some(blocks)
 }
 
+/// IR values derived from `Input::GroupId`: the group id itself, phi results
+/// that take one, and scalar/vector ALU results (not lane masks) read from one
+/// (LMB v0.6.3 `group_derived`, GPL-3.0). Group-indexed LDS accesses past the
+/// title's allocation follow the console's rule: reads give 0, writes drop.
+pub(super) fn group_derived(p: &Program, io: &Io) -> HashSet<Value> {
+    let mut found: HashSet<Value> =
+        io.inputs.iter().filter(|(_, i)| matches!(i, Input::GroupId(_))).map(|&(v, _)| v).collect();
+    let mask = |r: Reg| matches!(r, Reg::S(EXEC) | Reg::S(127));
+    let mut before = 0;
+    while !found.is_empty() && found.len() != before {
+        before = found.len();
+        for blk in &p.blocks {
+            for phi in &blk.phis {
+                if phi.args.iter().any(|a| found.contains(a)) {
+                    found.insert(phi.value);
+                }
+            }
+            for inst in &blk.insts {
+                if matches!(inst.fields, Fields::Sop { .. } | Fields::Valu(_))
+                    && inst.reads.iter().any(|&(r, v)| !mask(r) && found.contains(&v))
+                {
+                    found.extend(inst.writes.iter().filter(|&&(r, _)| !mask(r)).map(|&(_, v)| v));
+                }
+            }
+        }
+    }
+    found
+}
+
 /// Per IR block: the lanes of a quad are in it together, all of them or none, so quad reads
 /// there see the whole quad. No per-lane branch whose lanes can differ within a quad
 /// separates the block from the entry: branches on uniform conditions, those the wave takes
@@ -7327,6 +7361,7 @@ impl<'a> Lower<'a> {
         let mut alike: Option<super::alike::Alike> = None;
         let mut batch_slots: Option<(u32, u32)> = None;
         let mut gone_slot: Option<u32> = None;
+        let mut bounds: Option<(u32, HashSet<Value>)> = None;
         if let StageIo::Cs(cs) = x.native.io {
             s.threads = Some(cs.threads);
             s.lds_dwords = cs.lds_bytes() / 4;
@@ -7334,6 +7369,10 @@ impl<'a> Lower<'a> {
             let own_barriers = super::by_hash::current_lowering().own_barriers;
             if let Some(own) = own_barriers {
                 s.lds_dwords = s.lds_dwords.min(own);
+            }
+            let derived = group_derived(p, x.io);
+            if !derived.is_empty() && s.lds_dwords > 0 {
+                bounds = Some((s.lds_dwords, derived));
             }
             // each host wave on its own, with no barrier but the console's ([`super::by_hash::OWN_BARRIERS`])
             let own_barriers = own_barriers.is_some() && LOCAL_WAVES.get();
@@ -7741,6 +7780,7 @@ impl<'a> Lower<'a> {
             wavewise,
             gone_slot,
             gone_own: None,
+            bounds,
             span: None,
             live_guards: HashMap::new(),
             float_modes: &fixed.float_modes,
@@ -12949,9 +12989,19 @@ impl<'a> Lower<'a> {
             Some(g) if IDLE_LDS_READS.get() && name.starts_with("ds_read") => Some(g),
             _ => None,
         };
-        // shortcut: LDS addresses are taken as dword-aligned and in bounds
-        // (out-of-bounds console accesses read 0 and drop writes).
-        let dword = |l: &mut Self, bytes: u32| -> V {
+        // A group-indexed LDS address in a program that derives it from the group id is clamped
+        // to the title's allocation: out-of-bounds console accesses read 0 and drop writes,
+        // and our scratch slots lie right after the title's dwords (LMB v0.6.3 `bounds`,
+        // GPL-3.0).
+        let title = match (&self.bounds, addr) {
+            (Some((title, derived)), Some(Operand::Vector { reg, .. }))
+                if inst.read(Reg::V(*reg)).is_some_and(|v| derived.contains(&v)) =>
+            {
+                Some(*title)
+            }
+            _ => None,
+        };
+        let dword = |l: &mut Self, bytes: u32| -> (V, Option<V>) {
             let c = l.cur;
             let o = l.s.m.i32(bytes);
             let at = l.s.m.bin(c, Bin::Add, a, o);
@@ -12961,8 +13011,25 @@ impl<'a> Lower<'a> {
                 let z = l.s.m.i32(0);
                 index = l.s.m.select(c, g, index, z);
             }
+            let inside = title.map(|t| {
+                let (k, z) = (l.s.m.i32(t), l.s.m.i32(0));
+                let inside = l.s.m.cmp(c, pred::IULT, index, k);
+                index = l.s.m.select(c, inside, index, z);
+                inside
+            });
             let lds = l.s.lds();
-            l.s.m.element(c, lds, index)
+            (l.s.m.element(c, lds, index), inside)
+        };
+        let kept = |l: &mut Self, x: V, inside: Option<V>| match inside {
+            Some(inside) => {
+                let z = l.s.m.i32(0);
+                l.s.m.select(l.cur, inside, x, z)
+            }
+            None => x,
+        };
+        let within = |l: &mut Self, inside: Option<V>| match (guard, inside) {
+            (Some(g), Some(inside)) => Some(l.s.m.bin(l.cur, Bin::And, g, inside)),
+            (g, inside) => g.or(inside),
         };
         let width = |n: &str| match n.rsplit('_').next() {
             Some("b64") => 2,
@@ -12996,7 +13063,7 @@ impl<'a> Lower<'a> {
                 || name.ends_with("_d16_hi")
         });
         if let Some(bits) = sub {
-            let p = dword(self, offset);
+            let (p, inside) = dword(self, offset);
             let o = self.s.m.i32(offset);
             let at = self.s.m.bin(c, Bin::Add, a, o);
             let three = self.s.m.i32(3);
@@ -13006,6 +13073,7 @@ impl<'a> Lower<'a> {
             if name.starts_with("ds_read") {
                 let reg = dst_reg.ok_or("an LDS read result")?;
                 let w = self.s.m.load(c, p);
+                let w = kept(self, w, inside);
                 let x = self.s.m.bin(c, Bin::LShr, w, sh);
                 let x = if base.contains("_i") {
                     let k = self.s.m.i32(32 - bits);
@@ -13048,7 +13116,8 @@ impl<'a> Lower<'a> {
                 let ones = self.s.m.i32(u32::MAX);
                 let keep = self.s.m.bin(c, Bin::Xor, m, ones);
                 use super::bitcode::Rmw;
-                let at = self.begin_guarded(guard);
+                let write = within(self, inside);
+                let at = self.begin_guarded(write);
                 self.s.m.atomic(self.cur, Rmw::And, p, keep);
                 self.s.m.atomic(self.cur, Rmw::Or, p, x);
                 self.end_guarded(at, &[]);
@@ -13067,8 +13136,9 @@ impl<'a> Lower<'a> {
             let mut n = 0;
             for (off, w) in elements {
                 for k in 0..w {
-                    let p = dword(self, off + 4 * k);
+                    let (p, inside) = dword(self, off + 4 * k);
                     let x = self.s.m.load(self.cur, p);
+                    let x = kept(self, x, inside);
                     self.write(inst, Reg::V(reg + n), x, guard);
                     n += 1;
                 }
@@ -13101,9 +13171,19 @@ impl<'a> Lower<'a> {
                     stores.push((off + 4 * k as u32, x));
                 }
             }
+            if title.is_some() {
+                for (off, x) in stores {
+                    let (p, inside) = dword(self, off);
+                    let write = within(self, inside);
+                    let at = self.begin_guarded(write);
+                    self.s.m.store(self.cur, p, x);
+                    self.end_guarded(at, &[]);
+                }
+                return Ok(());
+            }
             let at = self.begin_guarded(guard);
             for (off, x) in stores {
-                let p = dword(self, off);
+                let (p, _) = dword(self, off);
                 self.s.m.store(self.cur, p, x);
             }
             self.end_guarded(at, &[]);
@@ -13139,7 +13219,16 @@ impl<'a> Lower<'a> {
             Some((_, v)) => self.i32_of(v).unwrap_or(self.s.m.i32(0)),
             None => self.s.m.i32(0),
         };
-        let p = dword(self, offset);
+        let (p, inside) = dword(self, offset);
+        let outside = match (guard, inside) {
+            (Some(g), Some(_)) => {
+                let lost = kept(self, outside, inside);
+                self.s.m.select(self.cur, g, lost, outside)
+            }
+            (None, Some(_)) => kept(self, outside, inside),
+            _ => outside,
+        };
+        let guard = within(self, inside);
         if let Some(max) = match op.as_str() {
             "max_f32" => Some(true),
             "min_f32" => Some(false),
@@ -22425,6 +22514,70 @@ pub(crate) fn f16_bits_rne_model(x: u32, ftz: bool) -> u32 {
     let nan = ((a >> 13) | 0x200).wrapping_add(F16_RNE_K.wrapping_sub(0x38000));
     let h = if a > 0x7F80_0000 { nan } else { h };
     h.wrapping_add(((x >> 16) & 0x8000).wrapping_add(F16_RNE_K.wrapping_neg()))
+}
+
+#[cfg(test)]
+mod group_derived_tests {
+    use super::group_derived;
+    use crate::gfx10::{Encoding, Fields, Instruction, Valu, Words};
+    use crate::io::{Input, Io};
+    use crate::ir::{Block, Exit, Inst, Phi, Program, Reg, Value};
+
+    fn valu_inst(reads: Vec<(Reg, Value)>, writes: Vec<(Reg, Value)>) -> Inst {
+        Inst {
+            machine: Instruction { offset: 0, encoding: Encoding::Vop2, opcode: 0, words: Words::empty() },
+            fields: Fields::Valu(Valu::default()),
+            reads,
+            writes,
+        }
+    }
+
+    fn io_with_group_id(g: Value) -> Io {
+        Io { inputs: vec![(g, Input::GroupId(0))], interps: Vec::new(), exports: Vec::new(), initialized_sgprs: None }
+    }
+
+    #[test]
+    fn group_id_propagates_through_alu_and_phis_but_not_unrelated_values_or_masks() {
+        let (g, t, a, b, p, q, m) =
+            (Value(1), Value(2), Value(3), Value(4), Value(5), Value(6), Value(7));
+        let insts = vec![
+            // a = ALU(g, EXEC): the EXEC read must not spread the mark.
+            valu_inst(vec![(Reg::S(4), g), (Reg::S(126), Value(99))], vec![(Reg::V(0), a)]),
+            // b = ALU(t): a thread id is not group derived.
+            valu_inst(vec![(Reg::V(1), t)], vec![(Reg::V(1), b)]),
+            // m = ALU(a) writing a lane mask is not spread to later readers.
+            valu_inst(vec![(Reg::V(0), a)], vec![(Reg::S(126), m)]),
+            // q = ALU(p): p is a phi taking a and b.
+            valu_inst(vec![(Reg::V(2), p)], vec![(Reg::V(3), q)]),
+        ];
+        let program = Program {
+            wave64: false,
+            vgprs: 4,
+            blocks: vec![Block {
+                offset: 0,
+                preds: Vec::new(),
+                phis: vec![Phi { reg: Reg::V(2), value: p, args: vec![a, b] }],
+                insts,
+                exit: Exit::End,
+            }],
+            inputs: Vec::new(),
+        };
+        let found = group_derived(&program, &io_with_group_id(g));
+        assert!(found.contains(&g));
+        assert!(found.contains(&a));
+        assert!(found.contains(&p));
+        assert!(found.contains(&q));
+        assert!(!found.contains(&t));
+        assert!(!found.contains(&b));
+        assert!(!found.contains(&m));
+    }
+
+    #[test]
+    fn no_group_input_derives_nothing() {
+        let program = Program { wave64: false, vgprs: 1, blocks: Vec::new(), inputs: Vec::new() };
+        let io = Io { inputs: Vec::new(), interps: Vec::new(), exports: Vec::new(), initialized_sgprs: None };
+        assert!(group_derived(&program, &io).is_empty());
+    }
 }
 
 #[cfg(test)]
