@@ -28,8 +28,8 @@
 | 3 | T-025 | P0 | DONE | 权威调优方案任务总账机制：T-编号/状态/优先级队列/每轮完成%/plan_status.py 校验 + AGENTS 铁律13 | docs/TUNING-PLAN.md §0；mainline/scripts/plan_status.py；覆盖审计报告 |
 | 4 | T-026 | P0 | DONE | 全项目所有轮次对话与工作覆盖审计（用户消息提取、W-115 映射、五条要求逐项核对） | albus/audit-all-rounds-*.md；docs/AUDIT-20261220-PLAN-COVERAGE.md |
 | 5 | T-030 | P0 | DONE | 全项目审计报告 REVIEW-20261220（02:00）+ 上轮审计修复推送（4e8bf2b5、ea7d7ef5） | albus/REVIEW-20261220-全面审计与方案评估.md §7；STATUS §10 |
-| 6 | T-075 | P1 | NEXT | 下一车实车验证新门禁逻辑（单变量硬门/fps 门 median≥25/VOID-RING/post pid 路径+日志时效/周期+finally 归档） | 待下一车（并入 T-077 P2-1 60 cap；新基线 087E967E 首启冷编译 ~27min）；需机主在场操作；car_gate pre READY 已备 |
-| 7 | T-109 | P1 | TODO | rebase 基线 087E967E 实车复验（并入下一车 P2-1 60 cap；新 exe 首启冷编译 ~27min） | 待机主在场发车（car_gate pre/post/watch 75min） |
+| 6 | T-075 | P1 | BLOCKED | 下一车实车验证新门禁逻辑（单变量硬门/fps 门 median≥25/VOID-RING/post pid 路径+日志时效/周期+finally 归档） | 机主 03:21 令今天暂不开车；下个开车日优先，与 T-109/T-077（P2-1 60 cap）同车；新基线 087E967E 首启冷编译 ~27min；car_gate pre READY 已备 |
+| 7 | T-109 | P1 | BLOCKED | rebase 基线 087E967E 实车复验（并入下一车 P2-1 60 cap；新 exe 首启冷编译 ~27min） | 机主 03:21 令今天暂不开车；下个开车日与 T-075/T-077 同车复验 |
 | 8 | T-013 | P1 | DONE | thirdparty 提交级跟踪：thirdparty_watch.py + sources.json 13 repo + --add 随发现随加入 | mainline/scripts/thirdparty_watch.py；mainline/sources.json；TRACKING |
 | 9 | T-014 | P1 | DONE | thirdparty 首扫截断修复（per_page=50 单页→分页/详情错误不前进/state 后写/并发）+ 重扫 622 条 | commit 4e8bf2b5；TRACKING；albus/thirdparty-rescan-20261220.log |
 | 10 | T-061 | P1 | DONE | 阶段0 生产基线构建与部署：B57E32E4（6213361c+AMD默认+WINDOW_AT）→ Larp-prod | STATUS §2/§3；TUNING-PLAN §3 |
@@ -43,106 +43,117 @@
 | 18 | T-100 | P1 | DONE | 上游 rebase：origin/main 08d3ea9956（#454），本地 6213361c 落后 68 提交 | 已完成（D-012）：rebase 12 提交无冲突（含 #371/#412/#372/#373/#347 等 68 提交、无 ring UAF 修复）；新 HEAD 0cdb4947 已强推 github（保护开启前） |
 | 19 | T-101 | P1 | DONE | rebase 后重建 exe + 部署 + preflight/门禁 pre（新基线 087E967E 替换 B57E32E4） | 重建 1m45s → 35,860,992B sha256 087E967E…246E；--help rc0/无探针；部署 Larp-prod；preflight OK + pre READY；备份 larp-prod-087E967E.exe；发车复验→T-109 |
 | 20 | T-068 | P1 | CANCELLED | P1-3（+LARP_BYTE_VIEWS=0；标题页中断）——按 D-011 取消，不续跑 | D-011（03:13 自主决策）：取消；user.ps1 已回退 B0；car_gate pre READY（diff=0）；CARS P1-3；logs/archive/20261220-014239-pid22888/ |
-| 21 | T-015 | P2 | TODO | thirdparty 622 条代码提交逐条 triage 并入 BACKPORTS（原 152 条重点清单不完整） | 待逐条：mainline/thirdparty-commits.md |
-| 22 | T-077 | P2 | TODO | P2-1 帧率 30→60 cap（LARP_FRAME_RATE=60 / frame_rate=60） | 下一车（与 T-075/T-109 同车验证）；需机主在场发车 |
-| 23 | T-078 | P2 | TODO | P2-2 upscaler_mode=ultra quality → native（base 不掉破 30） | 待开始 |
-| 24 | T-079 | P2 | TODO | P2-3 upscaler_sharpening 0.2–0.4（主观） | 待开始 |
-| 25 | T-080 | P2 | TODO | P2-4 frame_generation=2x（frame_generator=fsr, fsr_fg_version=3.1；条件 base≥45） | 待开始 |
-| 26 | T-081 | P2 | TODO | P2-5 frame_generator=mvfg 2x–6x（自研，画质目检） | 待开始 |
-| 27 | T-019 | P2 | DONE | GitHub Actions 自托管 runner 缺失导致假排队（CI pending / Release integrity queued）处理 | D-013：8 个继承 workflow 已 disabled_manually（API 204）；3 个 queued/pending runs 已取消；仅 mainline-upstream-watch active |
-| 28 | T-020 | P2 | DONE | main 分支保护开启（当前未保护，无认证 API 401 不可查） | D-013：PUT 200 / GET 复核 enforce_admins=true、allow_force_pushes=false、allow_deletions=false；无 required checks（直推仍可） |
-| 29 | T-070 | P2 | CANCELLED | P1-4 单变量 LARP_SHADER_REPLACE=0 | D-011（on-recurrence）：失败分支诊断项取消；挂起复发另立 T 重开 |
-| 30 | T-071 | P2 | CANCELLED | P1-5 单变量 LARP_AGILITY=0 | D-011（on-recurrence）：失败分支诊断项取消；挂起复发另立 T 重开 |
-| 31 | T-072 | P2 | CANCELLED | P1-6 降 GPU 压力单变量（upscaler≥balanced / LARP_RT_WHOLE=1 / GI high→medium 择一） | D-011（on-recurrence）：失败分支诊断项取消；挂起复发另立 T 重开 |
-| 32 | T-031 | P3 | TODO | 每日 watch 新版脚本首次自动运行验证（01:17 UTC=09:17 CST） | 待 12-20 09:17 CST 后查 Actions run |
-| 33 | T-074 | P3 | TODO | 过门后单变量试 LARP_OPT_COPY_BATCH 回默认(on)（验证新 main #2593） | 待开始 |
-| 34 | T-076 | P3 | TODO | B0 归因补算：隔离 LARP_COMMITTED_GUARD=1 单独贡献（P1-2c 为 guard+texture_detail 两变量合取） | 待评估（记录为已知边界） |
-| 35 | T-084 | P3 | TODO | 真实释放/回收点与对象头 generation 字段取证 | 待开始 |
-| 36 | T-085 | P3 | TODO | generation check 实现（析构 unregister+gen++；prepare/collect/job 校验） | 待开始 |
-| 37 | T-086 | P3 | TODO | 槽复用单测 | 待开始 |
-| 38 | T-087 | P3 | TODO | 2–3 小时 soak 验证（含 ring 不复发判据） | 待开始 |
-| 39 | T-089 | P3 | TODO | B-001 剩余：补 34 个未守卫 compute shader 的 LARP_COMMITTED_GUARD #ifdef | 待评估（仅需默认生效/复发时） |
-| 40 | T-090 | P3 | TODO | B-002 vodka-rdna #349：12 个替换 shader hit-test 顺序 | 待 triage（v1.5.0-pre.1 说明已看） |
-| 41 | T-091 | P3 | TODO | B-003 BedLarp：shader switches + FG async queue | 待评估 |
-| 42 | T-092 | P3 | TODO | B-004 VODKA/vodka-rdna small wins（含 Jaxe #345 draw-record pool null-write 20k→40k） | 待 triage；622 条重扫后需补全 |
-| 43 | T-093 | P3 | TODO | B-005 tequila：CPU scheduling / pacing | 待评估 |
-| 44 | T-094 | P3 | TODO | B-006 LMB：visual fixes + build/perf ideas | 待评估 |
-| 45 | T-095 | P3 | TODO | B-007 VODKA 0.8.0 other items | 待评估 |
-| 46 | T-096 | P3 | TODO | B-008 ReVive：copy-queue reorder（声称 +8–12% fps）与 PSO cache 思路 | 待评估（review 建议升 Phase2 首要代码候选） |
-| 47 | T-099 | P3 | TODO | Backport 优先级重排（review 建议：B-008 升首要、B-001 降 medium、B-004 补证）并入 D-006 | 待机主确认/记入 DECISIONS |
-| 48 | T-010 | P3 | DONE | 证据备份与归档：exe B57E32E4 备份、settings/user.ps1 备份、P1-3 日志归档 | albus/larp-prod-B57E32E4.exe；logs/archive/20261220-014239-pid22888/ |
-| 49 | T-011 | P3 | DONE | 上游 watch：upstream_watch.py + GitHub Actions 每日快照 + 03:53 手动刷新（CHANGED 3） | mainline/scripts/upstream_watch.py；mainline/upstream-status.md |
-| 50 | T-033 | P3 | DONE | 文档漂移清理（VERDICTS V-015 过时、RUNBOOK §5 push 写法、PROJECTS 复查时间等） | 已修：RUNBOOK push 改 HEAD:main + 上游同步改 merge；VERDICTS V-015 注记过时；PROJECTS/TRACKING 复查时间 03:25 |
-| 51 | T-054 | P3 | DONE | GPU 挂起类（0x887A0006/WATCHDOG 0x141）归因与 DRED 解读（含 P1-1 重发 22:42） | CARS P1-1重发；DIAGNOSTICS §2；VERDICTS；WATCHDOG-2242.dmp |
-| 52 | T-058 | P3 | DONE | title ring UAF chain A/B/C 归因与 RVA/释放点证据链（诊断部分） | VERDICTS；RING-PROBE-DESIGN；CARS；payload1-chains.md |
-| 53 | T-088 | P3 | DONE | B-001 test-first：LARP_COMMITTED_GUARD=1 已在 P1-2c 过门验证 | CARS P1-2c；BACKPORTS B-001 2026-12-20 update |
-| 54 | T-104 | P3 | DONE | 上游/三方新快照复核（vodka-rdna v1.5.0-pre.1、Jaxe v2026.12.19.1、larpcity #454） | 已完成：CHANGED 3 复核；larpcity 08d3ea9956（#371 已随 D-012 纳入）；PROJECTS/BACKPORTS/TRACKING 已更新 |
-| 55 | T-073 | P3 | CANCELLED | P1-7 VODKA 0.8.1 对照车（可选） | D-011：可选对照项取消（D-010 翻转条件触发时可重开） |
-| 56 | T-032 | P4 | TODO | 工作区根残留归档清理（*.vsix 约 170MB、vsman.bin、vsix_list.json、scan.py、comments2568.txt、issues.txt） | 待归档（不删；移入 albus/ 或背书） |
-| 57 | T-082 | P4 | TODO | 若 JMGO 回 720p 的配置分支（SSAA / 720p+FSR4，先 preflight） | 待开始 |
-| 58 | T-083 | P4 | TODO | 其余 [untested] 画质项评估（不一键 ultra） | 待开始 |
-| 59 | T-097 | P4 | TODO | B-009 Jaxe：AMD RX 6000+ layer（观察/可借鉴） | watch |
-| 60 | T-098 | P4 | TODO | B-010 XSEmu / 其它 runner（watch only） | watch |
-| 61 | T-102 | P4 | TODO | 上游 #2568/#6615/更新核查与邮箱线索持续跟踪（新评论/版本） | 持续；12-20 快照 larpcity 08d3ea9956（#454）未提 ring |
-| 62 | T-103 | P4 | TODO | 新第三方项目随发现随 --add 入 sources.json（无定时发现） | 持续；--add 机制就绪 |
-| 63 | T-105 | P4 | TODO | thirdparty digest 历史保留策略（当前每次 changed 重写，靠 git 历史） | 待评估是否 append-only 归档 |
-| 64 | T-001 | P4 | DONE | 自建工具链（MSVC 14.44+DXC+SDK 10.0.28000；albus/toolchain/env.ps1；cargo 坑）支撑本地构建 | albus/toolchain/env.ps1；STATUS §2 |
-| 65 | T-002 | P4 | DONE | 生产/取证分离；独立部署目录真复制（禁硬链接；硬链接穿透事故已断链修复） | DECISIONS D-004；RUNBOOK §2；break_cache_hardlinks.py；STATUS §10 |
-| 66 | T-003 | P4 | DONE | 取证 exe 备份不混生产（CA140A78 取证版；旧稳定 82357EAC 不动） | STATUS §3；HISTORY-INDEX |
-| 67 | T-004 | P4 | DONE | per-app 音频路由：仅 Larp-prod→JMGO，系统全局默认不动（误改全局已回滚） | albus/route_app_audio.py；MEMORY 音频条；car_gate pre 两项检查 |
-| 68 | T-005 | P4 | DONE | 发车安全踩坑固化：Safe Mode 自动接管 / auto_move / wallpaper64（LARP_SAFE_MODE=0、wincheck、发车检查清单） | MEMORY；RUNBOOK；albus/wincheck.py |
-| 69 | T-008 | P4 | DONE | fps/GPU wait 10s CSV 监控器（fps_monitor.py；过门后继续采样） | albus/fps_monitor.py；fps_*.csv；CARS |
-| 70 | T-009 | P4 | DONE | 窗口验收与 preflight 工具链（wincheck.py / preflight.py / display_modes.py / LARP_WINDOW_AT=577ec8c8） | albus/wincheck.py；gta6-larp-mainline/scripts/preflight.py；STATUS §2 |
-| 71 | T-012 | P4 | DONE | 建立 GitHub 仓 phoenixclyde/gta6-larp-mainline + mainline 镜像 + daily workflow | STATUS §1；.github/workflows/mainline-upstream-watch.yml |
-| 72 | T-016 | P4 | DONE | GitHub 仓库 public（D-008） | DECISIONS D-008；STATUS §1 |
-| 73 | T-017 | P4 | DONE | 分支治理：删本地 main；mainline 唯一工作分支；push github HEAD:main；不建本地 main | AGENTS 铁律6；STATUS §1；README |
-| 74 | T-018 | P4 | DONE | 文档权威/镜像机制（D-007 + sync_to_repo.py；公开仓路径脱敏） | DECISIONS D-007；gta6-larp-mainline/scripts/sync_to_repo.py；4e8bf2b5 |
-| 75 | T-021 | P4 | DONE | 权威调优方案制定（TUNING-PLAN-20261219 → docs/TUNING-PLAN.md） | docs/TUNING-PLAN.md；albus/TUNING-PLAN-20261219.md |
-| 76 | T-022 | P4 | DONE | D-010 不换 VODKA 为基底：VODKA 仅作 backport 来源 + 对照车 | DECISIONS D-010；STATUS §1 |
-| 77 | T-023 | P4 | DONE | WorkBuddy UI 分支绑定实测（space_folders 绑 prod-wt 才显示徽标；Worktree 开关避开） | memory 12-19 21:38；STATUS §1 |
-| 78 | T-024 | P4 | DONE | prod-wt 交接提示词 handoff-prompt-prod-wt.md + verify_handoff_paths 校验 | albus/handoff-prompt-prod-wt.md；verify_handoff_paths.py |
-| 79 | T-027 | P4 | DONE | 记忆/流水治理：AGENTS 铁律 6/11/12、MEMORY 压缩、check_memory Luhn 误报修复 | AGENTS；MEMORY；smart-memory-agent/scripts/check_memory.py |
-| 80 | T-028 | P4 | DONE | 系统侧决策：不把 TdrDelay 当修复（D-003）、不升级驱动作 Phase1 前置（D-009，实测已 5009）、不装 OptiScaler/AFMF、页文件不动 | DECISIONS；VERDICTS V-011 |
-| 81 | T-029 | P4 | DONE | wallpaper64 关闭与自启管理（preflight/car_gate 检查项） | RUNBOOK；preflight.py |
-| 82 | T-034 | P4 | DONE | 校验器误报处理（S7-009）：check_memory 银行卡误报修复（存档槽位过 Luhn；加首字符+白名单+selftest，0 错误）；误建空目录 12-12-13 核实不存在 | smart-memory-agent/scripts/check_memory.py --selftest；项目校验 0 错误 |
-| 83 | T-035 | P4 | DONE | 备份/回滚流程文档化（RUNBOOK 回滚表与 exe 备份路径） | RUNBOOK；STATUS §2/§3 |
-| 84 | T-036 | P4 | DONE | 机主授权：上游沟通不必逐次请示、可直接推；口径以陈述事实为主（S1-063/S1-084） | memory 12-11 01:27；12-15 01:14；本总账 |
-| 85 | T-037 | P4 | DONE | 文件/路径命名使用英文字符（S1-018）；异常先自行修复再反馈（S1-022） | memory 12-07 22:25；本总账 |
-| 86 | T-038 | P4 | DONE | 环境授权：UAC 已关闭，可直接用管理员权限操作（S1-125） | memory 12-19 02:04；本总账 |
-| 87 | T-039 | P4 | DONE | 机主放权：自主判断并执行下一步（S7-027/S7-028，12-20 02:32） | memory 12-20；本总账 |
-| 88 | T-040 | P4 | DONE | 跨项目偏好：Docker 镜像用南大源（S5-003；属 166/open-webui 异题会话，已入用户级 MEMORY） | 用户级 MEMORY「本机工具」；非本项目范围，仅登记 |
-| 89 | T-041 | P4 | DONE | 全轮次其余用户偏好/礼貌用语/异题小会话（S2/S3/S4/S6 等）不构成本项目工作（审计豁免，见覆盖报告 §4） | audit-all-rounds-user-messages-20261220.md §3-§4 |
-| 90 | T-042 | P4 | DONE | 早期启动器崩溃诊断与 4.6.x/v1.3.0 调参（12-07~12-09 多车/配置试验：stream_budget/1440p/DRED/COPY_BATCH/amd_leave_out/存档等） | albus/ANALYSIS-崩溃全貌-20261209.md；memory 12-07~12-09 |
-| 91 | T-043 | P4 | DONE | 蓝屏族归因（0x1a/0x3b/0xA/0x1000007e、大镖客对照、壁纸嫌疑、推翻旧结论；12-15 机主「不要再问」结案） | albus/UPDATE-20261212-蓝屏定论与v131.md；REVIEW-复盘-20261211.md；memory 12-15 23:09 |
-| 92 | T-044 | P4 | DONE | 上游 #2568 根因跟踪与评论上报（credential 修复后 POST 201；二轮 payload1/2） | albus/UPSTREAM-REPORT-2568.md；UPSTREAM-ROUND2-该发什么.md |
-| 93 | T-045 | P4 | DONE | umbrella #6615 事实评论/纠错/坐标聚集/证据 payload3–6（12-15） | albus/payload*-6615*.md；analyze_location_cluster.py；cluster_frames.py |
-| 94 | T-046 | P4 | DONE | 版本引入评估：v1.3.0 / v1.3.1 / v1.4-rc.1 / v1.4-rc.2 / v1.4 | albus/UPDATE-V14-20261214.md；UPDATE-20261217-rc2.md |
-| 95 | T-047 | P4 | DONE | 自修可行性评估（12-14 工具链、c79dee8b 打错靶；结论不建议现在动手） | albus/SELF-FIX-FEASIBILITY-20261214.md；SELF-FIX-FIRST-STEP-20261214.md |
-| 96 | T-048 | P4 | DONE | DMCA 451 下架事件、封锁范围核查与 Gitea 迁移/补救方案（12-16） | albus/DMCA-UPDATE-20261216.md；RESCUE-PLAN-20261216.md |
-| 97 | T-049 | P4 | DONE | VODKA 同 bug 对照（#2950/#1071）与「是否无解」定案（12-17） | albus/VODKA-HAS-OUR-BUG-20261217.md；VERDICT-IS-IT-UNFIXABLE-20261217.md |
-| 98 | T-050 | P4 | DONE | 跨项目对照 / UMA 架构 / 逐项目复审 / 竞品调研（12-13~12-19） | CROSS-PROJECT-ANALYSIS；UMA-ARCH-ANALYSIS；PER-PROJECT-REVIEW；projects-research.md |
-| 99 | T-051 | P4 | DONE | 取证/历史分支准备（larp-src 切 84fcbca → larp-amd-local → probe-b3-82da929b） | albus/larp-src；STATUS §1；HISTORY-INDEX |
-| 100 | T-052 | P4 | DONE | 取证探针 v1（84fcbca 护栏+探针）与 12-19 前 5 车（ring chain A/B/C、host State::bind、amdxc64） | CARS 12-19 表；CRASH-STATE-BIND-20261219.md；RING-PROBE-DESIGN-20261219.md |
-| 101 | T-053 | P4 | DONE | 取证探针 v2（4 挂点计数/下界；CA140A78）与 19:03 挂起车（0x141 硬重启） | RING-PROBE-DESIGN-20261219.md；CARS 车6；WATCHDOG-20261219-1918.dmp |
-| 102 | T-055 | P4 | DONE | amdxc64 编译崩归因（12-19 14:53 车） | CARS 车4；DIAGNOSTICS |
-| 103 | T-056 | P4 | DONE | BugCheck 0x139 LIST_ENTRY 归因（P1-2 重发死机；显存超预算+refused 2.6TB；KB5077179 口径） | CARS P1-2重发；122026-17859-01.dmp；memory 12-20 |
-| 104 | T-057 | P4 | DONE | Rust 线程栈溢出归因（P1-2b；未命名线程、dump 不可写） | CARS P1-2b；memory 12-20 |
-| 105 | T-059 | P4 | DONE | 驱动实测 5009 与文档统一更正（原记 2010） | HARDWARE.md；TUNING-PLAN；4e8bf2b5 |
-| 106 | T-060 | P4 | DONE | 上游修复定位：#2593 LARP_COPY_ENHANCED_BARRIER、#6475、#3624 已在新基线 | CODE-READ-VERDICT-20261216.md；TUNING-PLAN §3 |
-| 107 | T-106 | P4 | DONE | 权威文档体系搭建（STATUS/CARS/TUNING/RUNBOOK/DIAGNOSTICS/BACKPORTS/DECISIONS/VERDICTS/TRACKING/PROJECTS/GLOSSARY/HARDWARE/HISTORY-INDEX） | gta6-larp-mainline/docs/ |
-| 108 | T-107 | P4 | DONE | 历史报告索引 HISTORY-INDEX 维护 | docs/HISTORY-INDEX.md |
-| 109 | T-108 | P4 | DONE | 公开仓 README / MAINLINE 状态同步 | albus/prod-wt/README.md；MAINLINE.md |
+| 21 | T-110 | P2 | TODO | placed texture 随 pager unmap 驱逐（LARP_PLACED_UNMAP_EVICT=0 兜底；VRAM 泄漏） | port-candidate（resource.rs:3616/:3910 append-only 仍在）；BACKPORTS 622 triage；待适配+一车 |
+| 22 | T-112 | P2 | TODO | B-005b cardmem OOM 应急回收 + 单次重试（Adapted from LMB v0.7.0） | 待移植（映射 texheap::keep_empty(0)/mips::trim_kept）+ 一车验证 |
+| 23 | T-113 | P2 | TODO | freed view slots 两阶段退役 / presents 队列修正 | evaluate-first（slotfree.rs 现 FRAMES=3/LIMIT 65_536；UAF/崩溃类） |
+| 24 | T-114 | P2 | TODO | trace 不绑未提交列表构建 AS | evaluate-first（rt.rs 无 host-list/submitted 跟踪；device removal 类） |
+| 25 | T-115 | P2 | TODO | paging wait heartbeat | evaluate-first（residency.rs 无 heartbeat；VRAM 压力卡死类） |
+| 26 | T-117 | P2 | TODO | Aetos 窄化 legacy buffer 屏障 / Fat LTO 构建对比 | evaluate-first（list.rs:2065-2070 退化 UAV_BARRIER；Cargo.toml:74 lto=thin） |
+| 27 | T-077 | P2 | BLOCKED | P2-1 帧率 30→60 cap（LARP_FRAME_RATE=60 / frame_rate=60） | 机主 03:21 令今天暂不开车；下一开车日首车（与 T-075/T-109 同车） |
+| 28 | T-078 | P2 | BLOCKED | P2-2 upscaler_mode=ultra quality → native（base 不掉破 30） | 需发车；等机主开车日（排在 P2-1 之后） |
+| 29 | T-079 | P2 | BLOCKED | P2-3 upscaler_sharpening 0.2–0.4（主观） | 需发车+目检；等机主开车日 |
+| 30 | T-080 | P2 | BLOCKED | P2-4 frame_generation=2x（frame_generator=fsr, fsr_fg_version=3.1；条件 base≥45） | 需发车；条件=Phase 2 稳+base≥45；等机主开车日 |
+| 31 | T-081 | P2 | BLOCKED | P2-5 frame_generator=mvfg 2x–6x（自研，画质目检） | 需发车+画质目检；等机主开车日 |
+| 32 | T-111 | P2 | BLOCKED | B-005a subrender workers 5→8/auto（env-only test-first：LARP_SUBRENDER_WORKERS=auto） | 需发车（等机主开车日）；subrender.rs 已有实现（默认 BUILT=5） |
+| 33 | T-116 | P2 | BLOCKED | Aetos 真硬件 Async Compute 队列 | 需一车 A/B（等机主开车日）；queues.rs:79 COMPUTE_TYPE=DIRECT、allocators.rs:89 |
+| 34 | T-015 | P2 | DONE | thirdparty 622 条代码提交逐条 triage 并入 BACKPORTS（原 152 条重点清单不完整） | T-015 完成：三分诊 313+256+53=622（albus/triage-*.md）；结果写入 BACKPORTS「622 条提交级 triage」；新候选 T-110..T-120 |
+| 35 | T-019 | P2 | DONE | GitHub Actions 自托管 runner 缺失导致假排队（CI pending / Release integrity queued）处理 | D-013：8 个继承 workflow 已 disabled_manually（API 204）；3 个 queued/pending runs 已取消；仅 mainline-upstream-watch active |
+| 36 | T-020 | P2 | DONE | main 分支保护开启（当前未保护，无认证 API 401 不可查） | D-013：PUT 200 / GET 复核 enforce_admins=true、allow_force_pushes=false、allow_deletions=false；无 required checks（直推仍可） |
+| 37 | T-070 | P2 | CANCELLED | P1-4 单变量 LARP_SHADER_REPLACE=0 | D-011（on-recurrence）：失败分支诊断项取消；挂起复发另立 T 重开 |
+| 38 | T-071 | P2 | CANCELLED | P1-5 单变量 LARP_AGILITY=0 | D-011（on-recurrence）：失败分支诊断项取消；挂起复发另立 T 重开 |
+| 39 | T-072 | P2 | CANCELLED | P1-6 降 GPU 压力单变量（upscaler≥balanced / LARP_RT_WHOLE=1 / GI high→medium 择一） | D-011（on-recurrence）：失败分支诊断项取消；挂起复发另立 T 重开 |
+| 40 | T-031 | P3 | TODO | 每日 watch 新版脚本首次自动运行验证（01:17 UTC=09:17 CST） | 待 12-20 09:17 CST 后查 Actions run |
+| 41 | T-084 | P3 | TODO | 真实释放/回收点与对象头 generation 字段取证 | 待开始 |
+| 42 | T-085 | P3 | TODO | generation check 实现（析构 unregister+gen++；prepare/collect/job 校验） | 待开始 |
+| 43 | T-086 | P3 | TODO | 槽复用单测 | 待开始 |
+| 44 | T-087 | P3 | TODO | 2–3 小时 soak 验证（含 ring 不复发判据） | 待开始 |
+| 45 | T-089 | P3 | TODO | B-001 剩余：补 34 个未守卫 compute shader 的 LARP_COMMITTED_GUARD #ifdef | 待评估（仅需默认生效/复发时） |
+| 46 | T-090 | P3 | TODO | B-002 vodka-rdna #349：12 个替换 shader hit-test 顺序 | 待 triage（v1.5.0-pre.1 说明已看） |
+| 47 | T-091 | P3 | TODO | B-003 BedLarp：shader switches + FG async queue | 待评估 |
+| 48 | T-092 | P3 | TODO | B-004 VODKA/vodka-rdna small wins（含 Jaxe #345 draw-record pool null-write 20k→40k） | 待 triage；622 条重扫后需补全 |
+| 49 | T-093 | P3 | TODO | B-005 tequila：CPU scheduling / pacing | 待评估 |
+| 50 | T-094 | P3 | TODO | B-006 LMB：visual fixes + build/perf ideas | 待评估 |
+| 51 | T-095 | P3 | TODO | B-007 VODKA 0.8.0 other items | 待评估 |
+| 52 | T-096 | P3 | TODO | B-008 ReVive：copy-queue reorder（声称 +8–12% fps）与 PSO cache 思路 | 待评估（review 建议升 Phase2 首要代码候选） |
+| 53 | T-118 | P3 | TODO | sixseven fence u64::MAX 队列进度校验 | port-candidate P3（host.rs:12143 等裸比较；只影响已 TDR 退出路径；+16/-6） |
+| 54 | T-119 | P3 | TODO | vodka DRED 并发/removal reason、clamp 前 flush、流式纹理 2D read 修复 | P3 小改/诊断（host.rs 已有 d7baab88/1072b960；indirect.rs 有 wait 无 flush；mips.rs 无该逻辑） |
+| 55 | T-120 | P3 | TODO | 评估池：Aetos 1.9.6 小项、PANDIK VRAM pack、LMB v0.6.3 diff、Allan v58–60、tequila stall lease | P3 evaluate-first（见 BACKPORTS 622 triage 节与 albus/triage-*.md） |
+| 56 | T-074 | P3 | BLOCKED | 过门后单变量试 LARP_OPT_COPY_BATCH 回默认(on)（验证新 main #2593） | 需发车（单变量）；等机主开车日 |
+| 57 | T-076 | P3 | BLOCKED | B0 归因补算：隔离 LARP_COMMITTED_GUARD=1 单独贡献（P1-2c 为 guard+texture_detail 两变量合取） | 需发车对照（单变量）；等机主开车日（非急） |
+| 58 | T-010 | P3 | DONE | 证据备份与归档：exe B57E32E4 备份、settings/user.ps1 备份、P1-3 日志归档 | albus/larp-prod-B57E32E4.exe；logs/archive/20261220-014239-pid22888/ |
+| 59 | T-011 | P3 | DONE | 上游 watch：upstream_watch.py + GitHub Actions 每日快照 + 03:53 手动刷新（CHANGED 3） | mainline/scripts/upstream_watch.py；mainline/upstream-status.md |
+| 60 | T-033 | P3 | DONE | 文档漂移清理（VERDICTS V-015 过时、RUNBOOK §5 push 写法、PROJECTS 复查时间等） | 已修：RUNBOOK push 改 HEAD:main + 上游同步改 merge；VERDICTS V-015 注记过时；PROJECTS/TRACKING 复查时间 03:25 |
+| 61 | T-054 | P3 | DONE | GPU 挂起类（0x887A0006/WATCHDOG 0x141）归因与 DRED 解读（含 P1-1 重发 22:42） | CARS P1-1重发；DIAGNOSTICS §2；VERDICTS；WATCHDOG-2242.dmp |
+| 62 | T-058 | P3 | DONE | title ring UAF chain A/B/C 归因与 RVA/释放点证据链（诊断部分） | VERDICTS；RING-PROBE-DESIGN；CARS；payload1-chains.md |
+| 63 | T-088 | P3 | DONE | B-001 test-first：LARP_COMMITTED_GUARD=1 已在 P1-2c 过门验证 | CARS P1-2c；BACKPORTS B-001 2026-12-20 update |
+| 64 | T-099 | P3 | DONE | Backport 优先级重排（review 建议并入 D-006）→ D-014 | D-014：B-008 首 → T-110（VRAM）→ T-111/T-112（CPU）→ T-116/T-117（GPU评估）→ P3；B-004 关闭；B-001 降 P3；B-009/B-010 watch |
+| 65 | T-104 | P3 | DONE | 上游/三方新快照复核（vodka-rdna v1.5.0-pre.1、Jaxe v2026.12.19.1、larpcity #454） | 已完成：CHANGED 3 复核；larpcity 08d3ea9956（#371 已随 D-012 纳入）；PROJECTS/BACKPORTS/TRACKING 已更新 |
+| 66 | T-073 | P3 | CANCELLED | P1-7 VODKA 0.8.1 对照车（可选） | D-011：可选对照项取消（D-010 翻转条件触发时可重开） |
+| 67 | T-083 | P4 | TODO | 其余 [untested] 画质项评估（不一键 ultra） | 待开始 |
+| 68 | T-097 | P4 | TODO | B-009 Jaxe：AMD RX 6000+ layer（观察/可借鉴） | watch |
+| 69 | T-098 | P4 | TODO | B-010 XSEmu / 其它 runner（watch only） | watch |
+| 70 | T-102 | P4 | TODO | 上游 #2568/#6615/更新核查与邮箱线索持续跟踪（新评论/版本） | 持续；12-20 快照 larpcity 08d3ea9956（#454）未提 ring |
+| 71 | T-103 | P4 | TODO | 新第三方项目随发现随 --add 入 sources.json（无定时发现） | 持续；--add 机制就绪 |
+| 72 | T-082 | P4 | BLOCKED | 若 JMGO 回 720p 的配置分支（SSAA / 720p+FSR4，先 preflight） | 条件触发（JMGO 回 720p）；需发车验证 |
+| 73 | T-001 | P4 | DONE | 自建工具链（MSVC 14.44+DXC+SDK 10.0.28000；albus/toolchain/env.ps1；cargo 坑）支撑本地构建 | albus/toolchain/env.ps1；STATUS §2 |
+| 74 | T-002 | P4 | DONE | 生产/取证分离；独立部署目录真复制（禁硬链接；硬链接穿透事故已断链修复） | DECISIONS D-004；RUNBOOK §2；break_cache_hardlinks.py；STATUS §10 |
+| 75 | T-003 | P4 | DONE | 取证 exe 备份不混生产（CA140A78 取证版；旧稳定 82357EAC 不动） | STATUS §3；HISTORY-INDEX |
+| 76 | T-004 | P4 | DONE | per-app 音频路由：仅 Larp-prod→JMGO，系统全局默认不动（误改全局已回滚） | albus/route_app_audio.py；MEMORY 音频条；car_gate pre 两项检查 |
+| 77 | T-005 | P4 | DONE | 发车安全踩坑固化：Safe Mode 自动接管 / auto_move / wallpaper64（LARP_SAFE_MODE=0、wincheck、发车检查清单） | MEMORY；RUNBOOK；albus/wincheck.py |
+| 78 | T-008 | P4 | DONE | fps/GPU wait 10s CSV 监控器（fps_monitor.py；过门后继续采样） | albus/fps_monitor.py；fps_*.csv；CARS |
+| 79 | T-009 | P4 | DONE | 窗口验收与 preflight 工具链（wincheck.py / preflight.py / display_modes.py / LARP_WINDOW_AT=577ec8c8） | albus/wincheck.py；gta6-larp-mainline/scripts/preflight.py；STATUS §2 |
+| 80 | T-012 | P4 | DONE | 建立 GitHub 仓 phoenixclyde/gta6-larp-mainline + mainline 镜像 + daily workflow | STATUS §1；.github/workflows/mainline-upstream-watch.yml |
+| 81 | T-016 | P4 | DONE | GitHub 仓库 public（D-008） | DECISIONS D-008；STATUS §1 |
+| 82 | T-017 | P4 | DONE | 分支治理：删本地 main；mainline 唯一工作分支；push github HEAD:main；不建本地 main | AGENTS 铁律6；STATUS §1；README |
+| 83 | T-018 | P4 | DONE | 文档权威/镜像机制（D-007 + sync_to_repo.py；公开仓路径脱敏） | DECISIONS D-007；gta6-larp-mainline/scripts/sync_to_repo.py；4e8bf2b5 |
+| 84 | T-021 | P4 | DONE | 权威调优方案制定（TUNING-PLAN-20261219 → docs/TUNING-PLAN.md） | docs/TUNING-PLAN.md；albus/TUNING-PLAN-20261219.md |
+| 85 | T-022 | P4 | DONE | D-010 不换 VODKA 为基底：VODKA 仅作 backport 来源 + 对照车 | DECISIONS D-010；STATUS §1 |
+| 86 | T-023 | P4 | DONE | WorkBuddy UI 分支绑定实测（space_folders 绑 prod-wt 才显示徽标；Worktree 开关避开） | memory 12-19 21:38；STATUS §1 |
+| 87 | T-024 | P4 | DONE | prod-wt 交接提示词 handoff-prompt-prod-wt.md + verify_handoff_paths 校验 | albus/handoff-prompt-prod-wt.md；verify_handoff_paths.py |
+| 88 | T-027 | P4 | DONE | 记忆/流水治理：AGENTS 铁律 6/11/12、MEMORY 压缩、check_memory Luhn 误报修复 | AGENTS；MEMORY；smart-memory-agent/scripts/check_memory.py |
+| 89 | T-028 | P4 | DONE | 系统侧决策：不把 TdrDelay 当修复（D-003）、不升级驱动作 Phase1 前置（D-009，实测已 5009）、不装 OptiScaler/AFMF、页文件不动 | DECISIONS；VERDICTS V-011 |
+| 90 | T-029 | P4 | DONE | wallpaper64 关闭与自启管理（preflight/car_gate 检查项） | RUNBOOK；preflight.py |
+| 91 | T-032 | P4 | DONE | 工作区根残留归档清理（*.vsix 约 170MB、vsman.bin、vsix_list.json、scan.py、comments2568.txt、issues.txt） | 已归档：10 文件移入 albus/_root-residue-20261220/（MANIFEST.txt；未删）；根目录现仅 .workbuddy/AGENTS/README/albus/gta6-larp-mainline |
+| 92 | T-034 | P4 | DONE | 校验器误报处理（S7-009）：check_memory 银行卡误报修复（存档槽位过 Luhn；加首字符+白名单+selftest，0 错误）；误建空目录 12-12-13 核实不存在 | smart-memory-agent/scripts/check_memory.py --selftest；项目校验 0 错误 |
+| 93 | T-035 | P4 | DONE | 备份/回滚流程文档化（RUNBOOK 回滚表与 exe 备份路径） | RUNBOOK；STATUS §2/§3 |
+| 94 | T-036 | P4 | DONE | 机主授权：上游沟通不必逐次请示、可直接推；口径以陈述事实为主（S1-063/S1-084） | memory 12-11 01:27；12-15 01:14；本总账 |
+| 95 | T-037 | P4 | DONE | 文件/路径命名使用英文字符（S1-018）；异常先自行修复再反馈（S1-022） | memory 12-07 22:25；本总账 |
+| 96 | T-038 | P4 | DONE | 环境授权：UAC 已关闭，可直接用管理员权限操作（S1-125） | memory 12-19 02:04；本总账 |
+| 97 | T-039 | P4 | DONE | 机主放权：自主判断并执行下一步（S7-027/S7-028，12-20 02:32） | memory 12-20；本总账 |
+| 98 | T-040 | P4 | DONE | 跨项目偏好：Docker 镜像用南大源（S5-003；属 166/open-webui 异题会话，已入用户级 MEMORY） | 用户级 MEMORY「本机工具」；非本项目范围，仅登记 |
+| 99 | T-041 | P4 | DONE | 全轮次其余用户偏好/礼貌用语/异题小会话（S2/S3/S4/S6 等）不构成本项目工作（审计豁免，见覆盖报告 §4） | audit-all-rounds-user-messages-20261220.md §3-§4 |
+| 100 | T-042 | P4 | DONE | 早期启动器崩溃诊断与 4.6.x/v1.3.0 调参（12-07~12-09 多车/配置试验：stream_budget/1440p/DRED/COPY_BATCH/amd_leave_out/存档等） | albus/ANALYSIS-崩溃全貌-20261209.md；memory 12-07~12-09 |
+| 101 | T-043 | P4 | DONE | 蓝屏族归因（0x1a/0x3b/0xA/0x1000007e、大镖客对照、壁纸嫌疑、推翻旧结论；12-15 机主「不要再问」结案） | albus/UPDATE-20261212-蓝屏定论与v131.md；REVIEW-复盘-20261211.md；memory 12-15 23:09 |
+| 102 | T-044 | P4 | DONE | 上游 #2568 根因跟踪与评论上报（credential 修复后 POST 201；二轮 payload1/2） | albus/UPSTREAM-REPORT-2568.md；UPSTREAM-ROUND2-该发什么.md |
+| 103 | T-045 | P4 | DONE | umbrella #6615 事实评论/纠错/坐标聚集/证据 payload3–6（12-15） | albus/payload*-6615*.md；analyze_location_cluster.py；cluster_frames.py |
+| 104 | T-046 | P4 | DONE | 版本引入评估：v1.3.0 / v1.3.1 / v1.4-rc.1 / v1.4-rc.2 / v1.4 | albus/UPDATE-V14-20261214.md；UPDATE-20261217-rc2.md |
+| 105 | T-047 | P4 | DONE | 自修可行性评估（12-14 工具链、c79dee8b 打错靶；结论不建议现在动手） | albus/SELF-FIX-FEASIBILITY-20261214.md；SELF-FIX-FIRST-STEP-20261214.md |
+| 106 | T-048 | P4 | DONE | DMCA 451 下架事件、封锁范围核查与 Gitea 迁移/补救方案（12-16） | albus/DMCA-UPDATE-20261216.md；RESCUE-PLAN-20261216.md |
+| 107 | T-049 | P4 | DONE | VODKA 同 bug 对照（#2950/#1071）与「是否无解」定案（12-17） | albus/VODKA-HAS-OUR-BUG-20261217.md；VERDICT-IS-IT-UNFIXABLE-20261217.md |
+| 108 | T-050 | P4 | DONE | 跨项目对照 / UMA 架构 / 逐项目复审 / 竞品调研（12-13~12-19） | CROSS-PROJECT-ANALYSIS；UMA-ARCH-ANALYSIS；PER-PROJECT-REVIEW；projects-research.md |
+| 109 | T-051 | P4 | DONE | 取证/历史分支准备（larp-src 切 84fcbca → larp-amd-local → probe-b3-82da929b） | albus/larp-src；STATUS §1；HISTORY-INDEX |
+| 110 | T-052 | P4 | DONE | 取证探针 v1（84fcbca 护栏+探针）与 12-19 前 5 车（ring chain A/B/C、host State::bind、amdxc64） | CARS 12-19 表；CRASH-STATE-BIND-20261219.md；RING-PROBE-DESIGN-20261219.md |
+| 111 | T-053 | P4 | DONE | 取证探针 v2（4 挂点计数/下界；CA140A78）与 19:03 挂起车（0x141 硬重启） | RING-PROBE-DESIGN-20261219.md；CARS 车6；WATCHDOG-20261219-1918.dmp |
+| 112 | T-055 | P4 | DONE | amdxc64 编译崩归因（12-19 14:53 车） | CARS 车4；DIAGNOSTICS |
+| 113 | T-056 | P4 | DONE | BugCheck 0x139 LIST_ENTRY 归因（P1-2 重发死机；显存超预算+refused 2.6TB；KB5077179 口径） | CARS P1-2重发；122026-17859-01.dmp；memory 12-20 |
+| 114 | T-057 | P4 | DONE | Rust 线程栈溢出归因（P1-2b；未命名线程、dump 不可写） | CARS P1-2b；memory 12-20 |
+| 115 | T-059 | P4 | DONE | 驱动实测 5009 与文档统一更正（原记 2010） | HARDWARE.md；TUNING-PLAN；4e8bf2b5 |
+| 116 | T-060 | P4 | DONE | 上游修复定位：#2593 LARP_COPY_ENHANCED_BARRIER、#6475、#3624 已在新基线 | CODE-READ-VERDICT-20261216.md；TUNING-PLAN §3 |
+| 117 | T-105 | P4 | DONE | thirdparty digest 历史保留策略（当前每次 changed 重写，靠 git 历史） | 决策 D-015：保持「latest delta 重写 + git 历史即归档」，不新增 append 文件（避免仓膨胀）；初次 622 条已另存 albus/thirdparty-digest-prefix-audit 与 triage 报告 |
+| 118 | T-106 | P4 | DONE | 权威文档体系搭建（STATUS/CARS/TUNING/RUNBOOK/DIAGNOSTICS/BACKPORTS/DECISIONS/VERDICTS/TRACKING/PROJECTS/GLOSSARY/HARDWARE/HISTORY-INDEX） | gta6-larp-mainline/docs/ |
+| 119 | T-107 | P4 | DONE | 历史报告索引 HISTORY-INDEX 维护 | docs/HISTORY-INDEX.md |
+| 120 | T-108 | P4 | DONE | 公开仓 README / MAINLINE 状态同步 | albus/prod-wt/README.md；MAINLINE.md |
 <!-- QUEUE:END -->
 
 ### 0.3 本轮进度（脚本生成，勿手改）
 
 <!-- PROGRESS:START -->
-Last computed: **2026-12-20 03:19** (by `mainline/scripts/plan_status.py`)
+Last computed: **2026-12-20 03:31** (by `mainline/scripts/plan_status.py`)
 
-- 总事项: 109（有效 104，取消 5）
-- 状态: DONE 72 · DOING 0 · NEXT 1 · TODO 31 · BLOCKED 0 · CANCELLED 5
-- **总完成百分比（DONE/有效）: 69.2%**；加权（DONE+0.5·DOING）: 69.2%
-- 未完成: DOING 0 / NEXT 1 / TODO 31 / BLOCKED 0
+- 总事项: 120（有效 115，取消 5）
+- 状态: DONE 76 · DOING 0 · NEXT 0 · TODO 27 · BLOCKED 12 · CANCELLED 5
+- **总完成百分比（DONE/有效）: 66.1%**；加权（DONE+0.5·DOING）: 66.1%
+- 未完成: DOING 0 / NEXT 0 / TODO 27 / BLOCKED 12
 <!-- PROGRESS:END -->
 
 ### 0.4 每轮进度历史（append-only，脚本追加）
@@ -152,6 +163,7 @@ Last computed: **2026-12-20 03:19** (by `mainline/scripts/plan_status.py`)
 |---|---|---|---|---|
 | R-20261220-01 | 2026-12-20 03:08 | 65/108 | 60.2% (加权 60.2%) | 建立唯一依据任务总账机制（T-001..T-108；W-115 全映射；五条要求落地；覆盖审计完成） |
 | R-20261220-02 | 2026-12-20 03:19 | 72/104 | 69.2% (加权 69.2%) | 自主推进：D-011 取消P1-3回退B0；D-012 rebase 08d3ea9956+重建087E967E部署；D-013 GitHub治理(CI停用/保护)；T-104/T-033 文档复核修正 |
+| R-20261220-03 | 2026-12-20 03:31 | 76/115 | 66.1% (加权 66.1%) | T-015 三分诊622完成+新候选T-110..T-120+D-014优先级/D-015；T-032根残留归档；今日不开车→车项标BLOCKED |
 <!-- HISTORY:END -->
 
 ### 0.5 总账（唯一台账，按编号）
@@ -173,7 +185,7 @@ Last computed: **2026-12-20 03:19** (by `mainline/scripts/plan_status.py`)
 | T-012 | 基建 | 建立 GitHub 仓 phoenixclyde/gta6-larp-mainline + mainline 镜像 + daily workflow | P4 | DONE | W-089 | STATUS §1；.github/workflows/mainline-upstream-watch.yml | 2026-12-20 |
 | T-013 | 基建 | thirdparty 提交级跟踪：thirdparty_watch.py + sources.json 13 repo + --add 随发现随加入 | P1 | DONE | W-107 | mainline/scripts/thirdparty_watch.py；mainline/sources.json；TRACKING | 2026-12-20 |
 | T-014 | 基建 | thirdparty 首扫截断修复（per_page=50 单页→分页/详情错误不前进/state 后写/并发）+ 重扫 622 条 | P1 | DONE | W-108,W-113 | commit 4e8bf2b5；TRACKING；albus/thirdparty-rescan-20261220.log | 2026-12-20 |
-| T-015 | 基建 | thirdparty 622 条代码提交逐条 triage 并入 BACKPORTS（原 152 条重点清单不完整） | P2 | TODO | W-113 | 待逐条：mainline/thirdparty-commits.md | 2026-12-20 |
+| T-015 | 基建 | thirdparty 622 条代码提交逐条 triage 并入 BACKPORTS（原 152 条重点清单不完整） | P2 | DONE | W-113 | T-015 完成：三分诊 313+256+53=622（albus/triage-*.md）；结果写入 BACKPORTS「622 条提交级 triage」；新候选 T-110..T-120 | 2026-12-20 |
 | T-016 | 基建 | GitHub 仓库 public（D-008） | P4 | DONE | W-091 | DECISIONS D-008；STATUS §1 | 2026-12-20 |
 | T-017 | 基建 | 分支治理：删本地 main；mainline 唯一工作分支；push github HEAD:main；不建本地 main | P4 | DONE | W-105 | AGENTS 铁律6；STATUS §1；README | 2026-12-20 |
 | T-018 | 基建 | 文档权威/镜像机制（D-007 + sync_to_repo.py；公开仓路径脱敏） | P4 | DONE | W-090,W-108 | DECISIONS D-007；gta6-larp-mainline/scripts/sync_to_repo.py；4e8bf2b5 | 2026-12-20 |
@@ -190,7 +202,7 @@ Last computed: **2026-12-20 03:19** (by `mainline/scripts/plan_status.py`)
 | T-029 | 基建 | wallpaper64 关闭与自启管理（preflight/car_gate 检查项） | P4 | DONE | W-022,W-044,W-079 | RUNBOOK；preflight.py | 2026-12-20 |
 | T-030 | 基建 | 全项目审计报告 REVIEW-20261220（02:00）+ 上轮审计修复推送（4e8bf2b5、ea7d7ef5） | P0 | DONE | W-106,W-108 | albus/REVIEW-20261220-全面审计与方案评估.md §7；STATUS §10 | 2026-12-20 |
 | T-031 | 基建 | 每日 watch 新版脚本首次自动运行验证（01:17 UTC=09:17 CST） | P3 | TODO | 12-20 机制上线 | 待 12-20 09:17 CST 后查 Actions run | 2026-12-20 |
-| T-032 | 基建 | 工作区根残留归档清理（*.vsix 约 170MB、vsman.bin、vsix_list.json、scan.py、comments2568.txt、issues.txt） | P4 | TODO | W-115 | 待归档（不删；移入 albus/ 或背书） | 2026-12-20 |
+| T-032 | 基建 | 工作区根残留归档清理（*.vsix 约 170MB、vsman.bin、vsix_list.json、scan.py、comments2568.txt、issues.txt） | P4 | DONE | W-115 | 已归档：10 文件移入 albus/_root-residue-20261220/（MANIFEST.txt；未删）；根目录现仅 .workbuddy/AGENTS/README/albus/gta6-larp-mainline | 2026-12-20 |
 | T-033 | 基建 | 文档漂移清理（VERDICTS V-015 过时、RUNBOOK §5 push 写法、PROJECTS 复查时间等） | P3 | DONE | 审计 §4.2 | 已修：RUNBOOK push 改 HEAD:main + 上游同步改 merge；VERDICTS V-015 注记过时；PROJECTS/TRACKING 复查时间 03:25 | 2026-12-20 |
 | T-034 | 基建 | 校验器误报处理（S7-009）：check_memory 银行卡误报修复（存档槽位过 Luhn；加首字符+白名单+selftest，0 错误）；误建空目录 12-12-13 核实不存在 | P4 | DONE | S7-009 | smart-memory-agent/scripts/check_memory.py --selftest；项目校验 0 错误 | 2026-12-20 |
 | T-035 | 基建 | 备份/回滚流程文档化（RUNBOOK 回滚表与 exe 备份路径） | P4 | DONE | 12-19 RUNBOOK | RUNBOOK；STATUS §2/§3 | 2026-12-20 |
@@ -232,15 +244,15 @@ Last computed: **2026-12-20 03:19** (by `mainline/scripts/plan_status.py`)
 | T-071 | 稳定 | P1-5 单变量 LARP_AGILITY=0 | P2 | CANCELLED | TUNING-PLAN §4 | D-011（on-recurrence）：失败分支诊断项取消；挂起复发另立 T 重开 | 2026-12-20 |
 | T-072 | 稳定 | P1-6 降 GPU 压力单变量（upscaler≥balanced / LARP_RT_WHOLE=1 / GI high→medium 择一） | P2 | CANCELLED | TUNING-PLAN §4 | D-011（on-recurrence）：失败分支诊断项取消；挂起复发另立 T 重开 | 2026-12-20 |
 | T-073 | 稳定 | P1-7 VODKA 0.8.1 对照车（可选） | P3 | CANCELLED | TUNING-PLAN §4；D-010 | D-011：可选对照项取消（D-010 翻转条件触发时可重开） | 2026-12-20 |
-| T-074 | 稳定 | 过门后单变量试 LARP_OPT_COPY_BATCH 回默认(on)（验证新 main #2593） | P3 | TODO | TUNING-PLAN §4 系统动作 | 待开始 | 2026-12-20 |
-| T-075 | 稳定 | 下一车实车验证新门禁逻辑（单变量硬门/fps 门 median≥25/VOID-RING/post pid 路径+日志时效/周期+finally 归档） | P1 | NEXT | W-108；审计 §4.2 | 待下一车（并入 T-077 P2-1 60 cap；新基线 087E967E 首启冷编译 ~27min）；需机主在场操作；car_gate pre READY 已备 | 2026-12-20 |
-| T-076 | 稳定 | B0 归因补算：隔离 LARP_COMMITTED_GUARD=1 单独贡献（P1-2c 为 guard+texture_detail 两变量合取） | P3 | TODO | CARS P1-2c；REVIEW §0.7 | 待评估（记录为已知边界） | 2026-12-20 |
-| T-077 | 画质 | P2-1 帧率 30→60 cap（LARP_FRAME_RATE=60 / frame_rate=60） | P2 | TODO | TUNING-PLAN §5.1 | 下一车（与 T-075/T-109 同车验证）；需机主在场发车 | 2026-12-20 |
-| T-078 | 画质 | P2-2 upscaler_mode=ultra quality → native（base 不掉破 30） | P2 | TODO | TUNING-PLAN §5.2 | 待开始 | 2026-12-20 |
-| T-079 | 画质 | P2-3 upscaler_sharpening 0.2–0.4（主观） | P2 | TODO | TUNING-PLAN §5.3 | 待开始 | 2026-12-20 |
-| T-080 | 画质 | P2-4 frame_generation=2x（frame_generator=fsr, fsr_fg_version=3.1；条件 base≥45） | P2 | TODO | TUNING-PLAN §5.5 | 待开始 | 2026-12-20 |
-| T-081 | 画质 | P2-5 frame_generator=mvfg 2x–6x（自研，画质目检） | P2 | TODO | TUNING-PLAN §5.5 | 待开始 | 2026-12-20 |
-| T-082 | 画质 | 若 JMGO 回 720p 的配置分支（SSAA / 720p+FSR4，先 preflight） | P4 | TODO | TUNING-PLAN §5.6 | 待开始 | 2026-12-20 |
+| T-074 | 稳定 | 过门后单变量试 LARP_OPT_COPY_BATCH 回默认(on)（验证新 main #2593） | P3 | BLOCKED | TUNING-PLAN §4 系统动作 | 需发车（单变量）；等机主开车日 | 2026-12-20 |
+| T-075 | 稳定 | 下一车实车验证新门禁逻辑（单变量硬门/fps 门 median≥25/VOID-RING/post pid 路径+日志时效/周期+finally 归档） | P1 | BLOCKED | W-108；审计 §4.2 | 机主 03:21 令今天暂不开车；下个开车日优先，与 T-109/T-077（P2-1 60 cap）同车；新基线 087E967E 首启冷编译 ~27min；car_gate pre READY 已备 | 2026-12-20 |
+| T-076 | 稳定 | B0 归因补算：隔离 LARP_COMMITTED_GUARD=1 单独贡献（P1-2c 为 guard+texture_detail 两变量合取） | P3 | BLOCKED | CARS P1-2c；REVIEW §0.7 | 需发车对照（单变量）；等机主开车日（非急） | 2026-12-20 |
+| T-077 | 画质 | P2-1 帧率 30→60 cap（LARP_FRAME_RATE=60 / frame_rate=60） | P2 | BLOCKED | TUNING-PLAN §5.1 | 机主 03:21 令今天暂不开车；下一开车日首车（与 T-075/T-109 同车） | 2026-12-20 |
+| T-078 | 画质 | P2-2 upscaler_mode=ultra quality → native（base 不掉破 30） | P2 | BLOCKED | TUNING-PLAN §5.2 | 需发车；等机主开车日（排在 P2-1 之后） | 2026-12-20 |
+| T-079 | 画质 | P2-3 upscaler_sharpening 0.2–0.4（主观） | P2 | BLOCKED | TUNING-PLAN §5.3 | 需发车+目检；等机主开车日 | 2026-12-20 |
+| T-080 | 画质 | P2-4 frame_generation=2x（frame_generator=fsr, fsr_fg_version=3.1；条件 base≥45） | P2 | BLOCKED | TUNING-PLAN §5.5 | 需发车；条件=Phase 2 稳+base≥45；等机主开车日 | 2026-12-20 |
+| T-081 | 画质 | P2-5 frame_generator=mvfg 2x–6x（自研，画质目检） | P2 | BLOCKED | TUNING-PLAN §5.5 | 需发车+画质目检；等机主开车日 | 2026-12-20 |
+| T-082 | 画质 | 若 JMGO 回 720p 的配置分支（SSAA / 720p+FSR4，先 preflight） | P4 | BLOCKED | TUNING-PLAN §5.6 | 条件触发（JMGO 回 720p）；需发车验证 | 2026-12-20 |
 | T-083 | 画质 | 其余 [untested] 画质项评估（不一键 ultra） | P4 | TODO | TUNING-PLAN §5.4 | 待开始 | 2026-12-20 |
 | T-084 | 根治 | 真实释放/回收点与对象头 generation 字段取证 | P3 | TODO | TUNING-PLAN §6 | 待开始 | 2026-12-20 |
 | T-085 | 根治 | generation check 实现（析构 unregister+gen++；prepare/collect/job 校验） | P3 | TODO | TUNING-PLAN §6 | 待开始 | 2026-12-20 |
@@ -257,17 +269,28 @@ Last computed: **2026-12-20 03:19** (by `mainline/scripts/plan_status.py`)
 | T-096 | 移植 | B-008 ReVive：copy-queue reorder（声称 +8–12% fps）与 PSO cache 思路 | P3 | TODO | B-008 | 待评估（review 建议升 Phase2 首要代码候选） | 2026-12-20 |
 | T-097 | 移植 | B-009 Jaxe：AMD RX 6000+ layer（观察/可借鉴） | P4 | TODO | B-009 | watch | 2026-12-20 |
 | T-098 | 移植 | B-010 XSEmu / 其它 runner（watch only） | P4 | TODO | B-010 | watch | 2026-12-20 |
-| T-099 | 移植 | Backport 优先级重排（review 建议：B-008 升首要、B-001 降 medium、B-004 补证）并入 D-006 | P3 | TODO | REVIEW §4 | 待机主确认/记入 DECISIONS | 2026-12-20 |
+| T-099 | 移植 | Backport 优先级重排（review 建议并入 D-006）→ D-014 | P3 | DONE | REVIEW §4；T-015 | D-014：B-008 首 → T-110（VRAM）→ T-111/T-112（CPU）→ T-116/T-117（GPU评估）→ P3；B-004 关闭；B-001 降 P3；B-009/B-010 watch | 2026-12-20 |
 | T-100 | 上游 | 上游 rebase：origin/main 08d3ea9956（#454），本地 6213361c 落后 68 提交 | P1 | DONE | W-109 | 已完成（D-012）：rebase 12 提交无冲突（含 #371/#412/#372/#373/#347 等 68 提交、无 ring UAF 修复）；新 HEAD 0cdb4947 已强推 github（保护开启前） | 2026-12-20 |
 | T-101 | 上游 | rebase 后重建 exe + 部署 + preflight/门禁 pre（新基线 087E967E 替换 B57E32E4） | P1 | DONE | W-109（依赖 rebase 项） | 重建 1m45s → 35,860,992B sha256 087E967E…246E；--help rc0/无探针；部署 Larp-prod；preflight OK + pre READY；备份 larp-prod-087E967E.exe；发车复验→T-109 | 2026-12-20 |
 | T-102 | 上游 | 上游 #2568/#6615/更新核查与邮箱线索持续跟踪（新评论/版本） | P4 | TODO | W-058,W-059,W-067,W-068 | 持续；12-20 快照 larpcity 08d3ea9956（#454）未提 ring | 2026-12-20 |
 | T-103 | 上游 | 新第三方项目随发现随 --add 入 sources.json（无定时发现） | P4 | TODO | 机主 12-20 指令；TRACKING | 持续；--add 机制就绪 | 2026-12-20 |
 | T-104 | 上游 | 上游/三方新快照复核（vodka-rdna v1.5.0-pre.1、Jaxe v2026.12.19.1、larpcity #454） | P3 | DONE | W-110 | 已完成：CHANGED 3 复核；larpcity 08d3ea9956（#371 已随 D-012 纳入）；PROJECTS/BACKPORTS/TRACKING 已更新 | 2026-12-20 |
-| T-105 | 上游 | thirdparty digest 历史保留策略（当前每次 changed 重写，靠 git 历史） | P4 | TODO | 12-20 审计 | 待评估是否 append-only 归档 | 2026-12-20 |
+| T-105 | 上游 | thirdparty digest 历史保留策略（当前每次 changed 重写，靠 git 历史） | P4 | DONE | 12-20 审计 | 决策 D-015：保持「latest delta 重写 + git 历史即归档」，不新增 append 文件（避免仓膨胀）；初次 622 条已另存 albus/thirdparty-digest-prefix-audit 与 triage 报告 | 2026-12-20 |
 | T-106 | 仓管 | 权威文档体系搭建（STATUS/CARS/TUNING/RUNBOOK/DIAGNOSTICS/BACKPORTS/DECISIONS/VERDICTS/TRACKING/PROJECTS/GLOSSARY/HARDWARE/HISTORY-INDEX） | P4 | DONE | W-090 | gta6-larp-mainline/docs/ | 2026-12-20 |
 | T-107 | 仓管 | 历史报告索引 HISTORY-INDEX 维护 | P4 | DONE | 12-19 | docs/HISTORY-INDEX.md | 2026-12-20 |
 | T-108 | 仓管 | 公开仓 README / MAINLINE 状态同步 | P4 | DONE | 12-19~20 | albus/prod-wt/README.md；MAINLINE.md | 2026-12-20 |
-| T-109 | 稳定 | rebase 基线 087E967E 实车复验（并入下一车 P2-1 60 cap；新 exe 首启冷编译 ~27min） | P1 | TODO | D-012；T-075/T-077 | 待机主在场发车（car_gate pre/post/watch 75min） | 2026-12-20 |
+| T-109 | 稳定 | rebase 基线 087E967E 实车复验（并入下一车 P2-1 60 cap；新 exe 首启冷编译 ~27min） | P1 | BLOCKED | D-012；T-075/T-077 | 机主 03:21 令今天暂不开车；下个开车日与 T-075/T-077 同车复验 | 2026-12-20 |
+| T-110 | 移植 | placed texture 随 pager unmap 驱逐（LARP_PLACED_UNMAP_EVICT=0 兜底；VRAM 泄漏） | P2 | TODO | T-015；vodka-rdna 02b78aee97 | port-candidate（resource.rs:3616/:3910 append-only 仍在）；BACKPORTS 622 triage；待适配+一车 | 2026-12-20 |
+| T-111 | 移植 | B-005a subrender workers 5→8/auto（env-only test-first：LARP_SUBRENDER_WORKERS=auto） | P2 | BLOCKED | T-015；tequila 59c45af262 | 需发车（等机主开车日）；subrender.rs 已有实现（默认 BUILT=5） | 2026-12-20 |
+| T-112 | 移植 | B-005b cardmem OOM 应急回收 + 单次重试（Adapted from LMB v0.7.0） | P2 | TODO | T-015；tequila b96613af87 | 待移植（映射 texheap::keep_empty(0)/mips::trim_kept）+ 一车验证 | 2026-12-20 |
+| T-113 | 移植 | freed view slots 两阶段退役 / presents 队列修正 | P2 | TODO | T-015；vodka-rdna e8b3277ff1 | evaluate-first（slotfree.rs 现 FRAMES=3/LIMIT 65_536；UAF/崩溃类） | 2026-12-20 |
+| T-114 | 移植 | trace 不绑未提交列表构建 AS | P2 | TODO | T-015；vodka-rdna 55445547bd | evaluate-first（rt.rs 无 host-list/submitted 跟踪；device removal 类） | 2026-12-20 |
+| T-115 | 移植 | paging wait heartbeat | P2 | TODO | T-015；vodka-rdna 5db08082f0 | evaluate-first（residency.rs 无 heartbeat；VRAM 压力卡死类） | 2026-12-20 |
+| T-116 | 移植 | Aetos 真硬件 Async Compute 队列 | P2 | BLOCKED | T-015；Aetos 2aaaafe952 | 需一车 A/B（等机主开车日）；queues.rs:79 COMPUTE_TYPE=DIRECT、allocators.rs:89 | 2026-12-20 |
+| T-117 | 移植 | Aetos 窄化 legacy buffer 屏障 / Fat LTO 构建对比 | P2 | TODO | T-015；Aetos 8a5304dd98 | evaluate-first（list.rs:2065-2070 退化 UAV_BARRIER；Cargo.toml:74 lto=thin） | 2026-12-20 |
+| T-118 | 移植 | sixseven fence u64::MAX 队列进度校验 | P3 | TODO | T-015；sixseven 5b1a1ac471 | port-candidate P3（host.rs:12143 等裸比较；只影响已 TDR 退出路径；+16/-6） | 2026-12-20 |
+| T-119 | 移植 | vodka DRED 并发/removal reason、clamp 前 flush、流式纹理 2D read 修复 | P3 | TODO | T-015；166e067792/03bb7da03c/28398694f6/0ed001f0bd/65c272daeb | P3 小改/诊断（host.rs 已有 d7baab88/1072b960；indirect.rs 有 wait 无 flush；mips.rs 无该逻辑） | 2026-12-20 |
+| T-120 | 移植 | 评估池：Aetos 1.9.6 小项、PANDIK VRAM pack、LMB v0.6.3 diff、Allan v58–60、tequila stall lease | P3 | TODO | T-015；各 triage 报告 | P3 evaluate-first（见 BACKPORTS 622 triage 节与 albus/triage-*.md） | 2026-12-20 |
 <!-- LEDGER:END -->
 
 ## 0. 结论先行

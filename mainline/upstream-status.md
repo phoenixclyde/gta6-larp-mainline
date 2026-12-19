@@ -1,18 +1,16 @@
 # Upstream status (auto-generated)
 
-Generated: **2026-12-19T18:53:17Z** by `mainline/scripts/upstream_watch.py` (workflow `mainline-upstream-watch`). Do not edit by hand.
+Generated: **2026-12-19T19:21:58Z** by `mainline/scripts/upstream_watch.py` (workflow `mainline-upstream-watch`). Do not edit by hand.
 
 ## CHANGED since previous snapshot
 
-- **larpcity/larp (upstream)**: version `v1.4-rc.2` → `v1.4-rc.2`, commit `6213361c57` → `08d3ea9956` (2026-12-19T18:09:26Z)
-- **VGLALALA/vodka-rdna**: version `v1.4.2` → `v1.5.0-pre.1`, commit `18569b68ae` → `7ceb9af0d9` (2026-12-19T17:30:49Z)
-- **JaxeMaster/Jaxe**: version `v2026.12.18.16` → `v2026.12.19.1`, commit `0a353d4464` → `6678f9bb28` (2026-12-19T17:07:29Z)
+- **VGLALALA/vodka-rdna**: version `v1.5.0-pre.1` → `v1.5.0-pre.1`, commit `7ceb9af0d9` → `01b177290e` (2026-12-19T19:03:54Z)
 
 | Project | Latest version | Version time | Latest commit | Commit time | Commit |
 |---|---|---|---|---|---|
 | [larpcity/larp (upstream)](https://git.larpcity.xyz/larpcity/larp) | v1.4-rc.2 | 2026-12-16 22:00 | `08d3ea9956` | 2026-12-19 18:09 | perf(gpu): coalesce disjoint card-before copies (#454) |
 | [skuza-oss/vodka](https://github.com/skuza-oss/vodka) | v0.8.1 | 2026-12-19 05:31 | `da4549a766` | 2026-12-19 05:07 | chore(release): release v0.8.1 |
-| [VGLALALA/vodka-rdna](https://github.com/VGLALALA/vodka-rdna) | v1.5.0-pre.1 | 2026-12-19 17:55 | `7ceb9af0d9` | 2026-12-19 17:30 | Merge pull request #363: v1.5.0-pre.1 |
+| [VGLALALA/vodka-rdna](https://github.com/VGLALALA/vodka-rdna) | v1.5.0-pre.1 | 2026-12-19 17:55 | `01b177290e` | 2026-12-19 19:03 | Launcher: lay out the diagnostic presets under their label; check upstream shaders past the API's rate limit ( |
 | [recompdev/tequila](https://github.com/recompdev/tequila) | v0.4.3 | 2026-12-19 03:27 | `7c09631b53` | 2026-12-19 03:20 | 0.4.3: credit Toxik for T-pose testing and Devcloud for the ASI mod clash |
 | [larp-more-better/larp-more-better](https://github.com/larp-more-better/larp-more-better) | v0.7.0-hotfix2 | 2026-12-18 10:43 | `2f3d9c9ab3` | 2026-12-17 22:06 | Add .github/FUNDING.yml for PCRF |
 | [JaxeMaster/Jaxe](https://github.com/JaxeMaster/Jaxe) | v2026.12.19.1 | 2026-12-19 17:49 | `6678f9bb28` | 2026-12-19 17:07 | Merge pull request #345 from JaxeMaster/fix/draw-record-exhaustion |
