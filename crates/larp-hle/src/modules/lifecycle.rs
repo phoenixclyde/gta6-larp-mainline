@@ -207,13 +207,41 @@ pub extern "system" fn CreateWindowExA(
 /// A top-level window larger than the work area is shrunk to fit, keeping
 /// its proportions, and centred; what it shows is scaled to it (the swap
 /// chain stretches).
+/// Startup window rectangle from `LARP_WINDOW_AT=x,y` or `x,y,w,h`: puts the
+/// title window (and with `LARP_DISPLAY_MODE=borderless`, the whole startup)
+/// straight on the monitor at x,y instead of the primary monitor, so another
+/// display never flashes first. Unset: the Win32 default (primary, centred).
+fn startup_window_at() -> Option<(i32, i32, Option<(u32, u32)>)> {
+    let spec = std::env::var("LARP_WINDOW_AT").ok()?;
+    let p: Vec<&str> = spec.split(',').map(str::trim).collect();
+    if p.len() < 2 {
+        return None;
+    }
+    let x = p[0].parse().ok()?;
+    let y = p[1].parse().ok()?;
+    let size = if p.len() >= 4 {
+        Some((p[2].parse().ok()?, p[3].parse().ok()?))
+    } else {
+        None
+    };
+    Some((x, y, size))
+}
+
 fn fit(parent: HWND, x: i32, y: i32, width: i32, height: i32) -> (i32, i32, i32, i32) {
     let mut area = RECT::default();
     // SAFETY: `area` receives the primary monitor's work area.
     let known =
         unsafe { wm::SystemParametersInfoW(wm::SPI_GETWORKAREA, 0, (&raw mut area).cast(), 0) };
     let fitted = fit_into(&area, width, height);
-    if !parent.is_null() || known == 0 || fitted == (width, height) {
+    if !parent.is_null() {
+        return (x, y, width, height);
+    }
+    if let Some((left, top, size)) = startup_window_at() {
+        let (w, h) = size.map_or(fitted, |(w, h)| (w as i32, h as i32));
+        tracing::info!(left, top, width = w, height = h, "title window: placed by LARP_WINDOW_AT");
+        return (left, top, w, h);
+    }
+    if known == 0 || fitted == (width, height) {
         return (x, y, width, height);
     }
     tracing::debug!(width, height, to = ?fitted, "title window: fitted to the screen");
