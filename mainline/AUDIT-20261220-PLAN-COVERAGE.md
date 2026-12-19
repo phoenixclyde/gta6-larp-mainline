@@ -127,3 +127,5 @@
 > **R-07 更新（2026-12-20 04:10）**：离线轮：T-091 BedLarp 评估完成（7/11 已在基线，余位 → T-124 env-only）；T-121 实测收口（blob 缓存 175.7MB/154k 小文件，不立项；IoRing 本树已有 dstorage HLE）；T-122 LMB bounds 设计完成（DOING，next 落码）。关闭 T-091/T-121；新增 T-124。总账 124 项、DONE 84、DOING 3、有效 119 → binary **70.6%** / weighted **71.8%**（`R-20261220-07`）。
 
 > **R-08 更新（2026-12-20 04:19）**：离线落码 **T-122** `52ac8a2c`（`lower.rs` `group_derived`+`bounds` 夹取，+162/-9；2 单测 pass，lib 487 pass/2 既有基线失败；Cache: FULL 下次 shader cache 全重建；未入部署 exe，DOING 待实车）。总账 124 项不变：DONE 84、DOING 3、有效 119 → binary **70.6%** / weighted **71.8%**（`R-20261220-08`）。
+
+> **R-09 更新（2026-12-20 04:22）**：关闭 T-095（120fps 可 env 用，UI/UX 项不做）；T-123 评估后降 P3/BLOCKED（Aetos 方案需改返回 Arc + 7 调用点，纯 perf 无实测热点）；`cargo check -p larp --release` rc=0 复核 T-114/T-118/T-122 组合可编译（未重建 exe）。总账 124：DONE 85、DOING 3、有效 119 → binary **71.4%** / weighted **72.7%**（`R-20261220-09`）。
