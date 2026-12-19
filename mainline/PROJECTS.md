@@ -9,7 +9,7 @@
 
 | 名称 | 类型 | 链接 | 最新 | 状态 | 备注 |
 |---|---|---|---|---|---|
-| **gta6-larp-mainline**（本仓） | 主线（larpcity 派生） | `github.com/phoenixclyde/gta6-larp-mainline`（private） | base `6213361c` + 2 commits（AMD 默认 + `LARP_WINDOW_AT`） | 活跃（我们的） | 基线上游 `6213361c`（12-19 05:38Z）；见 `MAINLINE.md`、`mainline/BACKPORTS.md`、`mainline/TUNING-PLAN.md` |
+| **gta6-larp-mainline**（本仓） | 主线（larpcity 派生） | `github.com/phoenixclyde/gta6-larp-mainline`（**public，12-19 21:06 起**，D-008） | base `6213361c` + 2 commits（AMD 默认 + `LARP_WINDOW_AT`） | 活跃（我们的） | 基线上游 `6213361c`（12-19 05:38Z）；见 `MAINLINE.md`、`mainline/BACKPORTS.md`、`mainline/TUNING-PLAN.md` |
 
 ## 1. 运行时 / 兼容层主线与分支
 
