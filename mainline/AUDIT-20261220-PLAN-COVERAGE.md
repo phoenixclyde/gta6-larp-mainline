@@ -123,3 +123,5 @@
 > **R-05 更新（2026-12-20 03:50）**：离线轮：**T-114 适配落码 `119856cb`**（rt.rs 直接 trace 可见性；`cargo check` rc=0、3/3 单测 pass；未入部署 exe，DOING 待实车）；T-115/T-117 评估后降 P3/BLOCKED（D-018）；T-110/112/113 维持 P3/BLOCKED。总账 120 项、DONE 76、DOING 2（T-114/T-118）、有效 115 → binary 66.1% / weighted 67.0%（`R-20261220-05`）。
 
 > **R-06 更新（2026-12-20 04:00）**：离线轮：T-096 ReVive 判 already-in-baseline（本树本就不排序，D-014 首候选作废）；T-120 评估池收口（LMB/Aetos/PANDIK/tequila/Allan），新增 T-121/T-122/T-123；关闭 T-090/092/093/094/096/120；T-119 降 P3/BLOCKED。总账 123 项、DONE 82、DOING 2、有效 118 → binary **69.5%** / weighted **70.3%**（`R-20261220-06`）。
+
+> **R-07 更新（2026-12-20 04:10）**：离线轮：T-091 BedLarp 评估完成（7/11 已在基线，余位 → T-124 env-only）；T-121 实测收口（blob 缓存 175.7MB/154k 小文件，不立项；IoRing 本树已有 dstorage HLE）；T-122 LMB bounds 设计完成（DOING，next 落码）。关闭 T-091/T-121；新增 T-124。总账 124 项、DONE 84、DOING 3、有效 119 → binary **70.6%** / weighted **71.8%**（`R-20261220-07`）。

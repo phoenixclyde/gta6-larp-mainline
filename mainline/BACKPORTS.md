@@ -52,6 +52,8 @@ Items to evaluate (most are env-switch style on its larp-amd base):
 
 **2026-12-20 T-015 triage note**: 本窗 BedLarp 0 条提交。旁证（Aetos 1.9.5 `ec08e337d7`/`5c805b2414`/`81a3a1b333`）：实验性 shader 路径（native bitops / quad swizzle / WIDE / DOM_LOADS）在 AMD 实机导致 shader GPU hang 后被改回 opt-in → 我方此类开关只做 env 试验、**不设默认**。
 
+**2026-12-20 04:10 T-091 评估（D-020，`albus/triage-T091-bedlarp-20261220.md`）**：BedLarp（GPL-3.0，HEAD 2b2bba8e，larp-amd 4.6 分叉）7/11 项已在基线（amdxc64 cap8+guard `make.rs:4003-4015/4905-4914`、ADDR_FOLD exact、GUARDED=512、NATIVE_F16=1024、FF dedupe、mimalloc、BCPack AVX2）；`LARP_RDNA_FLOAT` 余位 MAX_MIN/LEGACY/FRACT 缺 → T-124（env-only 一车，不设默认）；FG_ASYNC 需真 compute 队列不移植；**同名不同义**：本树 `LARP_ASYNC_COMPUTE`/`LARP_SHADER_OPT` 位序与 BedLarp 不同，勿照抄。
+
 ## B-004 · VODKA / vodka-rdna small wins
 
 - **draw-record pool 20,000 → 40,000** (vodka-rdna v1.4.2 #349: "A full draw-record pool no longer crashes the game: 40,000 records instead of 20,000 (`LARP_RECORD_POOL=0` keeps the game's)"). Our tree uses `LARP_RECORD_POOL_MB` (default 1024 in `larp-gpu/src/passrec.rs`) — check whether our equivalent limit can hit the same crash; evaluate raising it. **Status**: candidate.
