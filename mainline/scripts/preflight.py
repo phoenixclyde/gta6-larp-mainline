@@ -15,7 +15,11 @@ import subprocess
 import sys
 import time
 
-DEPLOY = sys.argv[1] if len(sys.argv) > 1 else r"D:\Games\GTA6.Xbox.v1.0.2.1-CYBERLEEK\Launchers\GAMER520\Larp-ringprobe\Larp"
+# No machine-specific default path in the public repo (D-007): pass the deploy dir
+# as argv[1] or set LARP_DEPLOY.
+DEPLOY = sys.argv[1] if len(sys.argv) > 1 else os.environ.get("LARP_DEPLOY", "")
+if not DEPLOY:
+    raise SystemExit("usage: python preflight.py <deploy_dir>  (or set LARP_DEPLOY)")
 
 U = ctypes.windll.user32
 K = ctypes.windll.kernel32

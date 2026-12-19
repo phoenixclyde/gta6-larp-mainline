@@ -21,7 +21,7 @@ On top, exactly **two local commits**:
 | exe | 35,615,744 B · sha16 **`B57E32E42107D582`** · sha256 `B57E32E42107D582733A1DBE3A278614E98C8FD24688A0D74FAB4AF2B46B6D42` |
 | built with | MSVC 14.44.35207 + UCRT/SDK 10.0.28000 (see `mainline/TUNING-PLAN.md`) |
 | strings check | `LARP_WINDOW_AT` ✓ · `LARP_D3D12_DRED` ✓ · no probe hooks |
-| test rig | i7-12700K (8P+4E/20T) · 64 GB · RX 9070 XT 16 GB (RDNA4) · Windows 11 · Adrenalin 32.0.32029.2010 (26.11.x) |
+| test rig | i7-12700K (8P+4E/20T) · 64 GB · RX 9070 XT 16 GB (RDNA4) · Windows 11 · Adrenalin 32.0.32031.5009 (26.12.1 WHQL, measured 2026-12-20) |
 | screens | BenQ EW3270U 3840x2160@60 (0,0) · DELL SE2423DS portrait 1440x2560@60 (3840,-411) · **JMGO 3840x2160@120 (5280,0)** |
 
 ## Read this first

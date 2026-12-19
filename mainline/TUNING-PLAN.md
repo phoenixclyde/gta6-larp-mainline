@@ -13,7 +13,7 @@
 | 项 | 值 |
 |---|---|
 | CPU / RAM | i7-12700K（8P+4E / 20T）/ 64 GB（63.7 GiB） |
-| GPU / 驱动 | RX 9070 XT 16 GB（RDNA4）/ **32.0.32029.2010**（2026-11-18） |
+| GPU / 驱动 | RX 9070 XT 16 GB（RDNA4）/ **32.0.32031.5009**（2026-12-20 实测；文档旧记 32.0.32029.2010 为过时） |
 | DISPLAY1 | BenQ EW3270U：3840x2160@60，at (0,0) |
 | DISPLAY2 | DELL SE2423DS（竖）：1440x2560@60，at (3840,-411) |
 | DISPLAY3 | **JMGO：3840x2160@120，at (5280,0)** ← 重启后变了 |
@@ -56,7 +56,7 @@
 - 帧率档位：F10/设置里是 15/20/25/30/40/60；`LARP_FRAME_RATE` 环境变量接受 30/40/60 或 1..1000（代码单测 `from_env("frame_rate",…,"144")` 通过）。
 - **async compute 已关**：19:03 车日志实写 `recording threads: 8 ... async compute off` ⇒ 本机已在 VODKA #3993 建议的"关 async"状态，没法靠它缓解；今天这次挂起发生在 async off + FG off 下。
 - **12-19 网查（子 agent，19:50 回填）**：
-  - **Adrenalin 26.12.1 WHQL（2026-12-16，32.0.32031.5009）** 已发布（新于本机 32.0.32029.2010），但 VODKA #4311/#3993 正是用 5009 仍报 `0x887A0006` ⇒ 升级可选、不是解药。
+  - **本机驱动已是 Adrenalin 26.12.1 WHQL（32.0.32031.5009，2026-12-20 实测；旧记 32.0.32029.2010 更正）**，VODKA #4311/#3993 在 5009 上仍报 `0x887A0006` ⇒ 升级不是解药。
   - **VODKA 0.8.0（12-19 04:17Z）** 把 RDNA4 挂起当修复点：`Guard all DXR committed-triangle ray-query getters behind COMMITTED_TRIANGLE_HIT`（翻译器 + 13 个替换 compute shader 共 38 处；源 #3699 + prune/RGD 分析）；官方 RX 9070 XT 16GB + R7 7700 实测（1440p Series X、FSR Native AA + FSR FG 2x、HDR、BVH Ultra）：**45 分钟市区驾驶+战斗 0 crash / 0 hang / 0 device removal**（峰值显存 13.1/14.1 GB）。0.8.1 只修启动器。
   - **⚠ 更正（20:10 实测本树）**：**我们 main 已有同一机制的守卫**——`LARP_COMMITTED_GUARD`（`INTEL_COMMITTED_GUARD`，Intel 形态位）：翻译器 `rayquery.rs` 把 `Committed*` 读取放进仅 hit 块；20 个替换 compute shader 带 `#ifdef LARP_COMMITTED_GUARD`；默认仅 Intel/Windows 开，但 `intel_form_asked` 允许 `LARP_COMMITTED_GUARD=1` 在**任意 host（含 AMD）强制打开**。VODKA PR #3699 的 8 个 shader 在本树都已有守卫；本树仍有 **34 个**含 committed getter 的 compute shader 没有 `#ifdef`（VODKA 0.8.0 补的是 13 个/38 处，另含翻译器 PR #2060）。⇒ 不用先移植：**Phase 1 先单变量试 `LARP_COMMITTED_GUARD=1`**（首启会按新 key 重翻译/部分重建缓存）；不够再补 34 个里的缺口。
   - **vodka-rdna v1.4.2 #349**：把 12 个替换 shader 的 ray-query hit 数据读取移到 hit test 之后并内置；draw-record 池 20k→40k。**[12-19 20:48 出处更正]**："stock shader 100 次世界加载丢 14 次，guard 后 0/100"（LiquidChrist）出自 **VODKA PR #2060 评论**（机理：空 top-level 地址 0 导致 `CommittedInstanceIndex` 越界约 2 GiB），不是 v1.4.2 发布说明原文。
@@ -76,7 +76,7 @@
 
 1. **源码**：`albus/prod-wt`（git worktree @ upstream `origin/main` = `6213361c`，12-19 05:38Z）上 `git cherry-pick --no-commit 82da929b`：**已验证自动合并成功**（`crates/larp-gpu/src/pipeline/make.rs`、`crates/larp-shader/src/emit/mod.rs`、`tests/perf_parity.rs` 共 +24/−12，`WINDOWS_AMD_DEFAULTS = true`）。
 2. **编译（已完成）**：`cargo build --release -p larp`（`albus/toolchain/env.ps1`）→ 成功（首次 2m02s，加 window-at 后 56s）。已把 `albus/window-at.patch`（`LARP_WINDOW_AT`，之前直开 JMGO 的补丁）无冲突应用到 `crates/larp-hle/src/modules/lifecycle.rs` 并重编。**产物：`albus/prod-wt/target/release/larp.exe`，35,615,744 B，sha16 `B57E32E42107D582`**（full sha256 `B57E32E42107D582733A1DBE3A278614E98C8FD24688A0D74FAB4AF2B46B6D42`；`--help` exit 0；字符串确认含 `LARP_WINDOW_AT`、`LARP_D3D12_DRED`，**不含** `LARP_RING_UAF_PROBE`）。注：新 main 的 `Sent::begin` 仍无我们 84fcbca 的临时护栏（该路径已被 #196 等重构）；未另加。新 main 已含 rc.2 后的 AMD 修复：`LARP_COPY_ENHANCED_BARRIER`（原生 AMD Windows 默认 off，跳过 COPY-queue GLOBAL enhanced barrier，正是 PR #2593 的修复，**82da929b 里没有**）；rc.2 的 #6475（shadow query helpers 不再让 AMD 驱动移除设备）、#3624（FSR 2x pacing 走 AMD FidelityFX swapchain）等。
-3. **部署到独立目录** `GAMER520\Larp-prod\Larp`（Robocopy 真复制；`data\` 里 settings/存档复制；`cache\` 可带——新 main 的 shader/cache key 变了会按新键重建部分；如果首启编译崩就按 2B 处理）。
+3. **部署到独立目录** `<Launchers>\Larp-prod\Larp`（Robocopy 真复制；`data\` 里 settings/存档复制；`cache\` 可带——新 main 的 shader/cache key 变了会按新键重建部分；如果首启编译崩就按 2B 处理）。
 4. **新 `user.ps1`**：
    ```powershell
    $env:LARP_DISPLAY_MODE = 'borderless'

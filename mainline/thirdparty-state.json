@@ -1,5 +1,5 @@
 {
-  "generated": "2026-12-19T18:26:19Z",
+  "generated": "2026-12-19T18:50:23Z",
   "repos": {
     "JaxeMaster/Jaxe": {
       "branch": "main",
@@ -65,11 +65,6 @@
       "branch": "main",
       "head": "5ec975fd09055924487d044bc670bedd8020f10b",
       "name": "wizard369op/wizardslop"
-    },
-    "zortos293/XSEmu": {
-      "branch": "main",
-      "head": "f042c38fe38f46aea0ffcbb8dce6df109d2a5258",
-      "name": "zortos293/XSEmu"
     }
   }
 }

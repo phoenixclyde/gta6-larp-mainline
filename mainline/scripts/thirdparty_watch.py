@@ -45,6 +45,7 @@ DIGEST = os.path.join(ROOT, "thirdparty-commits.md")
 UA = "phoenixclyde-gta6-larp-mainline-tpwatch/1.0"
 
 CODE_PREFIXES = ("crates/", "shaders/", "apps/", "tools/")
+MAX_PAGES = 20  # 2026-12-20 audit: paginate history listings; never silently truncate
 AREA_RULES = [
     ("gpu", ("crates/larp-gpu/",)),
     ("shader", ("crates/larp-shader/", "shaders/")),
@@ -97,7 +98,9 @@ def commit_files(c, repo, token):
     j, err = safe(lambda: get_json(
         "https://api.github.com/repos/%s/commits/%s" % (repo, sha), token))
     if err or not isinstance(j, dict):
-        return []
+        # 2026-12-20 audit: an HTTP error/rate-limit used to be swallowed as [] and the
+        # commit misclassified as non-code while head advanced -> permanent loss.
+        raise RuntimeError("commit %s detail failed for %s: %s" % (sha, repo, err or "bad json"))
     return [f.get("filename", "") for f in (j.get("files") or []) if f.get("filename")]
 
 
@@ -118,23 +121,51 @@ def repo_new_commits(src, token, prev_head, since_iso):
         cmp_j, err = safe(lambda: get_json(api + "/compare/%s...%s" % (prev_head, branch), token))
         if not err and isinstance(cmp_j, dict):
             commits = cmp_j.get("commits") or []
+            if len(commits) >= 250:
+                # GitHub compare caps at 250 commits; advancing head now would drop the rest.
+                return None, "compare returned >=250 commits (possibly truncated); refusing to advance head"
             mode = "compare"
         else:
             mode = "compare-failed:" + (err or "?")
     elif prev_head == head:
         mode = "unchanged"
     if mode.startswith("first-sight") or mode.startswith("compare-failed"):
-        # list commits since the given time; cap at 50
+        # list commits since the given time; PAGINATED. 2026-12-20 audit: a single
+        # per_page=50 page truncated vodka/vodka-rdna/tequila (each >50 commits) and
+        # head then advanced to latest, so the dropped history was gone forever.
         since = since_iso or (datetime.now(timezone.utc) - timedelta(days=3)).strftime("%Y-%m-%dT%H:%M:%SZ")
-        lst, err = safe(lambda: get_json(
-            api + "/commits?sha=%s&since=%s&per_page=50" % (branch, since), token))
-        if err:
-            return None, err
-        commits = lst if isinstance(lst, list) else []
+        commits = []
+        for page in range(1, MAX_PAGES + 1):
+            lst, err = safe(lambda: get_json(
+                api + "/commits?sha=%s&since=%s&per_page=100&page=%d" % (branch, since, page), token))
+            if err:
+                return None, err
+            if not isinstance(lst, list):
+                break
+            commits.extend(lst)
+            if len(lst) < 100:
+                break
+        else:
+            return None, "commit listing exceeded %d pages (truncated); refusing to advance head" % MAX_PAGES
+    # Prefetch per-commit file lists concurrently: list-commits items carry no "files"
+    # and sequential detail fetch took >9 min for the initial ~300 commits (2026-12-20).
+    need = [c for c in commits if not isinstance(c.get("files"), list) and c.get("sha")]
+    files_by_sha = {}
+    if need:
+        from concurrent.futures import ThreadPoolExecutor
+        with ThreadPoolExecutor(max_workers=6) as ex:
+            futs = {ex.submit(commit_files, c, repo, token): (c.get("sha") or "") for c in need}
+            for fu, sha in futs.items():
+                files_by_sha[sha] = fu.result()
     out = {"repo": repo, "name": src.get("name") or repo, "branch": branch,
            "head": head, "mode": mode, "new_total": len(commits), "code": []}
     for c in commits:
-        files = commit_files(c, repo, token)
+        if isinstance(c.get("files"), list):
+            files = [f.get("filename", "") for f in c["files"] if f.get("filename")]
+        else:
+            files = files_by_sha.get(c.get("sha") or "")
+            if files is None:
+                files = commit_files(c, repo, token)
         code_files = [f for f in files if is_code(f)]
         if not code_files:
             continue
@@ -184,7 +215,10 @@ def main():
         i = sys.argv.index("--add")
         if i + 1 >= len(sys.argv):
             raise SystemExit("--add needs owner/repo")
-        add_source(token, sys.argv[i + 1])
+        if dry:
+            print("[dry-run] --add not applied:", sys.argv[i + 1])
+        else:
+            add_source(token, sys.argv[i + 1])
     since_iso = None
     if "--since" in sys.argv:
         i = sys.argv.index("--since")
@@ -206,7 +240,11 @@ def main():
             continue
         repo = src["repo"]
         prev_head = (prev_state.get(repo) or {}).get("head")
-        r, err = repo_new_commits(src, token, prev_head, since_iso)
+        try:
+            r, err = repo_new_commits(src, token, prev_head, since_iso)
+        except Exception as e:  # noqa: BLE001  (fail closed: do NOT advance head)
+            print("ERROR", repo, type(e).__name__ + ": " + str(e)[:160])
+            continue
         if err or r is None:
             print("ERROR", repo, err)
             continue
@@ -225,11 +263,6 @@ def main():
 
     if not changed:
         return 0
-
-    if not dry:
-        with open(STATE, "w", encoding="utf-8", newline="\n") as f:
-            json.dump(new_state, f, ensure_ascii=False, indent=2, sort_keys=True)
-            f.write("\n")
 
     if total_code:
         lines = []
@@ -260,6 +293,12 @@ def main():
             with open(DIGEST, "w", encoding="utf-8", newline="\n") as f:
                 f.write("\n".join(lines) + "\n")
             print("wrote", DIGEST)
+    # 2026-12-20 audit: write state LAST (after the digest is safely on disk); if the
+    # digest write fails, the heads are NOT advanced and the commits are re-scanned.
+    if not dry:
+        with open(STATE, "w", encoding="utf-8", newline="\n") as f:
+            json.dump(new_state, f, ensure_ascii=False, indent=2, sort_keys=True)
+            f.write("\n")
     return 0
 
 

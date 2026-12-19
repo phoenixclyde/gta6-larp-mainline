@@ -1,6 +1,6 @@
 # Tracking — what we watch and how it stays current
 
-Maintained for `phoenixclyde/gta6-larp-mainline`. Last manual review: **2026-12-19 20:15 GMT+8**.
+Maintained for `phoenixclyde/gta6-larp-mainline`. Last manual review: **2026-12-20 03:05 GMT+8**.
 
 ## Sources watched
 
@@ -32,10 +32,11 @@ Maintained for `phoenixclyde/gta6-larp-mainline`. Last manual review: **2026-12-
 - **Why**: our main job is porting good commits from the sibling projects (PROJECTS.md) onto our mainline — release snapshots miss fixes between releases, and VODKA moves fast.
 - **Tool**: `mainline/scripts/thirdparty_watch.py` (stdlib). Tracks repos in `mainline/sources.json` with `"commits": true`: **core 7** = `skuza-oss/vodka`, `VGLALALA/vodka-rdna`, `recompdev/tequila`, `larp-more-better/larp-more-better`, `JaxeMaster/Jaxe`, `VictoryX-dev/Revive`, `sanzaru-js/BedLarp`; **extended 6** (discovered 2026-12-20, all GPL-3.0): `gabztoo/LumeGX-RDNA1`, `wizard369op/wizardslop`, `LadrilloEnBici/Allan`, `fabionfsc/sixseven`, `WERFESR/PANDIK-WERFESR-SHADDER`, `apxllxz/Aetos`. `zortos293/XSEmu` is release-only (`"commits": false`).
 - **Output**: `mainline/thirdparty-commits.md` (new code commits since last run; filtered to `crates/ shaders/ apps/ tools/`, area = gpu/shader/hle/core; lists touched files) + `mainline/thirdparty-state.json` (last head per repo). First run with `--since <ISO>` lists history; afterwards only new commits.
-- **Runs**: same existing daily `mainline-upstream-watch` workflow (right after `upstream_watch.py`; no extra scheduled job). Locally: `python mainline/scripts/thirdparty_watch.py` (set `GITHUB_TOKEN`/`GH_TOKEN` for the 5000/h rate limit; unauthenticated works at 60/h). **No scheduled new-project discovery** — add projects as they are found (PROJECTS.md / release notes / community / tracking).
+- **Runs**: same existing daily `mainline-upstream-watch` workflow (right after `upstream_watch.py`; no extra scheduled job). Locally: `python mainline/scripts/thirdparty_watch.py`. Steady-state deltas need only a few calls, but a **first scan / full rescan needs ~1 request per commit** — set `GITHUB_TOKEN`/`GH_TOKEN` (unauthenticated 60/h is not enough; 2026-12-20 audit). **No scheduled new-project discovery** — add projects as they are found (PROJECTS.md / release notes / community / tracking).
+- **2026-12-20 first scan (corrected 03:05)**: the first pass (02:19) listed a single `per_page=50` page per repo and **silently truncated** vodka / vodka-rdna / tequila (each >50 commits since 12-16); its 152-line digest (124 core + 28 extended) was a 4× undercount. After adding pagination + failing closed on commit-detail errors, the rescan since **2026-12-16T18:19:17Z** (default "last 3 days" at scan time — not 12-18) found **622 code commits** across 13 repos: vodka 128, vodka-rdna 185, tequila 256, LMB 2, Jaxe 23, wizardslop 1, Allan 5, sixseven 10, PANDIK 1, Aetos 11; Revive/BedLarp/LumeGX-RDNA1 0 in window. Digest: `mainline/thirdparty-commits.md` (rewritten each changed run; git history keeps prior digests); pre-audit 152-line digest archived at `albus/thirdparty-digest-prefix-audit-20261220.md`. Top candidates listed in `BACKPORTS.md` "2026-12-20 初次提交级扫描". A first-sight scan refuses to advance `head` when compare hits GitHub's 250-commit cap or any commit-detail fetch errors.
 - **Add a newly found project anytime**: `python mainline/scripts/thirdparty_watch.py --add owner/repo` (reads license/description, appends to `sources.json` with `commits: true`, and immediately first-sight scans it). Remove from commit watch: set `"commits": false`.
 - **Triage rule**: digest → does our tree already have the equivalent? (grep/source read) → if not, add a `BACKPORTS.md` entry with source repo + SHA + target files + risk → one branch/commit + attribution + one single-variable test car. GPL-compatible only.
-- **2026-12-20 first scan**: 13 commit-tracked repos, 152 code commits since 12-18 (124 core + 28 extended). Digest carried the untriaged list; top candidates listed in `BACKPORTS.md` "2026-12-20 初次提交级扫描".
+- **2026-12-20 first scan**: see above (corrected: **622** code commits, not 152). The "top candidates" bullets in `BACKPORTS.md` were drawn from the truncated 152-line digest, so they are valid but incomplete — the full 622-line digest needs triage.
 
 ## Manual review checklist (when a snapshot changes)
 
@@ -49,15 +50,19 @@ Maintained for `phoenixclyde/gta6-larp-mainline`. Last manual review: **2026-12-
 4. If accepted: one branch/commit per backport, build, run a single-variable test car per `TUNING-PLAN.md`, record result in `BACKPORTS.md`.
 5. Update `PROJECTS.md` (status/version/date) and the "Last manual review" line here.
 
-## Version snapshot (manual, 2026-12-19 ~20:00 GMT+8)
+## Version snapshot (manual, 2026-12-20 03:05 GMT+8)
 
 | Project | Latest seen | Time (UTC) |
 |---|---|---|
-| larpcity/larp main | `6213361c` | 12-19 05:38 |
+| larpcity/larp main | `08d3ea9956` (#454) | 12-19 18:09 |
 | larpcity/larp stable tag | v1.4-rc.2 | 12-16 22:00 |
 | skuza-oss/vodka | v0.8.1 (runtime = 0.8.0; 0.8.1 launcher-only) | 12-19 05:31 |
-| VGLALALA/vodka-rdna | v1.4.2 | 12-19 03:04 |
+| VGLALALA/vodka-rdna | v1.5.0-pre.1 | 12-19 17:55 |
+| JaxeMaster/Jaxe | v2026.12.19.1 (PR #345) | 12-19 17:49 |
 | recompdev/tequila | v0.4.3 | 12-19 03:27 |
-| AMD Adrenalin | 26.12.1 WHQL (32.0.32031.5009) | 12-16 |
+| apxllxz/Aetos | aetos-1.9.7 | 12-19 18:09 |
+| AMD Adrenalin | 26.12.1 WHQL (32.0.32031.5009) — installed on rig (12-20) | 12-16 |
 
 The live table is `mainline/upstream-status.md`.
+
+> **Base drift (2026-12-20 03:05 audit)**: upstream main moved `6213361c` → `08d3ea9956`; `git fetch origin main` shows our base is **68 commits behind** (HEAD..origin/main = 68). Our prod exe `B57E32E4` is built from `6213361c`; rebase + rebuild + re-verify is now a pending decision.
