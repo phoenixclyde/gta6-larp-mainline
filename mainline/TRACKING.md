@@ -1,6 +1,6 @@
 # Tracking — what we watch and how it stays current
 
-Maintained for `phoenixclyde/gta6-larp-mainline`. Last manual review: **2026-12-20 02:55 GMT+8**.
+Maintained for `phoenixclyde/gta6-larp-mainline`. Last manual review: **2026-12-20 03:25 GMT+8**（T-104 复核快照 CHANGED 3：larpcity 08d3ea9956 / vodka-rdna v1.5.0-pre.1 / Jaxe v2026.12.19.1；已更新 PROJECTS/BACKPORTS）。
 
 ## Sources watched
 
@@ -65,4 +65,4 @@ Maintained for `phoenixclyde/gta6-larp-mainline`. Last manual review: **2026-12-
 
 The live table is `mainline/upstream-status.md`.
 
-> **Base drift (2026-12-20 02:55 audit)**: upstream main moved `6213361c` → `08d3ea9956`; `git fetch origin main` shows our base is **68 commits behind** (HEAD..origin/main = 68). Our prod exe `B57E32E4` is built from `6213361c`; rebase + rebuild + re-verify is now a pending decision.
+> **Base drift (resolved 2026-12-20 03:2x, D-012)**: upstream main `6213361c` → `08d3ea9956`; we rebased the 12 local commits onto it and rebuilt prod exe **`087E967E`** (35,860,992 B), deployed to `Larp-prod`; `car_gate pre` READY. New-baseline on-track car verification = T-109 (next P2-1 car). Future upstream sync uses `git merge origin/main` (main is force-push protected, D-013).

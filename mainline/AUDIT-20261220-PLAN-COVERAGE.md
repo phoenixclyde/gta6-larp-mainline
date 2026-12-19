@@ -109,3 +109,8 @@
 - 原始审计：`albus/audit-all-rounds-user-messages-20261220.md`（471 行）、`albus/audit-all-rounds-work-inventory-20261220.md`（382 行）
 - 构建/映射脚本：`albus/build_plan_ledger.py`（含 W 覆盖断言 `--check-w` 逻辑）、`albus/apply_plan_ledger.py`
 - 规则：`gta6-larp-mainline/AGENTS.md` 铁律 13、§4 指向队列
+
+
+---
+
+> **R-02 更新（2026-12-20 03:19）**：自主推进后总账 109 项（新增 T-109 rebase 基线复验），CANCELLED 5（D-011：P1-3..P1-7），有效 104，DONE 72 → 总完成率 **69.2%**；`plan_status.py --render` 已追加 §0.4 `R-20261220-02`。（本报告的"建前 0/5"与 W 统计为 03:10 时点，仍成立。）
