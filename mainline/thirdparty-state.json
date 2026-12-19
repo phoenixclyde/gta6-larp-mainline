@@ -1,0 +1,75 @@
+{
+  "generated": "2026-12-19T18:26:19Z",
+  "repos": {
+    "JaxeMaster/Jaxe": {
+      "branch": "main",
+      "head": "6678f9bb2807f4c5201990234c20515289b03353",
+      "name": "JaxeMaster/Jaxe"
+    },
+    "LadrilloEnBici/Allan": {
+      "branch": "main",
+      "head": "b31fca6d3284cfa87fc57cb4c3672353c4cecf0a",
+      "name": "LadrilloEnBici/Allan"
+    },
+    "VGLALALA/vodka-rdna": {
+      "branch": "main",
+      "head": "7ceb9af0d9da48e7607a3d37e61b3e2aa4a37534",
+      "name": "VGLALALA/vodka-rdna"
+    },
+    "VictoryX-dev/Revive": {
+      "branch": "main",
+      "head": "6372f99a46f3cc4913157121d01b4a4e1518d7b4",
+      "name": "VictoryX-dev/Revive"
+    },
+    "WERFESR/PANDIK-WERFESR-SHADDER": {
+      "branch": "main",
+      "head": "67f740c6391e44b34aec2683d182849dbc8fc89b",
+      "name": "WERFESR/PANDIK-WERFESR-SHADDER"
+    },
+    "apxllxz/Aetos": {
+      "branch": "main",
+      "head": "65548814161b4f154c9277b374e3bb8ee7491125",
+      "name": "apxllxz/Aetos"
+    },
+    "fabionfsc/sixseven": {
+      "branch": "main",
+      "head": "14785f5e8f5d3dba1b4cdec4ebef438c0a8099ff",
+      "name": "fabionfsc/sixseven"
+    },
+    "gabztoo/LumeGX-RDNA1": {
+      "branch": "main",
+      "head": "99732c053d0c77e6cbf28aa3eec155f3c5df7f81",
+      "name": "gabztoo/LumeGX-RDNA1"
+    },
+    "larp-more-better/larp-more-better": {
+      "branch": "main",
+      "head": "2f3d9c9ab3c6af724f3d23e44dde966cf5559955",
+      "name": "larp-more-better/larp-more-better"
+    },
+    "recompdev/tequila": {
+      "branch": "main",
+      "head": "7c09631b53d286784d647c1628e19588f9d78978",
+      "name": "recompdev/tequila"
+    },
+    "sanzaru-js/BedLarp": {
+      "branch": "main",
+      "head": "2b2bba8e231f2c3ce4a5f8bf409c0bdaeb51a26a",
+      "name": "sanzaru-js/BedLarp"
+    },
+    "skuza-oss/vodka": {
+      "branch": "main",
+      "head": "da4549a766325faecbd58d7c0b830b1614d2b44b",
+      "name": "skuza-oss/vodka"
+    },
+    "wizard369op/wizardslop": {
+      "branch": "main",
+      "head": "5ec975fd09055924487d044bc670bedd8020f10b",
+      "name": "wizard369op/wizardslop"
+    },
+    "zortos293/XSEmu": {
+      "branch": "main",
+      "head": "f042c38fe38f46aea0ffcbb8dce6df109d2a5258",
+      "name": "zortos293/XSEmu"
+    }
+  }
+}

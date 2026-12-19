@@ -1,5 +1,5 @@
 {
-  "updated": "2026-12-19",
+  "updated": "2026-12-20",
   "gitea": [
     {
       "id": "larpcity-larp",
@@ -11,13 +11,19 @@
     }
   ],
   "github": [
-    { "id": "vodka", "repo": "skuza-oss/vodka", "role": "most active fork; v0.8.0 RDNA4 ray-query guard; issues #2950 #4311 #3993 #4331" },
-    { "id": "vodka-rdna", "repo": "VGLALALA/vodka-rdna", "role": "AMD-focused fork; #349 shader guard, FSR version option, XeFG 3x/4x" },
-    { "id": "tequila", "repo": "recompdev/tequila", "role": "VODKA fork; CPU scheduling / pacing" },
-    { "id": "lmb", "repo": "larp-more-better/larp-more-better", "role": "LMB fork (larp-frontier upstream); visual/perf fixes reused by VODKA/vodka-rdna" },
-    { "id": "jaxe", "repo": "JaxeMaster/Jaxe", "role": "AMD RX6000+ layer; version rollback launcher; fixes flow into VODKA" },
-    { "id": "revive", "repo": "VictoryX-dev/Revive", "role": "original VictoryX line; copy-queue reorder +8-12% fps, LZ4 PSO cache" },
-    { "id": "xsemu", "repo": "zortos293/XSEmu", "role": "generic Xbox GDK runner (XCL line)" },
-    { "id": "bedlarp", "repo": "sanzaru-js/BedLarp", "role": "larp-amd 4.6 tuned for RX 9000/RDNA4 (shader switches, FG async queue)" }
+    { "id": "vodka", "repo": "skuza-oss/vodka", "commits": true, "tier": "core", "role": "most active fork; v0.8.0 RDNA4 ray-query guard; issues #2950 #4311 #3993 #4331" },
+    { "id": "vodka-rdna", "repo": "VGLALALA/vodka-rdna", "commits": true, "tier": "core", "role": "AMD-focused fork; #349 shader guard, FSR version option, XeFG 3x/4x" },
+    { "id": "tequila", "repo": "recompdev/tequila", "commits": true, "tier": "core", "role": "VODKA fork; CPU scheduling / pacing" },
+    { "id": "lmb", "repo": "larp-more-better/larp-more-better", "commits": true, "tier": "core", "role": "LMB fork (larp-frontier upstream); visual/perf fixes reused by VODKA/vodka-rdna" },
+    { "id": "jaxe", "repo": "JaxeMaster/Jaxe", "commits": true, "tier": "core", "role": "AMD RX6000+ layer; version rollback launcher; fixes flow into VODKA" },
+    { "id": "revive", "repo": "VictoryX-dev/Revive", "commits": true, "tier": "core", "role": "original VictoryX line; copy-queue reorder +8-12% fps, LZ4 PSO cache" },
+    { "id": "bedlarp", "repo": "sanzaru-js/BedLarp", "commits": true, "tier": "core", "role": "larp-amd 4.6 tuned for RX 9000/RDNA4 (shader switches, FG async queue)" },
+    { "id": "xsemu", "repo": "zortos293/XSEmu", "commits": false, "tier": "watch", "role": "generic Xbox GDK runner (XCL line); releases only, no commit watch" },
+    { "id": "lumegx-rdna1", "repo": "gabztoo/LumeGX-RDNA1", "commits": true, "tier": "extended", "role": "larp for AMD RDNA1 (RX 5700 XT): mesh records, barycentrics stage, GPU hang fix; discovered 2026-12-20" },
+    { "id": "wizardslop", "repo": "wizard369op/wizardslop", "commits": true, "tier": "extended", "role": "larp fork (LARPSLOP 0.7.3) on AMD Radeon; discovered 2026-12-20" },
+    { "id": "allan", "repo": "LadrilloEnBici/Allan", "commits": true, "tier": "extended", "role": "Windows x64 Xbox Series layer forked from VODKA; v60 LMB compiler + WDDM spill guard; discovered 2026-12-20" },
+    { "id": "sixseven", "repo": "fabionfsc/sixseven", "commits": true, "tier": "extended", "role": "experimental layer built on LarpCity (Preview 40); discovered 2026-12-20" },
+    { "id": "pandik", "repo": "WERFESR/PANDIK-WERFESR-SHADDER", "commits": true, "tier": "extended", "role": "GDK compat layer built on larp; v2.2 VRAM/RAM/RT memory savings; discovered 2026-12-20" },
+    { "id": "aetos", "repo": "apxllxz/Aetos", "commits": true, "tier": "extended", "role": "Xbox Series GDK & D3D12_XS layer; frame pacing experiments; discovered 2026-12-20" }
   ]
 }

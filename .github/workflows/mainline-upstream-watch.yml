@@ -24,11 +24,16 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: python mainline/scripts/upstream_watch.py
+      - name: Refresh third-party commit digest
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: python mainline/scripts/thirdparty_watch.py
       - name: Commit snapshot if changed
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add mainline/upstream-status.md mainline/upstream-status.json
+          git add mainline/upstream-status.md mainline/upstream-status.json \
+                  mainline/thirdparty-commits.md mainline/thirdparty-state.json
           if ! git diff --cached --quiet; then
             git commit -m "chore(watch): refresh upstream status $(date -u +%F)"
             git push

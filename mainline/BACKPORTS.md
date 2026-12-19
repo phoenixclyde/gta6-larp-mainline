@@ -26,12 +26,16 @@ Base: upstream `6213361c` + our 2 commits (see `MAINLINE.md`). Test rig: i7-1270
 
 **Priority**: high (directly targets our 19:18 hang class). **Risk**: shader cache rebuild only; guard is a control-flow change inside replacement shaders.
 
+**2026-12-20 update**: `LARP_COMMITTED_GUARD=1`（叠加 `texture_detail=1 level down` 消 0x139 显存压力）已被 P1-2c 验证：世界内 ≥35min（CSV 204 个世界样、median 29.7fps、scene_break 8、无故障；约 00:42→01:17+，进程活到 01:37:37 被误停）⇒ env 路线成立、不必先移植。34 个未守卫 compute shader 缺口仍在（只有要默认生效或再挂起/DRED 指向 ray-query 时才补）；VODKA v1.5.0-pre.1 / PR #363 也带 "stability fixes" 待看。
+
 ---
 
 ## B-002 · vodka-rdna #349 — ray-query hit read only behind hit test in 12 built-in shaders
 
 **Source**: VGLALALA/vodka-rdna **v1.4.2** (2026-12-19 03:04Z) notes (fetched): "Ray-query hit data read only behind the hit test in twelve replacement shaders, which could end the device on RDNA 4. They are built into `vodka.exe` … (#349)". Its README quotes LiquidChrist: on RX 9070 XT, 14 of 100 world loads lost with stock shaders, none of 100 with two of them guarded.
 **Relation**: likely a rebuild/rebrand of the same guard as B-001 (its release also ports the translator guard from vodka-rdna #323 per VODKA 0.8.0 notes). Evaluate whether it adds any shader beyond our 20 guarded / VODKA's 13 when we do the B-001 diff.
+
+**2026-12-20 update**: vodka-rdna **v1.5.0-pre.1** (12-19 17:55Z, PR #363) merges upstream VODKA 0.8.x launcher/overlays + weather/shader/memory/stability fixes; translator changed → shader/pipeline cache rebuilt once. Also in digest: `4501acc702` "Merge the VRAM leak fixes", `55445547bd` traces off accel structures not submitted, `802c39c009` map streamed geometry 2MiB chunks/8MiB heaps on tight cards, `09c65b1a0a` 2MiB RT slabs on tight cards, `e8b3277ff1` retire freed view slots in two phases. → candidate set for triage (not yet evaluated in our tree).
 
 ## B-003 · BedLarp (sanzaru-js, "larp-amd 4.6 tuned for AMD RX 9000") — shader switches + FG async queue
 
@@ -48,6 +52,7 @@ Items to evaluate (most are env-switch style on its larp-amd base):
 - **XeSS FG 3x/4x on AMD** (vodka-rdna, needs Intel `libxess_fg.dll` 1.3.1.78 + xeunlock memory patch + xepacing; switches `LARP_XESS_MFG_UNLOCK=0`, `LARP_XESS_FG_PACING=0`). We have FSR FG 2x + MVFG up to 6x already; XeFG is an optional third path. **Status**: candidate, low priority, requires third-party DLL not shipped.
 - **DLSS 5 neural rendering on AMD** (vodka-rdna pre.4, separate nr package; experimental). **Status**: watch only (experimental, separate native blob; not for mainline yet).
 - **FSR version option** (vodka-rdna): ours already has `LARP_FSR_VERSION` + `LARP_FSR_FG_VERSION`. **done** (upstream).
+- **2026-12-20 evidence**: **Jaxe v2026.12.19.1** (`8314f0430e`, PR #345) "fix(gpu): prevent null writes when the draw record pool fills" — two workers compete for the last free record, null write at `+0x4f3fc13`; pool 20,000→40,000 on Series X/S builds (credits VODKA #3802). Directly maps to our `LARP_RECORD_POOL_MB` (default 1024 in `crates/larp-gpu/src/passrec.rs`) — evaluate whether our equivalent can hit the same crash, then port or raise. **Status**: candidate (elevated within B-004).
 
 ## B-005 · tequila (recompdev) — CPU scheduling / pacing
 
@@ -94,3 +99,15 @@ Items to evaluate (most are env-switch style on its larp-amd base):
 | larpcity main | `LARP_HEAP_FIRST_LANE`, `LARP_NO_LIVE_QUADS`, `LARP_LOOP_EXIT`, `LARP_JOIN_EDGES`, `LARP_COMPILER_GUARD` | AMD Windows shader/compiler stability defaults (as AMD package `82da929b`) |
 | larpcity main | `LARP_COMMITTED_GUARD` (Intel form, env-forceable) | committed-triangle ray-query guard (translator + 20 compute shaders) — B-001 |
 | larpcity main | `LARP_FSR_VERSION`, `LARP_FSR_FG_VERSION`, `LARP_FRAME_GENERATOR=fsr/mvfg`, MVFG 2x–6x, `LARP_FRAME_RATE` 1..1000 | upscaler / frame-gen knobs |
+
+---
+
+## 2026-12-20 初次提交级扫描（`thirdparty_watch.py`；全部 untriaged，供逐条核等价/立项）
+
+- 范围：13 个 commit-tracked repo（core 7 + extended 6，均 GPL-3.0；`XSEmu` 只跟 release），自 12-18 起共 **152** 个代码 commit（core 124 + extended 28）。全量清单：`mainline/thirdparty-commits.md`（首次 124 条另存 `albus/thirdparty-initial-digest-20261220.md`）。**规则**：先看我们树里是否已有等价实现，再进 `BACKPORTS.md`（源 repo+SHA、目标文件、风险、一车验证）。
+- **VODKA（v0.8.0/0.8.1 之后；37 条）重点**：`be442fa838` skip registry lock on untracked descriptor teardowns (#4088)；`d3491718be` pipeline workers for a warm startup queue；`b86717595c` reuse refresh scratch lists & hash shadow ranges w/o SipHash (#4270)；`03bb7da03c` keep concurrent GPU failures from cutting off DRED logging；`166e067792` collect DRED once on generic device removal & FG fence loss；`0ed001f0bd` flush pending barriers before recording indirect clamps；`9eaebdc8d4` split oversized trail/scattering dispatches (#4224)；`65c272daeb` repair incomplete streamed textures on a complete 2D read (#4020)；`e4cf540288` comparison sampler mip bias (#4160)；`8f400a64e1` preserve unused descriptor ranges across bundle refills (#4007)；`c21b51c3bb` shared pager slots out of reuse during storage writes；`7fc1ea06e3` subrender mirror filter weights (#3543)。
+- **vodka-rdna v1.5.0-pre.1（44 条）**：`4501acc702` VRAM leak fixes；`55445547bd` traces off accel structures not submitted；`802c39c009` 2MiB streamed geometry / 8MiB heaps on tight cards；`09c65b1a0a` 2MiB RT slabs；`e8b3277ff1` retire freed view slots in two phases；`56eaa08019` R11G11B10 alias-pool；`08c8d0488e` port shader fixes from VODKA 0.8.x。
+- **tequila 0.4.3（25 条）**：`0adef6b614` inherent job-system hooks off while ASI mods loaded；`e3a51c1a04` NPC fade flicker / cap pipeline workers open world；`d1ddaed761` flush pending enhanced barriers before indirect clamp；`b96613af87` bounded OOM commit give-back with retry；`33d96071be` LMB 64KiB radix page table port；`e39ba54c36` faint quad fades。
+- **Jaxe（18 条）**：`8314f0430e` draw-record pool null write / 20k→40k（见 B-004）；`9b38aa30a8` v2026.12.18.17；`e47f7f98da` v2026.12.18.15。
+- **extended 6**：Allan `b31fca6d32`（v60 LMB v0.6.3 compiler + WDDM spill guard）、`a1ad7038ca`（sky/volumetric flicker & NaN）；sixseven `5b1a1ac471`（reject removed fences before skipping deps）、`77f384b55d`（retire depth descriptors safely and verify GPU progress）、`edd7fdb1f0`（keep diagnostic paths out of pipeline keys）；Aetos `6554881416`（experimental frame pacing & heavy pipeline admission）、`1e85539c83`（Vodka shader safety & GPU stability ports）；wizardslop `5ec975fd09`（LARPSLOP 0.7.3）；PANDIK `67f740c639`（v2.2 VRAM/RAM/RT savings）；LumeGX-RDNA1 近 2 条为 CI/清理（code 0）。
+- 跟踪方式：`thirdparty_watch.py`（每次现有每日 watch 自动刷 digest；新项目随时 `--add owner/repo`）；**不另建定时发现任务**。

@@ -27,6 +27,16 @@ Maintained for `phoenixclyde/gta6-larp-mainline`. Last manual review: **2026-12-
 - Runs daily via `.github/workflows/mainline-upstream-watch.yml` (cron `17 1 * * *` UTC = 09:17 GMT+8) and on demand (`workflow_dispatch`). It commits the refreshed snapshot when it changes.
 - Run locally: `python mainline/scripts/upstream_watch.py` (optional `GITHUB_TOKEN` env for a higher GitHub rate limit).
 
+## Third-party commit watch (commit-level; on demand + existing daily job)
+
+- **Why**: our main job is porting good commits from the sibling projects (PROJECTS.md) onto our mainline — release snapshots miss fixes between releases, and VODKA moves fast.
+- **Tool**: `mainline/scripts/thirdparty_watch.py` (stdlib). Tracks repos in `mainline/sources.json` with `"commits": true`: **core 7** = `skuza-oss/vodka`, `VGLALALA/vodka-rdna`, `recompdev/tequila`, `larp-more-better/larp-more-better`, `JaxeMaster/Jaxe`, `VictoryX-dev/Revive`, `sanzaru-js/BedLarp`; **extended 6** (discovered 2026-12-20, all GPL-3.0): `gabztoo/LumeGX-RDNA1`, `wizard369op/wizardslop`, `LadrilloEnBici/Allan`, `fabionfsc/sixseven`, `WERFESR/PANDIK-WERFESR-SHADDER`, `apxllxz/Aetos`. `zortos293/XSEmu` is release-only (`"commits": false`).
+- **Output**: `mainline/thirdparty-commits.md` (new code commits since last run; filtered to `crates/ shaders/ apps/ tools/`, area = gpu/shader/hle/core; lists touched files) + `mainline/thirdparty-state.json` (last head per repo). First run with `--since <ISO>` lists history; afterwards only new commits.
+- **Runs**: same existing daily `mainline-upstream-watch` workflow (right after `upstream_watch.py`; no extra scheduled job). Locally: `python mainline/scripts/thirdparty_watch.py` (set `GITHUB_TOKEN`/`GH_TOKEN` for the 5000/h rate limit; unauthenticated works at 60/h). **No scheduled new-project discovery** — add projects as they are found (PROJECTS.md / release notes / community / tracking).
+- **Add a newly found project anytime**: `python mainline/scripts/thirdparty_watch.py --add owner/repo` (reads license/description, appends to `sources.json` with `commits: true`, and immediately first-sight scans it). Remove from commit watch: set `"commits": false`.
+- **Triage rule**: digest → does our tree already have the equivalent? (grep/source read) → if not, add a `BACKPORTS.md` entry with source repo + SHA + target files + risk → one branch/commit + attribution + one single-variable test car. GPL-compatible only.
+- **2026-12-20 first scan**: 13 commit-tracked repos, 152 code commits since 12-18 (124 core + 28 extended). Digest carried the untriaged list; top candidates listed in `BACKPORTS.md` "2026-12-20 初次提交级扫描".
+
 ## Manual review checklist (when a snapshot changes)
 
 1. Read the new release notes / commits of the changed project (links in `PROJECTS.md`).
