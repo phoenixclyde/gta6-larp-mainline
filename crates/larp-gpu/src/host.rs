@@ -12138,6 +12138,18 @@ fn inflight_tickets_landed(plans: &[&CardPlan]) {
     }
 }
 
+/// A lost device cannot satisfy a queue dependency or advance a retirement
+/// floor. A removed fence reads `u64::MAX`, which must never compare as
+/// "already complete" (sixseven `5b1a1ac471`, GPL-3.0).
+fn queue_progress(fence: &ID3D12Fence, dependency: &str) -> u64 {
+    // SAFETY: the caller retains the queue fence throughout this query.
+    let value = unsafe { fence.GetCompletedValue() };
+    if value == u64::MAX {
+        fail(format_args!("device lost while checking {dependency}"));
+    }
+    value
+}
+
 /// D3D12 returns UINT64_MAX when the device has been removed.
 fn completed_fence(value: u64) -> Option<u64> {
     (value != u64::MAX).then_some(value)
@@ -15844,8 +15856,7 @@ impl Host {
         }
         waited[queue] = value;
         COPY_WAITS[0].fetch_add(1, Ordering::Relaxed);
-        // SAFETY: a plain query.
-        let reached = unsafe { self.copy_fence.GetCompletedValue() };
+        let reached = queue_progress(&self.copy_fence, "copy queue");
         let not_run = if crate::cardzones::times() {
             classes_not_run(&mut COPY_SIGNALLED.lock().unwrap_or_else(|e| e.into_inner()), reached, value)
         } else {
@@ -17702,8 +17713,7 @@ impl Host {
     /// the wait.
     fn order(&self, queue: usize, value: u64, why: usize) -> bool {
         let mut waited = self.waited.lock().unwrap_or_else(|e| e.into_inner());
-        // SAFETY: a plain query.
-        if value <= waited[queue] || unsafe { self.fences[crate::queues::other(queue)].GetCompletedValue() } >= value {
+        if value <= waited[queue] || queue_progress(&self.fences[crate::queues::other(queue)], "cross-queue dependency") >= value {
             return false;
         }
         // SAFETY: our queue and the other queue's fence, at a committed value
@@ -17912,8 +17922,7 @@ impl Host {
         {
             let other = crate::queues::other(queue);
             let waited = self.waited.lock().unwrap_or_else(|e| e.into_inner())[queue];
-            // SAFETY: a plain query.
-            let done = unsafe { self.fences[other].GetCompletedValue() };
+            let done = queue_progress(&self.fences[other], "in-flight queue work");
             crate::queues::sent(queue, self.signalled[other].load(Ordering::Acquire) > waited.max(done));
         }
         #[cfg(not(feature = "diagnostics"))]
@@ -17962,8 +17971,7 @@ impl Host {
         if latest <= floor {
             return false;
         }
-        // SAFETY: a plain query.
-        let done = unsafe { self.fences[of].GetCompletedValue() };
+        let done = queue_progress(&self.fences[of], "in-flight queue work");
         latest > floor.max(done)
     }
 
@@ -17975,8 +17983,7 @@ impl Host {
     fn flights<R>(&self, of: usize, floor: u64, f: impl FnOnce(&[(u64, Option<&Touch>)], u64) -> R) -> Option<R> {
         let latest = self.signalled[of].load(Ordering::Acquire);
         let waited = self.waited.lock().unwrap_or_else(|e| e.into_inner())[crate::queues::other(of)];
-        // SAFETY: a plain query.
-        let done = unsafe { self.fences[of].GetCompletedValue() };
+        let done = queue_progress(&self.fences[of], "in-flight queue work");
         let floor = floor.max(done);
         if latest <= floor {
             return None;
@@ -18063,8 +18070,7 @@ impl Host {
             for q in [crate::queues::GRAPHICS, crate::queues::COMPUTE] {
                 let target = self.signalled[q].load(Ordering::Acquire);
                 if target > 0 {
-                    // SAFETY: plain fence query on live host fence.
-                    if unsafe { self.fences[q].GetCompletedValue() } < target {
+                    if queue_progress(&self.fences[q], "geometry tile unmap") < target {
                         // SAFETY: `copy_queue` and `fences[q]` are live host objects
                         // and `target` was already signalled on `q`.
                         if let Err(e) = unsafe { self.copy_queue.Wait(&self.fences[q], target) } {
@@ -18209,8 +18215,7 @@ impl Host {
             }
         };
         let Some((fence, value)) = mark else { return };
-        // SAFETY: a plain query.
-        if unsafe { fence.GetCompletedValue() } >= value {
+        if queue_progress(&fence, "relay fetch") >= value {
             return;
         }
         // SAFETY: our queue and the relay's fence, at a value whose signal
