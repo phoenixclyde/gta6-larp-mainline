@@ -39,7 +39,7 @@ Base: upstream `6213361c` (upstream main has since moved to `08d3ea9956`; local 
 
 **2026-12-20 update**: vodka-rdna **v1.5.0-pre.1** (12-19 17:55Z, PR #363) merges upstream VODKA 0.8.x launcher/overlays + weather/shader/memory/stability fixes; translator changed → shader/pipeline cache rebuilt once. Also in digest: `4501acc702` "Merge the VRAM leak fixes", `55445547bd` traces off accel structures not submitted, `802c39c009` map streamed geometry 2MiB chunks/8MiB heaps on tight cards, `09c65b1a0a` 2MiB RT slabs on tight cards, `e8b3277ff1` retire freed view slots in two phases. → candidate set for triage (not yet evaluated in our tree).
 
-**2026-12-20 03:45 T-015 triage**: #349 的 12 个 shader 对我方零新增（均在 21 个 guarded 内）。v1.5.0-pre.1 真正应追 4 件：`02b78aee97` placed texture 未随 pager unmap 驱逐（`resource.rs:3616`/`:3910` append-only；**port-candidate P2/VRAM**，T-110）；`e8b3277ff1` freed view slots 两阶段退役（`slotfree.rs` 仍 FRAMES=3/LIMIT 65_536；evaluate P2，T-113）；`55445547bd` trace 不绑未提交列表（rt.rs 无 host-list/submitted 跟踪；evaluate P2，T-114）；`5db08082f0` paging wait heartbeat（`residency.rs` 无 heartbeat；evaluate P2，T-115）。
+**2026-12-20 03:30 T-015 triage**: #349 的 12 个 shader 对我方零新增（均在 21 个 guarded 内）。v1.5.0-pre.1 真正应追 4 件：`02b78aee97` placed texture 未随 pager unmap 驱逐（`resource.rs:3616`/`:3910` append-only；**port-candidate P2/VRAM**，T-110）；`e8b3277ff1` freed view slots 两阶段退役（`slotfree.rs` 仍 FRAMES=3/LIMIT 65_536；evaluate P2，T-113）；`55445547bd` trace 不绑未提交列表（rt.rs 无 host-list/submitted 跟踪；evaluate P2，T-114）；`5db08082f0` paging wait heartbeat（`residency.rs` 无 heartbeat；evaluate P2，T-115）。
 
 ## B-003 · BedLarp (sanzaru-js, "larp-amd 4.6 tuned for AMD RX 9000") — shader switches + FG async queue
 
@@ -60,7 +60,7 @@ Items to evaluate (most are env-switch style on its larp-amd base):
 - **FSR version option** (vodka-rdna): ours already has `LARP_FSR_VERSION` + `LARP_FSR_FG_VERSION`. **done** (upstream).
 - **2026-12-20 evidence**: **Jaxe v2026.12.19.1** (`8314f0430e`, PR #345) "fix(gpu): prevent null writes when the draw record pool fills" — two workers compete for the last free record, null write at `+0x4f3fc13`; pool 20,000→40,000 on Series X/S builds (credits VODKA #3802). Directly maps to our `LARP_RECORD_POOL_MB` (default 1024 in `crates/larp-gpu/src/passrec.rs`) — evaluate whether our equivalent can hit the same crash, then port or raise. **Status**: candidate (elevated within B-004). **2026-12-20 03:2x 更新**：上游 main `5617766a`（#371）已把 48-byte record pool 扩到 40k 并 guard overflow——本轮 D-012 rebase 到 `08d3ea9956` 已随基线纳入，此子项无需另行 backport（保留为已到位证据）；Jaxe #345 其余差异继续观察。
 
-**2026-12-20 03:45 T-015 triage note**: Jaxe #345（`8314f0430e` / merge `6678f9bb28`）与上游 #371（`5617766a`，已在 `08d3ea9956`）同源 → 该子项**已到位/关闭**（`apps/larp/src/record_room.rs` 在树内；`LARP_RECORD_POOL_MB` 保留独立预算项）。PANDIK `67f740c639`（全默认关的 VRAM pack / RT_COMPACT）与 B-002 候选重叠，并入显存候选观察（T-120）。
+**2026-12-20 03:30 T-015 triage note**: Jaxe #345（`8314f0430e` / merge `6678f9bb28`）与上游 #371（`5617766a`，已在 `08d3ea9956`）同源 → 该子项**已到位/关闭**（`apps/larp/src/record_room.rs` 在树内；`LARP_RECORD_POOL_MB` 保留独立预算项）。PANDIK `67f740c639`（全默认关的 VRAM pack / RT_COMPACT）与 B-002 候选重叠，并入显存候选观察（T-120）。
 
 ## B-005 · tequila (recompdev) — CPU scheduling / pacing
 
@@ -69,7 +69,7 @@ Items to evaluate (most are env-switch style on its larp-amd base):
 - "gated NVIDIA-only paths cleanly for AMD Radeon and Intel Arc GPUs" — no RDNA4-specific fix.
 **Our action**: check which are already in our newer main (`LARP_SUBRENDER_WORKERS`, priority code in `hle`), and whether any FSR-FG pacing fix is missing upstream. **Status**: candidate, low-medium.
 
-**2026-12-20 03:45 T-015 triage（tequila 256 条全部分诊）**：tequila 是 VODKA 系（NVIDIA 定向）分叉 + LMB v0.6.3/v0.7.0 移植；**没有一条**直接修补我们主故障类（`0x887A0006`/`0x141`/ring UAF/amdxc64）的未覆盖缺陷。分类：崩溃/稳定 39、CPU 调度 20、性能 71、画面 14、工具/发布/merge 107、其它 5。
+**2026-12-20 03:30 T-015 triage（tequila 256 条全部分诊）**：tequila 是 VODKA 系（NVIDIA 定向）分叉 + LMB v0.6.3/v0.7.0 移植；**没有一条**直接修补我们主故障类（`0x887A0006`/`0x141`/ring UAF/amdxc64）的未覆盖缺陷。分类：崩溃/稳定 39、CPU 调度 20、性能 71、画面 14、工具/发布/merge 107、其它 5。
 - **B-005a（test-first P2，env-only 一车，T-111）**：`59c45af262` subrender 线程 5→8/auto —— 本树已有 `LARP_SUBRENDER_WORKERS=auto`（`apps/larp/src/subrender.rs:1-2,722-870`；默认 BUILT=5；>5 自动关 async switch），零代码即可试（需发车）。
 - **B-005b（port-candidate P2，T-112）**：`b96613af87` cardmem OOM 应急回收 + 单次重试（Adapted from LMB v0.7.0；本树无 `cardmem/commit.rs`，需把 `card_pool::trim/trim_spill_caches` 映射到 `texheap::keep_empty(0)`/`mips::trim_kept`；与 B-001 VRAM 压力场景互补；独立变量一车一改）。
 - **B-005c（evaluate-first P2/P3，并入 T-120）**：`dd79d7b11f`/`67fc363281` WDDM 分页 stall lease 喂标题 watchdog（本树无 lease；`LARP_TITLE_WATCHDOG=0` 是直接禁 watchdog）；先取证 0x141 是否伴 >2s 提交/分页卡顿。
@@ -82,7 +82,7 @@ Items to evaluate (most are env-switch style on its larp-amd base):
 **Other ideas**: Fat-LTO + PGO dual-arch build (`larp.exe` x86-64-v3 + `larp-znver5.exe`), "RT pool −42%", hotfix via drop-in zip without recompiling shaders, `lmb.toml` + F10/F9 settings, Native Graphics tab.
 **Our action**: check whether main already has the visual fixes (grep / release notes); if not, evaluate port (GPL-3.0). Build tricks: PGO/LTO we can adopt in our build pipeline. **Status**: candidate (quality/perf).
 
-**2026-12-20 03:45 T-015 triage note**: LMB 本窗仅 2 条：`5c6340cd22` = v0.6.3 发布快照（18 文件 +984/-269：`emit/buffer_tests|exchanges|lower.rs`、`perf_flags.rs`、`sort_ray_tiles` 测试等），`309fb14f1f` = v0.6.2 首次整仓快照（300 文件，not-relevant）。我方基线已有 `shadow_ray_tile_sync`/`tiled_shadows`/`fog_tile_bounds`/`buffer_tests`/`perf_flags`，其余视觉项（阴影比较采样器、纹理闪烁、发光头发、白雾、树消失、水面鬼影等）需与 larp-frontier v0.6.3 逐项 diff 后再定；Allan `b31fca6d32` v60 带入同源 v0.6.3 编译器内容，与 B-006 合并同一次 diff（T-120，P3）。
+**2026-12-20 03:30 T-015 triage note**: LMB 本窗仅 2 条：`5c6340cd22` = v0.6.3 发布快照（18 文件 +984/-269：`emit/buffer_tests|exchanges|lower.rs`、`perf_flags.rs`、`sort_ray_tiles` 测试等），`309fb14f1f` = v0.6.2 首次整仓快照（300 文件，not-relevant）。我方基线已有 `shadow_ray_tile_sync`/`tiled_shadows`/`fog_tile_bounds`/`buffer_tests`/`perf_flags`，其余视觉项（阴影比较采样器、纹理闪烁、发光头发、白雾、树消失、水面鬼影等）需与 larp-frontier v0.6.3 逐项 diff 后再定；Allan `b31fca6d32` v60 带入同源 v0.6.3 编译器内容，与 B-006 合并同一次 diff（T-120，P3）。
 
 ## B-007 · VODKA 0.8.0 other items
 
@@ -102,7 +102,7 @@ Items to evaluate (most are env-switch style on its larp-amd base):
 **Source**: `github.com/JaxeMaster/Jaxe` (★72; v2026.12.18.7 12-18 07:05Z; manager MrEikka; mirrors `git.gtahub.st/MrEikka/jaxe`). Layer for AMD RX 6000+; version switch + rollback launcher, per-install `jaxe.ini`, shared saves, FasterMP (ex-SixM) multiplayer component; VODKA 0.7.7 credits MrEikka/jaxe (fixes flowed in via ByBogdy).
 **Our action**: scan its changelog for AMD-specific fixes not yet in larpcity main (shader switches / memory). Low priority compared to B-001; keep watched in `upstream-status.md` (**added**). **Status**: candidate.
 
-**2026-12-20 03:45 T-015 triage note**: 本窗 Jaxe 23 条中 22 条是版本发布快照（无 body；代码为 `crates/jaxe-*` 重命名副本 + 独有模块 rebar/phone/jaxe-ultrawide/xefg/RX6000 自动配置）；除 #345（已由上游 #371 覆盖、见 B-004）外无单条可审通用价值 → 维持 watch-only、不排期移植。Aetos 的 async compute / 窄 buffer 屏障属 GPU 层独立候选（T-116/T-117），不挂 B-009。
+**2026-12-20 03:30 T-015 triage note**: 本窗 Jaxe 23 条中 22 条是版本发布快照（无 body；代码为 `crates/jaxe-*` 重命名副本 + 独有模块 rebar/phone/jaxe-ultrawide/xefg/RX6000 自动配置）；除 #345（已由上游 #371 覆盖、见 B-004）外无单条可审通用价值 → 维持 watch-only、不排期移植。Aetos 的 async compute / 窄 buffer 屏障属 GPU 层独立候选（T-116/T-117），不挂 B-009。
 
 ## B-010 · XSEmu / other runners (watch only)
 
@@ -110,7 +110,7 @@ Items to evaluate (most are env-switch style on its larp-amd base):
 
 ---
 
-**2026-12-20 03:45 T-015 extended 观测结论**：sixseven 6 条核心修复已在上游基线（`19993c9438`→`lower.rs:20173`/`shader_replace.rs:1119`；`04b2cc801c`→`readbacks.rs`/`heaps.rs:1136`；`71bc0067e6`→`dstorage.rs:1865`；`fb10fca1cb`→`draw.rs:6388` 等；`edd7fdb1f0`→`manifest.rs:1651`；`4c003a2998`→`texevents.rs`/`cardmem.rs`），余 `5b1a1ac471` 为 P3 候选（T-118）；`77f384b55d` 大规模实验（自有 `queue_probe.rs`）evaluate P3 不立项。Aetos 1.9.6 `1e85539c83` 大多已覆盖、2 小项 P3（T-120）；`2aaaafe952` 真 compute 队列（T-116，P2 evaluate）、`8a5304dd98` 窄 barrier/fat LTO（T-117，P2 evaluate）。LMB/Allan/PANDIK/wizardslop 见 B-006/B-002/T-120。XSEmu 本窗无提交。
+**2026-12-20 03:30 T-015 extended 观测结论**：sixseven 6 条核心修复已在上游基线（`19993c9438`→`lower.rs:20173`/`shader_replace.rs:1119`；`04b2cc801c`→`readbacks.rs`/`heaps.rs:1136`；`71bc0067e6`→`dstorage.rs:1865`；`fb10fca1cb`→`draw.rs:6388` 等；`edd7fdb1f0`→`manifest.rs:1651`；`4c003a2998`→`texevents.rs`/`cardmem.rs`），余 `5b1a1ac471` 为 P3 候选（T-118）；`77f384b55d` 大规模实验（自有 `queue_probe.rs`）evaluate P3 不立项。Aetos 1.9.6 `1e85539c83` 大多已覆盖、2 小项 P3（T-120）；`2aaaafe952` 真 compute 队列（T-116，P2 evaluate）、`8a5304dd98` 窄 barrier/fat LTO（T-117，P2 evaluate）。LMB/Allan/PANDIK/wizardslop 见 B-006/B-002/T-120。XSEmu 本窗无提交。
 
 ## What we already have (no backport needed)
 
@@ -125,7 +125,7 @@ Items to evaluate (most are env-switch style on its larp-amd base):
 
 ## 2026-12-20 初次提交级扫描（`thirdparty_watch.py`；全部 untriaged，供逐条核等价/立项）
 
-> **注（2026-12-20 03:45，T-015 完成）**：本节为初扫（02:19）重点摘要；622 条**逐条分类 + 重点候选核实**的最终结果见文末「2026-12-20 622 条提交级 triage（T-015）」。分诊明细：`albus/triage-vodka-vodka-rdna-20261220.md`（313 条）、`albus/triage-tequila-20261220.md`（256 条）、`albus/triage-others-20261220.md`（53 条）；合计 313+256+53=622。
+> **注（2026-12-20 03:30，T-015 完成）**：本节为初扫（02:19）重点摘要；622 条**逐条分类 + 重点候选核实**的最终结果见文末「2026-12-20 622 条提交级 triage（T-015）」。分诊明细：`albus/triage-vodka-vodka-rdna-20261220.md`（313 条）、`albus/triage-tequila-20261220.md`（256 条）、`albus/triage-others-20261220.md`（53 条）；合计 313+256+53=622。
 
 - 范围：13 个 commit-tracked repo（core 7 + extended 6，均 GPL-3.0；`XSEmu` 只跟 release）。**2026-12-20 02:55 审计更正**：初扫（02:19）每仓只取 `per_page=50` 一页，vodka / vodka-rdna / tequila 被静默截断，152 条低估约 4 倍；加分布式分页（per_page=100 翻页）并改为失败不前进 head 后重扫（window = 12-16T18:19:17Z 起，不是 12-18），共 **622** 个代码 commit：vodka 128、vodka-rdna 185、tequila 256、LMB 2、Jaxe 23、wizardslop 1、Allan 5、sixseven 10、PANDIK 1、Aetos 11；Revive/BedLarp/LumeGX 窗口内 0。全量清单：`mainline/thirdparty-commits.md`；旧 152 条 digest 存档 `albus/thirdparty-digest-prefix-audit-20261220.md`。**规则**：先看我们树里是否已有等价实现，再进 `BACKPORTS.md`（源 repo+SHA、目标文件、风险、一车验证）。
 - **VODKA（v0.8.0/0.8.1 之后；128 条，初扫 37 条中的重点）**：`be442fa838` skip registry lock on untracked descriptor teardowns (#4088)；`d3491718be` pipeline workers for a warm startup queue；`b86717595c` reuse refresh scratch lists & hash shadow ranges w/o SipHash (#4270)；`03bb7da03c` keep concurrent GPU failures from cutting off DRED logging；`166e067792` collect DRED once on generic device removal & FG fence loss；`0ed001f0bd` flush pending barriers before recording indirect clamps；`9eaebdc8d4` split oversized trail/scattering dispatches (#4224)；`65c272daeb` repair incomplete streamed textures on a complete 2D read (#4020)；`e4cf540288` comparison sampler mip bias (#4160)；`8f400a64e1` preserve unused descriptor ranges across bundle refills (#4007)；`c21b51c3bb` shared pager slots out of reuse during storage writes；`7fc1ea06e3` subrender mirror filter weights (#3543)。
