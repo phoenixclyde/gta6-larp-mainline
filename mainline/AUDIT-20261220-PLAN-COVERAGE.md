@@ -145,3 +145,5 @@
 > **R-26 更新（2026-12-20 16:55）**：T-135 落码 `489d4ca9`（Jaxe ee1edaa410 适配：`larp-shader` emit/lower.rs+mod.rs+host.rs 6 组超大 mesh 输出按 OSG1/ISG1 白名单裁未用 TEXCOORD，36 处测试 Parts 补字段，omit_texcoords_tests 1/1，mesh_outputs.rs 编译 1 ignored，lib 490/2 预存；Cache FULL）→ T-135 DOING（待问机主部署+实车）。总账 146：DONE 99、DOING 5、TODO 18、BLOCKED 19、CANCELLED 5；有效 141 → binary **70.2%** / weighted **72.0%**（`R-20261220-26`）。
 
 > **R-27 更新（2026-12-20 17:05）**：机主 16:51 授权重建决策 → T-135 真缓存+D3D12 集成测试 6/6 通过；批量重建并部署 exe `80FBCE8F`（36,044,800B，`--help` rc0，无探针，含 T-114 `119856cb`/T-118 `5cd730ca`/T-122 `52ac8a2c`/T-142 `7b1999f5`/T-135 `489d4ca9`）到 Larp-prod；car_gate+car_baseline 升 B2，`pre` = READY。总账 146：DONE 99、DOING 5、TODO 18、BLOCKED 19、CANCELLED 5；有效 141 → binary **70.2%** / weighted **72.0%**（`R-20261220-27`）。
+
+> **R-28 更新（2026-12-20 17:06）**：发车实车 P2-3（PID 25244，exe 80FBCE8F/B2，含 T-114/T-118/T-122/T-142/T-135 首次实车）——pre READY、post PASS；watch 75min + fps_monitor 180min + GPU-Z CSV（`albus/gpu_watch_20261220_1705.csv`）后台；T-146 遥测→DOING。总账 146：DONE 99、DOING 6、TODO 17、BLOCKED 19、CANCELLED 5；有效 141 → binary **70.2%** / weighted **72.3%**（`R-20261220-28`）。
