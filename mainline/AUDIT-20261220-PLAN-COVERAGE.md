@@ -143,3 +143,5 @@
 > **R-25 更新（2026-12-20 16:30）**：T-142 落码 `7b1999f5`（tequila 115680e65b 适配，fence null-event wait + asked/signal_coming/spin_until/rewind；Cache NONE；check rc0，fence 12/12、framewaits 2/2、late_signal 1/1）→ T-142 DOING（待部署实车）。总账 146：DONE 99、DOING 4、TODO 19、BLOCKED 19、CANCELLED 5；有效 141 → binary **70.2%** / weighted **71.6%**（`R-20261220-25`）。
 
 > **R-26 更新（2026-12-20 16:55）**：T-135 落码 `489d4ca9`（Jaxe ee1edaa410 适配：`larp-shader` emit/lower.rs+mod.rs+host.rs 6 组超大 mesh 输出按 OSG1/ISG1 白名单裁未用 TEXCOORD，36 处测试 Parts 补字段，omit_texcoords_tests 1/1，mesh_outputs.rs 编译 1 ignored，lib 490/2 预存；Cache FULL）→ T-135 DOING（待问机主部署+实车）。总账 146：DONE 99、DOING 5、TODO 18、BLOCKED 19、CANCELLED 5；有效 141 → binary **70.2%** / weighted **72.0%**（`R-20261220-26`）。
+
+> **R-27 更新（2026-12-20 17:05）**：机主 16:51 授权重建决策 → T-135 真缓存+D3D12 集成测试 6/6 通过；批量重建并部署 exe `80FBCE8F`（36,044,800B，`--help` rc0，无探针，含 T-114 `119856cb`/T-118 `5cd730ca`/T-122 `52ac8a2c`/T-142 `7b1999f5`/T-135 `489d4ca9`）到 Larp-prod；car_gate+car_baseline 升 B2，`pre` = READY。总账 146：DONE 99、DOING 5、TODO 18、BLOCKED 19、CANCELLED 5；有效 141 → binary **70.2%** / weighted **72.0%**（`R-20261220-27`）。
