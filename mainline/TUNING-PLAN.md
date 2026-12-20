@@ -64,15 +64,15 @@
 | 39 | T-072 | P2 | CANCELLED | P1-6 降 GPU 压力单变量（upscaler≥balanced / LARP_RT_WHOLE=1 / GI high→medium 择一） | D-011（on-recurrence）：失败分支诊断项取消；挂起复发另立 T 重开 |
 | 40 | T-118 | P3 | DOING | sixseven fence u64::MAX 队列进度校验（主机队列依赖/退役地板不得把 removed fence 当已完成） | 03:40 已适配并 cargo check -p larp-gpu --release rc=0：host.rs 新增 queue_progress()，替换 7 处裸 GetCompletedValue（copy wait/order/诊断 sent/has_flights/flights/geometry tile unmap/relay fetch；本树无 tiles_fence 对应点）；代码提交 5cd730ca（host.rs +19/-14），未入部署 exe 087E967E；实车复验待后续独立一车 |
 | 41 | T-122 | P3 | DOING | LMB v0.6.3 group_derived/bounds：群组索引 LDS 标题上限钳制（本树假设在界内无强制） | 04:22 已落码 52ac8a2c（lower.rs +162/-9）：group_derived（groupId→phi/ALU 闭包，不穿 EXEC 掩码）+ bounds=(标题 LDS dwords, derived)；ds() 对地址寄存器派生自 groupId 的访问逐 dword IULT 夹取，越界读/原子返回 0、写/原子 guard 掉；sub-dword/b32-b128/atomic 路径同 LMB；2 个 group_derived 单测 pass；lib 全套 487 pass/2 fail（两 fail 基线同样复现=既有 GPU warp 问题）；未入部署 exe 087E967E，实车验证待后续车；Cache: FULL（lower.rs 在 sources()→shader cache 全重建） |
-| 42 | T-085 | P3 | TODO | generation check 实现（析构 unregister+gen++；prepare/collect/job 校验） | 待 T-125 活车证相关性后实现：gen 为 mgr+slot*2 的 u16（0x5FA040 分配自增；无独立对象头字段），obj+0x08=(gen16<<16) OR slot；guard 需自建 slot→(obj,id) 影子表，在 release_object 0x4F67B10/分配 0x5FA040 挂点，prepare/collect/job 校验 |
-| 43 | T-086 | P3 | TODO | 槽复用单测 | 待开始 |
-| 44 | T-087 | P3 | TODO | 2–3 小时 soak 验证（含 ring 不复发判据） | 待开始 |
-| 45 | T-089 | P3 | TODO | B-001 剩余：补 34 个未守卫 compute shader 的 LARP_COMMITTED_GUARD #ifdef | 待评估（仅需默认生效/复发时） |
-| 46 | T-135 | P3 | TODO | Jaxe ee1edaa410：6 组超大 mesh 输出按 OSG1/ISG1 白名单裁未用 TEXCOORD（larp-shader emit/lower.rs+mod.rs ~110 行） | port-candidate 证据最强：本树 lower.rs:12048-12059 仍为同一 shortcut（超 32KiB 仍按线程上限发出、无白名单）；实测本机 created-shaders.bin 6 对 MS/PS hash 全在、OSG1/ISG1 BLAKE3 前 8B id 与 Jaxe 白名单 12/12 一致；Cache FULL（lower.rs/mod.rs 在 sources()，需 blake3 依赖）；部署前按 D-024 先问机主，先离线适配+单测，实车一车验 |
-| 47 | T-137 | P3 | TODO | Aetos afc0881be6 early copy uploads（host.rs 提前 small_and_heap_send+signal_copies）evaluate-first | 本树 host.rs:19027/19224-19241/15346 结构似但 small_and_heap_send(number,queue,&mut pre) 签名/前置依赖不同，不能照贴；需按本树重写+env 开关+一车 fps A/B；未证收益前不默认；Aetos 1.9.8 fdcd52ba40(VramGuard/XMA lead) 本树无对应机制→not-vendoring |
-| 48 | T-138 | P3 | TODO | Jaxe e758b81ca2 cable mesh 对 opt-in 全局屏障（38ad582f523fd7cf+d42a2d8a9d2c954a） | evaluate-first 条件触发：两 hash 实测在本机 created-shaders.bin #10138/#10139；无 DRED 证据指向该对且 Jaxe 自标实验/可能降 fps → 仅挂起复发且 DRED/日志指到再按 HostList noted_barrier+record_global_on 做 env 一车，不进默认 |
-| 49 | T-141 | P3 | TODO | LMB v0.7.0 b6c9fca526：unseen_when_empty（ray-query made.rs 空表判定） | port-candidate：本树 made.rs:484-538 与补丁前上下文逐行一致（implies :372、!some_lane :522）；made.rs 在 sources() lib.rs:101 → Cache FULL；rayquery.rs 半不适用（本树无 committed_corners/synthetic_triangle）；需一车，部署前按 D-024 先问机主 |
-| 50 | T-142 | P3 | TODO | tequila 115680e65b：null-event CPU fence wait 不再 settle 全部在飞 flights（fence.rs/host.rs/queue.rs） | port-candidate：本树 fence.rs:235-267 无条件 settle_for_fence()、host.rs:12019 late() 默认真、:14040 late_signal、queue.rs:1086-1097 同构同病；缺 asked/signal_coming/spin_until；Cache NONE，可先离线落码+单测验收（不需开车） |
+| 42 | T-142 | P3 | DOING | tequila 115680e65b：null-event CPU fence wait 不再 settle 全部在飞 flights（fence.rs/host.rs/queue.rs） | 12-20 16:30 已落码 commit 7b1999f5（adapted tequila 115680e65b, GPL-3.0）：fence.rs 加 Fence.asked（队列 Signal 最高值）、signal_coming=asked>=value、spin_until(20µs)、wait_null_event_with 仅 !signal_coming 时 settle、2ms 分片重查、rewind 在 publish_locked 检测 value<current 时 asked.fetch_min；framewaits::signalled 无条件记录 asked（queue.rs:1086 已调用无需改），host.rs 不改；新增 fence 4 单测+framewaits 1 单测（含 RED 突变验证）。验证：cargo check -p larp-gpu --release rc=0；fence::tests 12/12、framewaits 2/2、late_signal_tests 1/1 通过。Cache NONE；状态 DOING 待重建部署（与 T-114/T-118/T-122 一起，部署前按 D-024 先问机主）后实车验证 |
+| 43 | T-085 | P3 | TODO | generation check 实现（析构 unregister+gen++；prepare/collect/job 校验） | 待 T-125 活车证相关性后实现：gen 为 mgr+slot*2 的 u16（0x5FA040 分配自增；无独立对象头字段），obj+0x08=(gen16<<16) OR slot；guard 需自建 slot→(obj,id) 影子表，在 release_object 0x4F67B10/分配 0x5FA040 挂点，prepare/collect/job 校验 |
+| 44 | T-086 | P3 | TODO | 槽复用单测 | 待开始 |
+| 45 | T-087 | P3 | TODO | 2–3 小时 soak 验证（含 ring 不复发判据） | 待开始 |
+| 46 | T-089 | P3 | TODO | B-001 剩余：补 34 个未守卫 compute shader 的 LARP_COMMITTED_GUARD #ifdef | 待评估（仅需默认生效/复发时） |
+| 47 | T-135 | P3 | TODO | Jaxe ee1edaa410：6 组超大 mesh 输出按 OSG1/ISG1 白名单裁未用 TEXCOORD（larp-shader emit/lower.rs+mod.rs ~110 行） | port-candidate 证据最强：本树 lower.rs:12048-12059 仍为同一 shortcut（超 32KiB 仍按线程上限发出、无白名单）；实测本机 created-shaders.bin 6 对 MS/PS hash 全在、OSG1/ISG1 BLAKE3 前 8B id 与 Jaxe 白名单 12/12 一致；Cache FULL（lower.rs/mod.rs 在 sources()，需 blake3 依赖）；部署前按 D-024 先问机主，先离线适配+单测，实车一车验 |
+| 48 | T-137 | P3 | TODO | Aetos afc0881be6 early copy uploads（host.rs 提前 small_and_heap_send+signal_copies）evaluate-first | 本树 host.rs:19027/19224-19241/15346 结构似但 small_and_heap_send(number,queue,&mut pre) 签名/前置依赖不同，不能照贴；需按本树重写+env 开关+一车 fps A/B；未证收益前不默认；Aetos 1.9.8 fdcd52ba40(VramGuard/XMA lead) 本树无对应机制→not-vendoring |
+| 49 | T-138 | P3 | TODO | Jaxe e758b81ca2 cable mesh 对 opt-in 全局屏障（38ad582f523fd7cf+d42a2d8a9d2c954a） | evaluate-first 条件触发：两 hash 实测在本机 created-shaders.bin #10138/#10139；无 DRED 证据指向该对且 Jaxe 自标实验/可能降 fps → 仅挂起复发且 DRED/日志指到再按 HostList noted_barrier+record_global_on 做 env 一车，不进默认 |
+| 50 | T-141 | P3 | TODO | LMB v0.7.0 b6c9fca526：unseen_when_empty（ray-query made.rs 空表判定） | port-candidate：本树 made.rs:484-538 与补丁前上下文逐行一致（implies :372、!some_lane :522）；made.rs 在 sources() lib.rs:101 → Cache FULL；rayquery.rs 半不适用（本树无 committed_corners/synthetic_triangle）；需一车，部署前按 D-024 先问机主 |
 | 51 | T-143 | P3 | TODO | LMB v0.7.0 scan_blocks/LDS-reduction（7f487ad4cd+5a59892731，T-122 二阶段） | evaluate-first：本树 grep lds_scan_enabled OR FAST_SCAN_BARRIER_HASHES 0；实测本机 created-shaders.bin 7/7 hash 在（b1317a69b11072be 等 3 个走本树翻译器未替换）；Cache FULL；先确认视觉/性能复现再做 |
 | 52 | T-074 | P3 | BLOCKED | 过门后单变量试 LARP_OPT_COPY_BATCH 回默认(on)（验证新 main #2593） | 需发车（单变量）；等机主开车日 |
 | 53 | T-076 | P3 | BLOCKED | B0 归因补算：隔离 LARP_COMMITTED_GUARD=1 单独贡献（P1-2c 为 guard+texture_detail 两变量合取） | 需发车对照（单变量）；等机主开车日（非急） |
@@ -174,12 +174,12 @@
 ### 0.3 本轮进度（脚本生成，勿手改）
 
 <!-- PROGRESS:START -->
-Last computed: **2026-12-20 16:10** (by `mainline/scripts/plan_status.py`)
+Last computed: **2026-12-20 16:29** (by `mainline/scripts/plan_status.py`)
 
 - 总事项: 146（有效 141，取消 5）
-- 状态: DONE 99 · DOING 3 · NEXT 0 · TODO 20 · BLOCKED 19 · CANCELLED 5
-- **总完成百分比（DONE/有效）: 70.2%**；加权（DONE+0.5·DOING）: 71.3%
-- 未完成: DOING 3 / NEXT 0 / TODO 20 / BLOCKED 19
+- 状态: DONE 99 · DOING 4 · NEXT 0 · TODO 19 · BLOCKED 19 · CANCELLED 5
+- **总完成百分比（DONE/有效）: 70.2%**；加权（DONE+0.5·DOING）: 71.6%
+- 未完成: DOING 4 / NEXT 0 / TODO 19 / BLOCKED 19
 <!-- PROGRESS:END -->
 
 ### 0.4 每轮进度历史（append-only，脚本追加）
@@ -211,6 +211,7 @@ Last computed: **2026-12-20 16:10** (by `mainline/scripts/plan_status.py`)
 | R-20261220-22 | 2026-12-20 15:57 | 99/140 | 70.7% (加权 71.8%) | R-22 车2(P2-2 PID17840)结束+停车：ultra quality 15:25 起骤降至 6fps(VRAM超预算13371/12547+GPU100%)、120min median23.6→判FAIL回落quality已改回；T-078 DONE；T-140 tequila 284条分诊完成(DONE)新增 T-141..T-145(D-031) |
 | R-20261220-23 | 2026-12-20 16:02 | 99/141 | 70.2% (加权 71.3%) | R-23 更正：D-032 显存超预算非15:25骤降触发(14:10即超75min而fps正常22-30;13.4GB/16GB,shared平,evict减半)；骤降~4.1x恒170ms与draws无关→新增T-146根因判别(GPU时钟/温度遥测+暂停/同区A/B)；更正T-078/CARS/D-031 |
 | R-20261220-24 | 2026-12-20 16:10 | 99/141 | 70.2% (加权 71.3%) | R-24 T-146 工具落实：E盘找到 GPU-Z 2.68.0（签名有效）复制 albus/tools/GPU-Z.exe（-log CSV 记时钟/温度/功耗）；无 HWiNFO；AIDA64 6.00 过旧；下次开车遥测判别 |
+| R-20261220-25 | 2026-12-20 16:29 | 99/141 | 70.2% (加权 71.6%) | R-25 T-142 落码 7b1999f5：tequila 115680e65b null-event fence wait 抑制无谓 settle（fence.asked/signal_coming/spin_until/rewind；framewaits::signalled 记录）；check+单测12/2/1全过，Cache NONE，DOING 待部署实车 |
 <!-- HISTORY:END -->
 
 ### 0.5 总账（唯一台账，按编号）
@@ -359,7 +360,7 @@ Last computed: **2026-12-20 16:10** (by `mainline/scripts/plan_status.py`)
 | T-139 | 移植 | Jaxe 147c9b282b：存档版本扫描支持 junction 链接版（xgamesave.rs） | P4 | TODO | albus/watch-delta-triage-20261220.md §1.3 | evaluate-first：本树 xgamesave.rs:324 file_type()?.is_dir() 同样跳过 junction、:367-368 清旧版；仅当同步工具链接存档目录的需求出现再做 | 2026-12-20 |
 | T-140 | 上游 | tequila v0.5.0 新 300 条 commit 分诊（与 T-015 旧 256 条 SHA 交集 0，疑 main 重写/重基） | P3 | DONE | albus/watch-delta-triage-20261220.md §3 | 12-20 15:57 分诊完成（albus/triage-tequila050-20261220.md，112 行）：284 code=130 merge+154 非merge；按区 gpu131/shader126/core11/hle10/other6；非 merge 判定：port-candidate 2（b6c9fca526 LMB unseen_when_empty→T-141；115680e65b fence null-event→T-142）、evaluate-first 4（7f487ad4cd+5a59892731 scan_blocks→T-143；f519449e5c physical_chunks→T-144；5459167605 BCPack/audio→T-145）、already-in-baseline 2（9074d56398 INSERTQ thunk+LARP_WAIT_SPIN_US；a4529ecb06 stream_band saturating_sub）、not-vendoring 146（UI/F9/F10 13、tequila 自有 shaders/replace 56、私有子系统 77）；无 0x887A0006/0x141/ring/amdxc64 新修复；与 T-015 旧 256 条交集 0 | 2026-12-20 |
 | T-141 | 移植 | LMB v0.7.0 b6c9fca526：unseen_when_empty（ray-query made.rs 空表判定） | P3 | TODO | albus/triage-tequila050-20261220.md；D-031 | port-candidate：本树 made.rs:484-538 与补丁前上下文逐行一致（implies :372、!some_lane :522）；made.rs 在 sources() lib.rs:101 → Cache FULL；rayquery.rs 半不适用（本树无 committed_corners/synthetic_triangle）；需一车，部署前按 D-024 先问机主 | 2026-12-20 |
-| T-142 | 移植 | tequila 115680e65b：null-event CPU fence wait 不再 settle 全部在飞 flights（fence.rs/host.rs/queue.rs） | P3 | TODO | albus/triage-tequila050-20261220.md；D-031 | port-candidate：本树 fence.rs:235-267 无条件 settle_for_fence()、host.rs:12019 late() 默认真、:14040 late_signal、queue.rs:1086-1097 同构同病；缺 asked/signal_coming/spin_until；Cache NONE，可先离线落码+单测验收（不需开车） | 2026-12-20 |
+| T-142 | 移植 | tequila 115680e65b：null-event CPU fence wait 不再 settle 全部在飞 flights（fence.rs/host.rs/queue.rs） | P3 | DOING | albus/triage-tequila050-20261220.md；D-031 | 12-20 16:30 已落码 commit 7b1999f5（adapted tequila 115680e65b, GPL-3.0）：fence.rs 加 Fence.asked（队列 Signal 最高值）、signal_coming=asked>=value、spin_until(20µs)、wait_null_event_with 仅 !signal_coming 时 settle、2ms 分片重查、rewind 在 publish_locked 检测 value<current 时 asked.fetch_min；framewaits::signalled 无条件记录 asked（queue.rs:1086 已调用无需改），host.rs 不改；新增 fence 4 单测+framewaits 1 单测（含 RED 突变验证）。验证：cargo check -p larp-gpu --release rc=0；fence::tests 12/12、framewaits 2/2、late_signal_tests 1/1 通过。Cache NONE；状态 DOING 待重建部署（与 T-114/T-118/T-122 一起，部署前按 D-024 先问机主）后实车验证 | 2026-12-20 |
 | T-143 | 移植 | LMB v0.7.0 scan_blocks/LDS-reduction（7f487ad4cd+5a59892731，T-122 二阶段） | P3 | TODO | albus/triage-tequila050-20261220.md；D-031 | evaluate-first：本树 grep lds_scan_enabled OR FAST_SCAN_BARRIER_HASHES 0；实测本机 created-shaders.bin 7/7 hash 在（b1317a69b11072be 等 3 个走本树翻译器未替换）；Cache FULL；先确认视觉/性能复现再做 | 2026-12-20 |
 | T-144 | 移植 | tequila f519449e5c：physical_chunks 回调/栈 32 缓冲（hooks.rs 部分） | P4 | TODO | albus/triage-tequila050-20261220.md；D-031 | evaluate-first：本树 hooks.rs:1771-1782 physical_chunks 与补丁前一致；dstorage starved 唤醒同构；GlobalTableGate/audio pacer 不适用；Cache NONE | 2026-12-20 |
 | T-145 | 移植 | tequila 5459167605：BCPack AVX2/BC7 + 音频并行（新模块 crates/larp-opus） | P4 | TODO | albus/triage-tequila050-20261220.md；D-031 | evaluate-first：约 7.1k 行新子模块，本树无；仅当纹理/音频加载实测为瓶颈再评估；Cache NONE | 2026-12-20 |
