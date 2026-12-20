@@ -141,3 +141,5 @@
 > **R-22 更新（2026-12-20 15:57）**：车 2（P2-2，PID 17840，ultra quality）依机主令 15:56:42 优雅停车：世界内 120min，median 23.6、15:25 起骤降至 ~5.8fps 并伴显存超预算 0.8–1.2GB（无故障），判 FAIL → 已回落 `quality`（B1 不变）；T-078 DONE。T-140 tequila v0.5.0 284 条分诊 DONE（`albus/triage-tequila050-20261220.md`），新增 T-141…T-145；总账 145：DONE 99、DOING 3、TODO 19、BLOCKED 19、CANCELLED 5；有效 140 → binary **70.7%** / weighted **71.8%**（`R-20261220-22`）。
 
 > **R-25 更新（2026-12-20 16:30）**：T-142 落码 `7b1999f5`（tequila 115680e65b 适配，fence null-event wait + asked/signal_coming/spin_until/rewind；Cache NONE；check rc0，fence 12/12、framewaits 2/2、late_signal 1/1）→ T-142 DOING（待部署实车）。总账 146：DONE 99、DOING 4、TODO 19、BLOCKED 19、CANCELLED 5；有效 141 → binary **70.2%** / weighted **71.6%**（`R-20261220-25`）。
+
+> **R-26 更新（2026-12-20 16:55）**：T-135 落码 `489d4ca9`（Jaxe ee1edaa410 适配：`larp-shader` emit/lower.rs+mod.rs+host.rs 6 组超大 mesh 输出按 OSG1/ISG1 白名单裁未用 TEXCOORD，36 处测试 Parts 补字段，omit_texcoords_tests 1/1，mesh_outputs.rs 编译 1 ignored，lib 490/2 预存；Cache FULL）→ T-135 DOING（待问机主部署+实车）。总账 146：DONE 99、DOING 5、TODO 18、BLOCKED 19、CANCELLED 5；有效 141 → binary **70.2%** / weighted **72.0%**（`R-20261220-26`）。
