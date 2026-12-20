@@ -330,6 +330,48 @@ pub(crate) struct Frame<'a> {
     pub hudless: Option<&'a ID3D12Resource>,
 }
 
+// Adapted from sakavc's Jaxe #21. Check each attempt, including the
+// unpinned retry. Own any successful context before the second check
+// so device loss drops it before provider queries or frame preparation.
+fn create_on_live_device<T>(
+    mut check: impl FnMut() -> windows::core::Result<()>,
+    create: impl FnOnce() -> T,
+) -> Result<T, String> {
+    check().map_err(|e| format!("device removed before context creation ({e})"))?;
+    let context = create();
+    check().map_err(|e| format!("device removed during context creation ({e})"))?;
+    Ok(context)
+}
+
+#[test]
+fn removed_device_blocks_creation_or_drops_the_new_context() {
+    use std::rc::Rc;
+    use windows::Win32::Graphics::Dxgi::DXGI_ERROR_DEVICE_REMOVED;
+    let owner = Rc::new(());
+    for lost_at in [0, 1, 2] {
+        let mut checks = 0;
+        let mut created = false;
+        let result = create_on_live_device(
+            || {
+                let lost = checks == lost_at;
+                checks += 1;
+                if lost {
+                    DXGI_ERROR_DEVICE_REMOVED.ok()
+                } else {
+                    Ok(())
+                }
+            },
+            || {
+                created = true;
+                owner.clone()
+            },
+        );
+        assert_eq!(created, lost_at != 0);
+        assert_eq!(result.is_ok(), lost_at == 2);
+        assert_eq!(Rc::strong_count(&owner), if lost_at == 2 { 2 } else { 1 });
+    }
+}
+
 impl Context {
     /// The runtime that made it.
     pub(crate) fn library(&self) -> ffx::Library {
@@ -363,33 +405,46 @@ impl Context {
         };
         let requested = std::env::var(VERSION_VAR).ok();
         let pinned = ffx::resolve_version_override(LABEL, VERSION_VAR, library, requested.as_deref(), &offered);
-        let mut handle = ffx::create_context_with_fallback(LABEL, VERSION_VAR, library, pinned.as_ref(), &offered, |override_id| {
+        let device = &crate::host::host().ok_or("no host device")?.device;
+        let mut context = ffx::create_context_with_fallback(LABEL, VERSION_VAR, library, pinned.as_ref(), &offered, |override_id| {
             let mut ov = override_id.map(|id| ffx::OverrideVersion {
                 header: Header::new(ffx::OVERRIDE_VERSION),
                 version: id,
             });
             backend.header.next = ov.as_mut().map_or(std::ptr::null_mut(), |o| &mut o.header);
-            let mut h: ffx::Context = std::ptr::null_mut();
-            // SAFETY: a chain of descriptions that live until the call returns;
-            // no allocation callbacks.
-            let result = unsafe { (api.create)(&mut h, &mut desc.header, std::ptr::null()) };
-            backend.header.next = std::ptr::null_mut();
-            if result != OK || h.is_null() {
-                Err(format!("the context could not be made (FidelityFX {result})"))
-            } else {
-                Ok(h)
-            }
+            let (result, context) = create_on_live_device(
+                // SAFETY: the same live D3D12 device used by the backend.
+                || unsafe { device.GetDeviceRemovedReason() },
+                || {
+                    let mut handle: ffx::Context = std::ptr::null_mut();
+                    // SAFETY: a chain of descriptions that live until the call returns;
+                    // no allocation callbacks.
+                    let result = unsafe { (api.create)(&mut handle, &mut desc.header, std::ptr::null()) };
+                    backend.header.next = std::ptr::null_mut();
+                    let context = (result == OK && !handle.is_null()).then(|| Context {
+                        library,
+                        handle,
+                        next: AtomicU64::new(0),
+                        provider: String::new(),
+                        memory: 0,
+                    });
+                    (result, context)
+                },
+            )?;
+            context.ok_or_else(|| format!("the context could not be made (FidelityFX {result})"))
         })?;
         // (DittoSR's own context answers no version query.)
-        let provider = ffx::provider(library, &mut handle).unwrap_or_else(|| match library {
+        context.provider = ffx::provider(library, &mut context.handle).unwrap_or_else(|| match library {
             ffx::Library::Amd => "?".to_owned(),
             ffx::Library::Ditto => "DittoSR".to_owned(),
         });
         let mut usage = MemoryUsage::default();
         let mut query = MemoryQuery { header: Header::new(ffx::QUERY_FRAMEGENERATION_GPU_MEMORY_USAGE), usage: &mut usage };
         // SAFETY: a context the runtime made; it writes the usage.
-        let memory = if unsafe { (api.query)(&mut handle, &mut query.header) } == OK { usage.total } else { 0 };
-        Ok(Context { library, handle, next: AtomicU64::new(0), provider, memory })
+        if unsafe { (api.query)(&mut context.handle, &mut query.header) } == OK {
+            context.memory = usage.total;
+        }
+        Ok(context)
     }
 
     fn prepare(&self, list: &ID3D12GraphicsCommandList, f: &Frame, proxy: bool) -> Result<u64, String> {
@@ -451,6 +506,14 @@ impl Context {
             depth, vectors,
             position: f.position, up: f.up, right: f.right, forward: f.forward,
         };
+        if frame == 0 {
+            tracing::info!(
+                version = %self.provider,
+                render = ?f.render,
+                on_proxy = proxy,
+                "FSR frame generation: preparing frame 0"
+            );
+        }
         // SAFETY: as above; an open list of ours and live textures.
         let result = unsafe { (api.dispatch)(&mut handle, &prepare.header) };
         if result != OK {
