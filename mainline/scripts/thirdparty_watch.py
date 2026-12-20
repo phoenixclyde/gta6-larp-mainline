@@ -33,6 +33,7 @@ Env: GITHUB_TOKEN / GH_TOKEN (recommended; Actions provides secrets.GITHUB_TOKEN
 import json
 import os
 import sys
+import time
 import urllib.error
 import urllib.request
 from datetime import datetime, timedelta, timezone
@@ -95,13 +96,57 @@ def commit_files(c, repo, token):
     sha = (c.get("sha") or "")[:40]
     if not sha:
         return []
-    j, err = safe(lambda: get_json(
-        "https://api.github.com/repos/%s/commits/%s" % (repo, sha), token))
-    if err or not isinstance(j, dict):
-        # 2026-12-20 audit: an HTTP error/rate-limit used to be swallowed as [] and the
-        # commit misclassified as non-code while head advanced -> permanent loss.
-        raise RuntimeError("commit %s detail failed for %s: %s" % (sha, repo, err or "bad json"))
-    return [f.get("filename", "") for f in (j.get("files") or []) if f.get("filename")]
+    last_err = None
+    for attempt in range(3):  # transient network timeouts must not wedge the cursor
+        j, err = safe(lambda: get_json(
+            "https://api.github.com/repos/%s/commits/%s" % (repo, sha), token, timeout=40))
+        if not err and isinstance(j, dict):
+            return [f.get("filename", "") for f in (j.get("files") or []) if f.get("filename")]
+        last_err = err or "bad json"
+        if isinstance(err, str) and err.startswith("HTTP 4"):
+            break  # not found / forbidden: retrying will not help
+        time.sleep(0.5 + attempt)
+    # 2026-12-20 audit: an HTTP error/rate-limit used to be swallowed as [] and the
+    # commit misclassified as non-code while head advanced -> permanent loss.
+    raise RuntimeError("commit %s detail failed for %s: %s" % (sha, repo, last_err))
+
+
+def list_branch_commits(api, branch, token, want_total, boundary):
+    """Paginated branch commit listing until `want_total` items or `boundary` SHA.
+
+    Used when the compare API truncates its commit list (>=250 commits) or the
+    previous head is no longer on the branch history (force-push / rebase).
+    Fails closed (returns None, err) rather than returning a partial list that
+    would let the caller advance the tracked head past unseen commits.
+    """
+    out = []
+    seen = set()
+    for page in range(1, MAX_PAGES + 1):
+        lst, err = safe(lambda: get_json(
+            api + "/commits?sha=%s&per_page=100&page=%d" % (branch, page), token))
+        if err:
+            return None, err
+        if not isinstance(lst, list):
+            return None, "unexpected commit listing payload"
+        if not lst:
+            break
+        for c in lst:
+            sha = c.get("sha") or ""
+            if not sha or sha in seen:
+                continue
+            seen.add(sha)
+            if boundary and sha == boundary:
+                return out, None
+            out.append(c)
+            if want_total and len(out) >= want_total:
+                return out, None
+        if len(lst) < 100:
+            break
+    else:
+        return None, "commit listing exceeded %d pages (truncated); refusing to advance head" % MAX_PAGES
+    if want_total and len(out) < want_total:
+        return None, "commit listing ended at %d of %d (rewritten history?); refusing to advance head" % (len(out), want_total)
+    return out, None
 
 
 def repo_new_commits(src, token, prev_head, since_iso):
@@ -121,15 +166,34 @@ def repo_new_commits(src, token, prev_head, since_iso):
         cmp_j, err = safe(lambda: get_json(api + "/compare/%s...%s" % (prev_head, branch), token))
         if not err and isinstance(cmp_j, dict):
             commits = cmp_j.get("commits") or []
-            if len(commits) >= 250:
-                # GitHub compare caps at 250 commits; advancing head now would drop the rest.
-                return None, "compare returned >=250 commits (possibly truncated); refusing to advance head"
-            mode = "compare"
+            total = cmp_j.get("total_commits")
+            if isinstance(total, int) and total > len(commits):
+                # 2026-12-20 T-134: compare caps at 250 commits. Do NOT refuse and
+                # stall the cursor forever (tequila v0.5.0 had 300): page the branch
+                # history instead. Stop at total_commits, or at the merge base when
+                # the old head was rewritten away (not an ancestor any more).
+                boundary = prev_head
+                mb = (cmp_j.get("merge_base_commit") or {}).get("sha")
+                if mb and mb != prev_head:
+                    boundary = mb
+                commits, lerr = list_branch_commits(api, branch, token, total, boundary)
+                if lerr:
+                    return None, lerr
+                mode = "compare-paged"
+            else:
+                mode = "compare"
         else:
             mode = "compare-failed:" + (err or "?")
     elif prev_head == head:
         mode = "unchanged"
-    if mode.startswith("first-sight") or mode.startswith("compare-failed"):
+    if mode.startswith("compare-failed") and prev_head:
+        # The compare call itself failed/timed out: walk the branch history back to
+        # the tracked head. Do NOT fall back to the 3-day --since window here (old
+        # heads would silently lose commits); fail closed if the head is not found.
+        commits, lerr = list_branch_commits(api, branch, token, None, prev_head)
+        if lerr:
+            return None, lerr
+    elif mode.startswith("first-sight") or mode.startswith("compare-failed"):
         # list commits since the given time; PAGINATED. 2026-12-20 audit: a single
         # per_page=50 page truncated vodka/vodka-rdna/tequila (each >50 commits) and
         # head then advanced to latest, so the dropped history was gone forever.
@@ -153,7 +217,7 @@ def repo_new_commits(src, token, prev_head, since_iso):
     files_by_sha = {}
     if need:
         from concurrent.futures import ThreadPoolExecutor
-        with ThreadPoolExecutor(max_workers=6) as ex:
+        with ThreadPoolExecutor(max_workers=4) as ex:
             futs = {ex.submit(commit_files, c, repo, token): (c.get("sha") or "") for c in need}
             for fu, sha in futs.items():
                 files_by_sha[sha] = fu.result()
