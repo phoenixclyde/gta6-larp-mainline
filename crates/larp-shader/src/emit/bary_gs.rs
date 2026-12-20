@@ -694,6 +694,7 @@ mod tests {
                 outputs: vec![target],
                 prims: Vec::new(),
                 mesh_stride: 0,
+                unused_texcoords: &[],
             });
             lower::TEST_EMULATE_BARYCENTRICS.set(None);
             let l = lowered.expect("lower");

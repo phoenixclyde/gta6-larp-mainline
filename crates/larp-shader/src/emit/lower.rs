@@ -124,6 +124,7 @@ pub(crate) struct Parts<'a> {
     pub prims: Vec<SigElement>,
     /// Mesh: what the group id arrives multiplied by.
     pub mesh_stride: u32,
+    pub unused_texcoords: &'static [u32],
 }
 
 enum Stop {
@@ -444,6 +445,14 @@ fn plain_wave_form(x: &Parts) -> bool {
         && !LOCAL_WAVES.get()
         && !made_on()
         && !CONSOLE_BRANCHES.get()
+}
+
+fn omit_texcoords(elements: &mut Vec<SigElement>, unused: &[u32]) {
+    if !unused.is_empty() {
+        elements.retain(|e| {
+            !(e.kind == 0 && e.name.eq_ignore_ascii_case("TEXCOORD") && unused.contains(&e.index))
+        });
+    }
 }
 
 /// Control-flow and scalar-uniformity facts proving that an acyclic [`Source::Phi`] inside an
@@ -7297,6 +7306,9 @@ impl<'a> Lower<'a> {
         let p = x.p;
         let mut s = Shader::new(x.native.stage == HwStage::Ps);
         s.inputs = x.inputs.clone();
+        if s.pixel {
+            omit_texcoords(&mut s.inputs, x.unused_texcoords);
+        }
         s.outputs = x.outputs.clone();
         let quad_mask = s.pixel && QUAD_MASK.get();
         if quad_mask && !s.inputs.iter().any(|e| e.kind == 3) {
@@ -12053,9 +12065,9 @@ impl<'a> Lower<'a> {
         if !fits(mesh) {
             mesh.max_vertices = mesh.max_vertices.min(threads);
             mesh.max_primitives = mesh.max_primitives.min(threads);
-            // shortcut: outputs past the cap even at the lane count are
-            // still emitted with the lower maxima (drivers take them);
-            // refuse them here if one hangs.
+            if !fits(mesh) {
+                omit_texcoords(&mut self.s.outputs, self.x.unused_texcoords);
+            }
             self.s.mesh = Some(mesh);
         }
         Ok(mesh)
@@ -19295,7 +19307,7 @@ impl<'a> Lower<'a> {
                 .find(|i| i.row == attribute.row && i.fp16)
                 .map(|i| {
                     let packs = if i.pack2 {
-                        input_packs(&self.x.native.io, &self.s.inputs)
+                        input_packs(&self.x.native.io, &self.x.inputs)
                     } else {
                         Vec::new()
                     };
@@ -19324,7 +19336,7 @@ impl<'a> Lower<'a> {
                 // per dword (`packed_half`); the host's are 32-bit floats.
                 let half = |l: &mut Self, h: u8| -> Result<Option<V>, Why> {
                     let src = if pack2 {
-                        packed_half(&l.s.inputs, &packs, attribute.row, h)
+                        packed_half(&l.x.inputs, &packs, attribute.row, h)
                     } else {
                         h.is_multiple_of(2).then_some((attribute.row, h / 2))
                     };
@@ -21319,7 +21331,10 @@ impl<'a> Lower<'a> {
                 for high in [false, true] {
                     let h = 2 * ch + u8::from(high);
                     let src = if pack2 {
-                        packed_half(outputs, &packs, row, h)
+                        // The source still packs the unused rows. Resolve the
+                        // half against the original signature before looking up
+                        // its destination in the possibly smaller host signature.
+                        packed_half(&self.x.outputs, &packs, row, h)
                     } else {
                         (!high).then_some((row, ch))
                     };
@@ -21579,7 +21594,7 @@ impl<'a> Lower<'a> {
                 .any(|o| o.param & 0x80 == 0 && o.usage != Usage::Other(0) && u32::from(o.row) == r)
         };
         let free: std::collections::BTreeSet<u32> = self
-            .s
+            .x
             .outputs
             .iter()
             .filter(|o| o.kind == 0)
@@ -22816,7 +22831,7 @@ mod phi_retry_tests {
         p.blocks[2].phis = if lane_first { vec![lane, data] } else { vec![data, lane] };
         let parts = Parts {
             native: &native, p: &p, st: &st, io: &io, res: &res,
-            inputs: vec![], outputs: vec![], prims: vec![], mesh_stride: 0,
+            inputs: vec![], outputs: vec![], prims: vec![], mesh_stride: 0, unused_texcoords: &[],
         };
         let fixed = Fixed::new(&parts);
         let bad = HashMap::new();
@@ -23051,6 +23066,7 @@ pub(in crate::emit) mod int_image_load_tests {
             outputs: Vec::new(),
             prims: Vec::new(),
             mesh_stride: 0,
+            unused_texcoords: &[],
         })
         .expect("lower")
     }
@@ -23370,6 +23386,7 @@ pub(in crate::emit) mod int_image_load_tests {
             outputs: vec![target],
             prims: Vec::new(),
             mesh_stride: 0,
+            unused_texcoords: &[],
         });
         super::TEST_HOST_NVIDIA.set(None);
         lowered.expect("lower")
@@ -24047,6 +24064,7 @@ pub(in crate::emit) mod int_image_load_tests {
                 outputs,
                 prims: Vec::new(),
                 mesh_stride: 0,
+                unused_texcoords: &[],
             })
             .expect("lower");
             let handles = super::super::shader::HEAP_HANDLES.with(|h| h.borrow().clone());
@@ -24438,6 +24456,7 @@ pub(in crate::emit) mod int_image_load_tests {
             outputs: vec![target],
             prims: Vec::new(),
             mesh_stride: 0,
+            unused_texcoords: &[],
         })
     }
 
@@ -24635,6 +24654,7 @@ pub(in crate::emit) mod int_image_load_tests {
             outputs: vec![element("SV_Target", 16, 0, 15)],
             prims: Vec::new(),
             mesh_stride: 0,
+            unused_texcoords: &[],
         })
         .expect("lower");
         lowered.dxil
@@ -25156,6 +25176,7 @@ mod walked_tests {
                 outputs: Vec::new(),
                 prims: Vec::new(),
                 mesh_stride: 0,
+                unused_texcoords: &[],
             };
             let fixed = Fixed::new(&parts);
             let uj = UniformJoins::of(&parts, &fixed.scalar, &fixed.descriptors);
@@ -25235,6 +25256,7 @@ mod walked_tests {
                 outputs: Vec::new(),
                 prims: Vec::new(),
                 mesh_stride: 0,
+                unused_texcoords: &[],
             };
             let fixed = Fixed::new(&parts);
             let empty_ieee = super::IeeeUses::default();
@@ -25373,6 +25395,7 @@ mod walked_tests {
                 outputs: Vec::new(),
                 prims: Vec::new(),
                 mesh_stride: 0,
+                unused_texcoords: &[],
             };
             let fixed = Fixed::new(&parts);
             let empty_ieee = super::IeeeUses::default();
@@ -25488,6 +25511,7 @@ mod walked_tests {
             outputs: Vec::new(),
             prims: Vec::new(),
             mesh_stride: 0,
+            unused_texcoords: &[],
         };
         let fixed = Fixed::new(&parts);
         let uj = UniformJoins::of(&parts, &fixed.scalar, &fixed.descriptors);
@@ -25595,6 +25619,7 @@ mod walked_tests {
             outputs: Vec::new(),
             prims: Vec::new(),
             mesh_stride: 0,
+            unused_texcoords: &[],
         };
         let fixed = Fixed::new(&parts);
         let uj = UniformJoins::of(&parts, &fixed.scalar, &fixed.descriptors);
@@ -25706,6 +25731,7 @@ mod walked_tests {
             outputs: Vec::new(),
             prims: Vec::new(),
             mesh_stride: 0,
+            unused_texcoords: &[],
         };
         let fixed = Fixed::new(&parts);
         let uj = UniformJoins::of(&parts, &fixed.scalar, &fixed.descriptors);
@@ -25895,6 +25921,7 @@ mod scalar_scc_tests {
             outputs: Vec::new(),
             prims: Vec::new(),
             mesh_stride: 0,
+            unused_texcoords: &[],
         })
         .expect("lower");
         super::super::shader::LISTING.with(|l| l.take())
@@ -26086,6 +26113,7 @@ mod cube_least_level_tests {
             outputs: Vec::new(),
             prims: Vec::new(),
             mesh_stride: 0,
+            unused_texcoords: &[],
         })
         .expect("lower");
         #[cfg(windows)]
@@ -26242,6 +26270,7 @@ mod lds_fence_tests {
                 outputs: vec![],
                 prims: vec![],
                 mesh_stride: 0,
+                unused_texcoords: &[],
             });
             super::super::by_hash::TEST_NO_LDS_FENCE.set(no_fence);
             TEST_INTEL_FORMS.set(fence);
@@ -26307,6 +26336,7 @@ mod mad_mac_f16_tests {
             outputs: Vec::new(),
             prims: Vec::new(),
             mesh_stride: 0,
+            unused_texcoords: &[],
         };
         let fixed = Fixed::new(&parts);
         let bad = HashMap::new();
@@ -26385,5 +26415,85 @@ mod reset_words_tests {
         });
         assert!(caught.is_err());
         assert!(!TABLE_WORDS_OFF.get());
+    }
+}
+
+#[cfg(test)]
+mod omit_texcoords_tests {
+    use super::{SigElement, omit_texcoords};
+
+    fn element(name: &str, index: u32, kind: u8) -> SigElement {
+        SigElement {
+            name: name.into(),
+            index,
+            kind,
+            comp: 9,
+            interp: 0,
+            row: Some(index),
+            col: 0,
+            cols: 4,
+            usage: 15,
+            half: false,
+        }
+    }
+
+    fn names(elements: &[SigElement]) -> Vec<(&str, u32, u8)> {
+        elements.iter().map(|e| (e.name.as_str(), e.index, e.kind)).collect()
+    }
+
+    #[test]
+    fn omit_texcoords_removes_only_listed_texcoord_rows() {
+        let all = || {
+            vec![
+                element("TEXCOORD", 8, 0),
+                element("texcoord", 13, 0),
+                element("TexCoord", 18, 0),
+                element("TEXCOORD", 9, 0),
+                element("TEXCOORD", 8, 16),
+                element("COLOR", 8, 0),
+            ]
+        };
+
+        let mut elements = all();
+        omit_texcoords(&mut elements, &[]);
+        assert_eq!(
+            names(&elements),
+            [
+                ("TEXCOORD", 8, 0),
+                ("texcoord", 13, 0),
+                ("TexCoord", 18, 0),
+                ("TEXCOORD", 9, 0),
+                ("TEXCOORD", 8, 16),
+                ("COLOR", 8, 0),
+            ],
+            "an empty list changes nothing"
+        );
+
+        let mut elements = all();
+        omit_texcoords(&mut elements, &[8]);
+        assert_eq!(
+            names(&elements),
+            [
+                ("texcoord", 13, 0),
+                ("TexCoord", 18, 0),
+                ("TEXCOORD", 9, 0),
+                ("TEXCOORD", 8, 16),
+                ("COLOR", 8, 0),
+            ],
+            "only kind 0 TEXCOORD rows at a listed index go (case-insensitive)"
+        );
+
+        let mut elements = all();
+        omit_texcoords(&mut elements, &[13, 18]);
+        assert_eq!(
+            names(&elements),
+            [
+                ("TEXCOORD", 8, 0),
+                ("TEXCOORD", 9, 0),
+                ("TEXCOORD", 8, 16),
+                ("COLOR", 8, 0),
+            ],
+            "other indices, kinds and names stay"
+        );
     }
 }

@@ -552,6 +552,7 @@ pub(super) mod gpu {
             outputs: Vec::new(),
             prims: Vec::new(),
             mesh_stride: 0,
+            unused_texcoords: &[],
         })
         .expect("lower");
         (checks.1)(&l);
@@ -2496,7 +2497,7 @@ pub(super) mod gpu {
             lower::take_needs();
             let result = lower::lower(&lower::Parts {
                 native: &native, p: &p, st: &st, io: &io, res: &res,
-                inputs: Vec::new(), outputs: Vec::new(), prims: Vec::new(), mesh_stride: 0,
+                inputs: Vec::new(), outputs: Vec::new(), prims: Vec::new(), mesh_stride: 0, unused_texcoords: &[],
             });
             assert_eq!(!lower::take_needs().is_empty(), !indirect && enabled);
             if indirect {
@@ -2885,6 +2886,7 @@ pub(super) mod gpu {
                 outputs: Vec::new(),
                 prims: Vec::new(),
                 mesh_stride: 0,
+                unused_texcoords: &[],
             })
             .expect("lower");
             let shader = HostShader {
@@ -4202,6 +4204,7 @@ pub(super) mod gpu {
             outputs: Vec::new(),
             prims: Vec::new(),
             mesh_stride: 0,
+            unused_texcoords: &[],
         })
         .err()
         .expect("expected genuine failure from lower::lower");
@@ -5708,6 +5711,7 @@ pub(super) mod gpu {
                         outputs: Vec::new(),
                         prims: Vec::new(),
                         mesh_stride: 0,
+                        unused_texcoords: &[],
                     })
                     .expect("lower")
                 })
@@ -5919,6 +5923,7 @@ pub(super) mod gpu {
                 outputs: vec![target],
                 prims: Vec::new(),
                 mesh_stride: 0,
+                unused_texcoords: &[],
             })
             .expect("lower")
         });
@@ -6027,6 +6032,7 @@ pub(super) mod gpu {
                     outputs: vec![pos],
                     prims: Vec::new(),
                     mesh_stride: 0,
+                    unused_texcoords: &[],
                 })
                 .expect("lower mesh")
             })
@@ -6276,6 +6282,7 @@ pub(super) mod gpu {
                     outputs: vec![pos],
                     prims: Vec::new(),
                     mesh_stride: 128,
+                    unused_texcoords: &[],
                 })
                 .expect("lower the title's mesh")
             })
@@ -6466,6 +6473,7 @@ pub(super) mod gpu {
                 outputs: Vec::new(),
                 prims: Vec::new(),
                 mesh_stride: 0,
+                unused_texcoords: &[],
             })
             .expect("lower memory shader")
         });
@@ -6570,6 +6578,7 @@ pub(super) mod gpu {
                     outputs: Vec::new(),
                     prims: Vec::new(),
                     mesh_stride: 0,
+                    unused_texcoords: &[],
                 })
                 .expect("lower")
             })
@@ -6830,6 +6839,7 @@ pub(super) mod gpu {
                     outputs: Vec::new(),
                     prims: Vec::new(),
                     mesh_stride: 0,
+                    unused_texcoords: &[],
                 })
                 .expect("lower")
             });
@@ -7586,6 +7596,7 @@ pub(super) mod gpu {
                     outputs: vec![pos],
                     prims: Vec::new(),
                     mesh_stride: 0,
+                    unused_texcoords: &[],
                 })
                 .expect("lower P4-1 mesh")
             })
@@ -7836,6 +7847,7 @@ pub(super) mod gpu {
             outputs: Vec::new(),
             prims: Vec::new(),
             mesh_stride: 0,
+            unused_texcoords: &[],
         })
         .expect("lower partial-wave wave_wide(any=false)");
         let partial_shader = HostShader {
@@ -8262,6 +8274,7 @@ pub(super) mod gpu {
             outputs: Vec::new(),
             prims: Vec::new(),
             mesh_stride: 0,
+            unused_texcoords: &[],
         })
         .expect("lower LanePhi");
         assert_eq!(
@@ -8372,6 +8385,7 @@ pub(super) mod gpu {
             outputs: Vec::new(),
             prims: Vec::new(),
             mesh_stride: 0,
+            unused_texcoords: &[],
         })
         .expect("lower loop-header phi");
         assert_eq!(
@@ -9564,6 +9578,7 @@ mod perm_indexed_read_tests {
             outputs: Vec::new(),
             prims: Vec::new(),
             mesh_stride: 0,
+            unused_texcoords: &[],
         })
         .expect("lower")
         .dxil
@@ -9830,6 +9845,7 @@ mod perm_indexed_read_tests {
                 outputs: Vec::new(),
                 prims: Vec::new(),
                 mesh_stride: 0,
+                unused_texcoords: &[],
             })
             .expect("lower");
             let mut dxil = l.dxil;

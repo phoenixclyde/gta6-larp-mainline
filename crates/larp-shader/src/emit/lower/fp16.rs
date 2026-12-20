@@ -595,6 +595,7 @@ mod tests {
             outputs: Vec::new(),
             prims: Vec::new(),
             mesh_stride: 0,
+            unused_texcoords: &[],
         })
         .expect("lower");
         let mut dxil = l.dxil;
