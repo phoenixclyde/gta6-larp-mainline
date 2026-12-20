@@ -43,8 +43,8 @@
 | 18 | T-101 | P1 | DONE | rebase 后重建 exe + 部署 + preflight/门禁 pre（新基线 087E967E 替换 B57E32E4） | 重建 1m45s → 35,860,992B sha256 087E967E…246E；--help rc0/无探针；部署 Larp-prod；preflight OK + pre READY；备份 larp-prod-087E967E.exe；发车复验→T-109 |
 | 19 | T-109 | P1 | DONE | rebase 基线 087E967E 实车复验（并入下一车 P2-1 60 cap；新 exe 首启冷编译 ~27min） | 12-20 同车 PID 5588 实跑：087E967E（rebase 08d3ea9956）11:58:55 发车、12:00:09 进世界（热缓存）；世界内 105.5min 至 13:45:40 结束；615 个 sessionwatch 分钟样本 median 34.3 fps / min 26.6 / max 50.3；VRAM 中位 12768/13091 MB；GPU wait 中位 0.0 最大 0.1ms；draws 中位 5729；无故障签名、无 WER/dmp、crashes.log 未更新；退出为外部强杀（D-026），非 exe 回归 |
 | 20 | T-068 | P1 | CANCELLED | P1-3（+LARP_BYTE_VIEWS=0；标题页中断）——按 D-011 取消，不续跑 | D-011（03:13 自主决策）：取消；user.ps1 已回退 B0；car_gate pre READY（diff=0）；CARS P1-3；logs/archive/20261220-014239-pid22888/ |
-| 21 | T-114 | P2 | DOING | trace 不绑未提交列表构建 AS（直接 trace 只见本列表或已提交的 TLAS 版本） | 03:50 已适配落码 119856cb（rt.rs +211/-3）：Recorded/Earlier/visible_version/earlier_of；structure() 选本列表或已提交版本，无可见版本回落 empty（UNSEEN 计数）；copied/record_jobs 两构造点；报告加 EARLIER_BOUND/UNSEEN；3/3 单测 pass + cargo check rc=0；未入部署 exe 087E967E，实车待后续车 |
-| 22 | T-078 | P2 | BLOCKED | P2-2 upscaler_mode=ultra quality → native（base 不掉破 30） | 需发车；等机主开车日（排在 P2-1 之后） |
+| 21 | T-078 | P2 | DOING | P2-2 upscaler_mode=ultra quality → native（base 不掉破 30） | 12-20 13:55 发车 ultra quality 档（PID 17840，exe 087E967E，B1 基线；settings.ini 单变量 quality→ultra quality，备份 settings.ini.bak-B1-20261220-1356）；pre READY、post PASS；日志实证 max_render=2960x1664 max_upscale=3840x2160（FSR+upscaler 两行，原 quality 2560x1440）；判据 base 不掉破 30 + 目检，watch 75min/fps_monitor 后台 |
+| 22 | T-114 | P2 | DOING | trace 不绑未提交列表构建 AS（直接 trace 只见本列表或已提交的 TLAS 版本） | 03:50 已适配落码 119856cb（rt.rs +211/-3）：Recorded/Earlier/visible_version/earlier_of；structure() 选本列表或已提交版本，无可见版本回落 empty（UNSEEN 计数）；copied/record_jobs 两构造点；报告加 EARLIER_BOUND/UNSEEN；3/3 单测 pass + cargo check rc=0；未入部署 exe 087E967E，实车待后续车 |
 | 23 | T-079 | P2 | BLOCKED | P2-3 upscaler_sharpening 0.2–0.4（主观） | 需发车+目检；等机主开车日 |
 | 24 | T-080 | P2 | BLOCKED | P2-4 frame_generation=2x（frame_generator=fsr, fsr_fg_version=3.1；条件 base≥45） | 需发车；条件=Phase 2 稳+base≥45；等机主开车日 |
 | 25 | T-081 | P2 | BLOCKED | P2-5 frame_generator=mvfg 2x–6x（自研，画质目检） | 需发车+画质目检；等机主开车日 |
@@ -157,12 +157,12 @@
 ### 0.3 本轮进度（脚本生成，勿手改）
 
 <!-- PROGRESS:START -->
-Last computed: **2026-12-20 13:51** (by `mainline/scripts/plan_status.py`)
+Last computed: **2026-12-20 13:55** (by `mainline/scripts/plan_status.py`)
 
 - 总事项: 129（有效 124，取消 5）
-- 状态: DONE 92 · DOING 3 · NEXT 0 · TODO 11 · BLOCKED 18 · CANCELLED 5
-- **总完成百分比（DONE/有效）: 74.2%**；加权（DONE+0.5·DOING）: 75.4%
-- 未完成: DOING 3 / NEXT 0 / TODO 11 / BLOCKED 18
+- 状态: DONE 92 · DOING 4 · NEXT 0 · TODO 11 · BLOCKED 17 · CANCELLED 5
+- **总完成百分比（DONE/有效）: 74.2%**；加权（DONE+0.5·DOING）: 75.8%
+- 未完成: DOING 4 / NEXT 0 / TODO 11 / BLOCKED 17
 <!-- PROGRESS:END -->
 
 ### 0.4 每轮进度历史（append-only，脚本追加）
@@ -183,6 +183,7 @@ Last computed: **2026-12-20 13:51** (by `mainline/scripts/plan_status.py`)
 | R-20261220-11 | 2026-12-20 12:15 | 87/121 | 71.9% (加权 74.4%) | R-11 发车 P2-1：PID5588/087E967E 单变量 LARP_FRAME_RATE=60；T-075/T-109/T-077 DOING；新增 T-126 第三方候选池；规则 D-024 全量重编译前先问 |
 | R-20261220-12 | 2026-12-20 12:38 | 88/122 | 72.1% (加权 74.6%) | R-12 上下文治理：新增 context_guard.py 预算门+AGENTS 铁律14+检查点+记忆目录 junction（T-127 DONE，D-025）；P2-1 车世界内过 35min、median 34.4，soak 继续 |
 | R-20261220-13 | 2026-12-20 13:51 | 92/124 | 74.2% (加权 75.4%) | R-13 车1(PID5588)结束：T-075/T-109/T-077 DONE；P2-1 median 34.3≥30 保留60→B1；退出=外部强杀非崩溃(D-026)；+T-128 pre安全mode marker检查 +T-129 cache丢1条WARN |
+| R-20261220-14 | 2026-12-20 13:55 | 92/124 | 74.2% (加权 75.8%) | R-14 P2-2 发车：PID17840/087E967E/B1，settings.ini 单变量 upscaler_mode quality→ultra quality（实证 max_render=2960x1664）；T-078 DOING；pre READY/post PASS |
 <!-- HISTORY:END -->
 
 ### 0.5 总账（唯一台账，按编号）
@@ -267,7 +268,7 @@ Last computed: **2026-12-20 13:51** (by `mainline/scripts/plan_status.py`)
 | T-075 | 稳定 | 下一车实车验证新门禁逻辑（单变量硬门/fps 门 median≥25/VOID-RING/post pid 路径+日志时效/周期+finally 归档） | P1 | DONE | W-108；审计 §4.2 | 12-20 实车 PID 5588 全流程实跑：pre READY（1 diff）、post PASS（PID 路径=deploy exe、日志 mtime 新于启动、无边框 0x14000000、DISPLAY3、无 SAFE MODE/unknown key）；watch 75min：12:00:09 进世界、12:35:23 过 35min 门、13:14 PASS（292 样本 median 34.9、fps 门 OK、faults/void none、归档 logs/archive/20261220-115909-pid5588）；发现 pre 未检残留 safe-mode.marker → 已补 T-128；退出后已补归档最终日志 | 2026-12-20 |
 | T-076 | 稳定 | B0 归因补算：隔离 LARP_COMMITTED_GUARD=1 单独贡献（P1-2c 为 guard+texture_detail 两变量合取） | P3 | BLOCKED | CARS P1-2c；REVIEW §0.7 | 需发车对照（单变量）；等机主开车日（非急） | 2026-12-20 |
 | T-077 | 画质 | P2-1 帧率 30→60 cap（LARP_FRAME_RATE=60 / frame_rate=60） | P2 | DONE | TUNING-PLAN §5.1 | 12-20 同车 PID 5588 单变量 LARP_FRAME_RATE=60 vs B0：世界内 105.5min、615 样本 median 34.3 fps（≥30 样本 509/615=82.8%）、watch 292 样本 median 34.9、p10 28.7、max 50.3；判据 median≥30 达标（落 30-35 档）→ 保留 60，基线 B0→B1 加 LARP_FRAME_RATE=60（D-026）；GPU wait≤0.1ms 为 GPU-bound，未达 40-55 目标区间；回滚用 user.ps1.bak-B0-20261220-1158 | 2026-12-20 |
-| T-078 | 画质 | P2-2 upscaler_mode=ultra quality → native（base 不掉破 30） | P2 | BLOCKED | TUNING-PLAN §5.2 | 需发车；等机主开车日（排在 P2-1 之后） | 2026-12-20 |
+| T-078 | 画质 | P2-2 upscaler_mode=ultra quality → native（base 不掉破 30） | P2 | DOING | TUNING-PLAN §5.2 | 12-20 13:55 发车 ultra quality 档（PID 17840，exe 087E967E，B1 基线；settings.ini 单变量 quality→ultra quality，备份 settings.ini.bak-B1-20261220-1356）；pre READY、post PASS；日志实证 max_render=2960x1664 max_upscale=3840x2160（FSR+upscaler 两行，原 quality 2560x1440）；判据 base 不掉破 30 + 目检，watch 75min/fps_monitor 后台 | 2026-12-20 |
 | T-079 | 画质 | P2-3 upscaler_sharpening 0.2–0.4（主观） | P2 | BLOCKED | TUNING-PLAN §5.3 | 需发车+目检；等机主开车日 | 2026-12-20 |
 | T-080 | 画质 | P2-4 frame_generation=2x（frame_generator=fsr, fsr_fg_version=3.1；条件 base≥45） | P2 | BLOCKED | TUNING-PLAN §5.5 | 需发车；条件=Phase 2 稳+base≥45；等机主开车日 | 2026-12-20 |
 | T-081 | 画质 | P2-5 frame_generator=mvfg 2x–6x（自研，画质目检） | P2 | BLOCKED | TUNING-PLAN §5.5 | 需发车+画质目检；等机主开车日 | 2026-12-20 |
