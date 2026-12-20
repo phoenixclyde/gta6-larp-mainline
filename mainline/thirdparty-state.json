@@ -1,5 +1,5 @@
 {
-  "generated": "2026-12-20T06:15:39Z",
+  "generated": "2026-12-20T07:30:38Z",
   "repos": {
     "JaxeMaster/Jaxe": {
       "branch": "main",
@@ -48,7 +48,7 @@
     },
     "recompdev/tequila": {
       "branch": "main",
-      "head": "7c09631b53d286784d647c1628e19588f9d78978",
+      "head": "5ec53af67f166917ccd16bb06745c76b878afcf6",
       "name": "recompdev/tequila"
     },
     "sanzaru-js/BedLarp": {
