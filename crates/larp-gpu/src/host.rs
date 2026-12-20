@@ -4689,7 +4689,26 @@ fn fail_with_retirement(what: std::fmt::Arguments, retirement: Option<Retirement
             // submitting thread does. Collect DRED here too, or that first
             // failure loses the fault address and command-list breadcrumbs.
             if dred_on() && !has_dred_report(&text) {
-                text.push_str(&host.removal_data(&[]));
+                // DRED's breadcrumb nodes name their list by its
+                // `pCommandList`: pass the lists of the flights still in
+                // the line (in line order) so `removal_data` matches each
+                // node to a list (`Some(i)`) and prints the command a
+                // stopped list stopped at, its notes and its pipelines.
+                // `try_lock`, never `line()`: this runs on whatever thread
+                // found the removal, which may hold the line itself (its
+                // text then already embeds `removal_data` of its own runs,
+                // and `has_dred_report` above filters it out), and the
+                // failure path must not wait on the line.
+                let dred = match LINE.try_lock() {
+                    Ok(line) => {
+                        let runs = in_flight_runs(&line);
+                        host.removal_data(&runs)
+                    }
+                    // Held by this or another thread, or poisoned: report
+                    // without the list mapping, as before.
+                    Err(_) => host.removal_data(&[]),
+                };
+                text.push_str(&dred);
             }
             log_removal_context();
         }
@@ -13024,6 +13043,29 @@ static LINE_MOVED: std::sync::Condvar = std::sync::Condvar::new();
 
 fn line() -> std::sync::MutexGuard<'static, Line> {
     LINE.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// The host lists of the flights in `line`, oldest first: each flight's
+/// lists in its `order` (the order the card runs them), skipping any index
+/// the flight no longer holds. For a failure report written outside the
+/// submitting thread: DRED names each stopped list by its `pCommandList`,
+/// and [`Host::removal_data`] matches that against `runs`, so with these
+/// the breadcrumb nodes print `Some(i)` and the stopped list's notes and
+/// pipelines instead of all `None`.
+fn in_flight_runs(line: &Line) -> Vec<&HostList> {
+    line.line
+        .iter()
+        .filter_map(|item| match item {
+            Late::Run(flight) => Some(flight),
+            _ => None,
+        })
+        .flat_map(|flight| {
+            flight
+                .order
+                .iter()
+                .filter_map(|&i| flight.lists.get(i).map(crate::list::Detached::host))
+        })
+        .collect()
 }
 
 /// Why flights were settled ([`LATE_STATS`]' places from 2 on).
