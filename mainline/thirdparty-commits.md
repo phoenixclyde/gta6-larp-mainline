@@ -1,311 +1,101 @@
 # Third-party commits — new code commits to triage (auto-generated)
 
-Generated: **2026-12-20T07:30:38Z** by `mainline/scripts/thirdparty_watch.py` (GitHub Actions `mainline-upstream-watch`). Do not edit by hand.
+Generated: **2026-12-20T16:35:44Z** by `mainline/scripts/thirdparty_watch.py` (GitHub Actions `mainline-upstream-watch`). Do not edit by hand.
 
 Triage: for each commit decide whether our tree already has the equivalent; if not, add a `BACKPORTS.md` entry (source repo + SHA, target files, risk, one-variable test car). Rule: GPL-compatible + attribution + one commit + one car per change.
 
-## recompdev/tequila — 284 new code commit(s) (compare-paged)
+## VGLALALA/vodka-rdna — 2 new code commit(s) (compare)
 
-- `1ba5369470` 2026-12-20 04:58 [gpu] Keep distant building lights loaded at speed  _(files: crates/larp-gpu/src/pipeline/created.rs, crates/larp-hle/src/modules/dstorage.rs)_
-- `d45889e502` 2026-12-20 00:08 [gpu] gpu: thin early priority and largest-first back on by default  _(files: crates/larp-gpu/src/list/thin.rs)_
-- `23e524a5d4` 2026-12-20 00:08 [gpu] gpu: re-trim the driver cache every 30 s while physical RAM pressure lasts  _(files: crates/larp-gpu/src/heaps.rs)_
-- `7c561ccd1c` 2026-12-19 23:33 [gpu] gpu: deferred command-list translation (thin) off by default  _(files: crates/larp-gpu/src/list/thin.rs)_
-- `dea7cde22b` 2026-12-19 18:16 [gpu] Overlay: launcher passes the Sunset theme as the sunset preset so the Vice look shows in game  _(files: crates/larp-gpu/src/overlay.rs)_
-- `ad5dfdff0f` 2026-12-19 17:55 [gpu] Vice night: navy-violet-plum panels and a neon frame-time line in the overlay; same surfaces in the launcher  _(files: crates/larp-gpu/src/overlay/canvas.rs, crates/larp-gpu/src/overlay/tequila_perf.rs, crates/larp-gpu/src/overlay/theme.rs)_
-- `f8d42d514a` 2026-12-19 17:33 [gpu] Display type: Unbounded headings, tabs and big numbers in the overlay and launcher  _(files: crates/larp-gpu/src/overlay/canvas.rs, crates/larp-gpu/src/overlay/fonts/OFL-Unbounded.txt, crates/larp-gpu/src/overlay/fonts/Unbounded-ExtraBold.ttf, crates/larp-gpu/src/overlay/fonts/Unbounded-SemiBold.ttf …)_
-- `1fa7784c8d` 2026-12-19 17:30 [gpu] Revert "Signage type: Big Shoulders Display headings and Inter body in the overlay and launcher"  _(files: crates/larp-gpu/src/overlay/canvas.rs, crates/larp-gpu/src/overlay/fonts/BigShouldersDisplay-Bold.ttf, crates/larp-gpu/src/overlay/fonts/BigShouldersDisplay-ExtraBold.ttf, crates/larp-gpu/src/overlay/fonts/Inter-Regular.ttf …)_
-- `71494281d8` 2026-12-19 17:20 [gpu] Signage type: Big Shoulders Display headings and Inter body in the overlay and launcher  _(files: crates/larp-gpu/src/overlay/canvas.rs, crates/larp-gpu/src/overlay/fonts/BigShouldersDisplay-Bold.ttf, crates/larp-gpu/src/overlay/fonts/BigShouldersDisplay-ExtraBold.ttf, crates/larp-gpu/src/overlay/fonts/Inter-Regular.ttf …)_
-- `083f798c9e` 2026-12-19 16:52 [gpu] overlay: drop outlines from F9, F10, alerts and the pipeline bar  _(files: crates/larp-gpu/src/overlay/canvas.rs, crates/larp-gpu/src/overlay/tequila_perf.rs, crates/larp-gpu/src/overlay/tequila_ui.rs)_
-- `9e14199e10` 2026-12-19 16:12 [core] F10: mouse clicks and an F9 opacity setting  _(files: crates/larp-game/src/settings.rs, crates/larp-gpu/src/overlay.rs, crates/larp-gpu/src/overlay/tequila_perf.rs, crates/larp-hle/src/settings.rs …)_
-- `159270ac66` 2026-12-19 15:39 [gpu] overlay: F10 menu in the same minimal look as F9  _(files: crates/larp-gpu/src/overlay/canvas.rs, crates/larp-gpu/src/overlay/tequila_perf.rs, crates/larp-gpu/src/overlay/tequila_ui.rs, crates/larp-gpu/src/overlay/theme.rs)_
-- `79044d3d24` 2026-12-19 15:24 [gpu] overlay: quieter, minimal F9, pipeline bar and advisor alerts  _(files: crates/larp-gpu/src/overlay.rs, crates/larp-gpu/src/overlay/advisor.rs, crates/larp-gpu/src/overlay/perf.rs, crates/larp-gpu/src/overlay/tequila_perf.rs …)_
-- `1f10b30740` 2026-12-19 13:20 [gpu] perf(rr): opt-in raw sun/lamp shadows for Ray Reconstruction and RR guide decode fix  _(files: apps/larp/build.rs, crates/larp-gpu/src/dlss.rs, crates/larp-gpu/src/draw.rs, crates/larp-gpu/src/lib.rs …)_
-- `4d71463b29` 2026-12-19 11:48 [shader] perf(shader): prune six Wave D tune/HLSL regressions measured in live CARDZONES  _(files: crates/larp-shader/src/emit/by_hash/tune_table.rs, shaders/replace/6d7fe7745ab9c6d8.compute.hlsl, shaders/replace/922e1d0ee1e19a85.compute.hlsl, shaders/replace/d9fcb8a4425fc59b.pixel.hlsl …)_
-- `7fc321bc3e` 2026-12-19 10:52 [gpu] Merge Wave D d-x5 (v044-d-x5-vram-mips-pager-poolheap-polish)  _(files: crates/larp-gpu/src/mips.rs, crates/larp-gpu/src/pager.rs, crates/larp-gpu/src/poolheap.rs)_
-- `a38ad31def` 2026-12-19 10:52 [gpu] Merge Wave D d-x4 (v044-d-x4-overlay-f9-f10-zero-alloc-polish)  _(files: crates/larp-gpu/src/overlay/tequila_perf.rs, crates/larp-gpu/src/overlay/tequila_ui.rs)_
-- `a6dcdebecd` 2026-12-19 10:52 [shader] Merge Wave D d-x3 (v044-d-x3-byhash-batch-2da4-2f03)  _(files: crates/larp-shader/src/emit/by_hash.rs)_
-- `92c31bbfa2` 2026-12-19 10:52 [gpu] Merge Wave D d-x2 (v044-d-x2-manifest-runtime-only-sync)  _(files: crates/larp-gpu/src/pipeline/manifest.rs)_
-- `1d76056969` 2026-12-19 10:52 [shader] Merge Wave D d-x1 (v044-d-x1-lower-safe-xgather-no-pingpong)  _(files: crates/larp-shader/src/emit/lower.rs)_
-- `6ec622915c` 2026-12-19 10:50 [gpu] Reuse F10 menu layout and inline F9 and F10 draw buffers  _(files: crates/larp-gpu/src/overlay/tequila_perf.rs, crates/larp-gpu/src/overlay/tequila_ui.rs)_
-- `273479bcd6` 2026-12-19 10:50 [shader] Batch lane 32 reads in AlphTransmissionPrefilterMip and DepthProcessingHBO  _(files: crates/larp-shader/src/emit/by_hash.rs)_
-- `f0af28a1c5` 2026-12-19 10:47 [gpu] Register runtime switches in the warm manifest and retain CBV bounds in shader identity  _(files: crates/larp-gpu/src/pipeline/manifest.rs)_
-- `5144d99679` 2026-12-19 10:47 [shader] Gather Wave64 exchanges in one bank while retaining post-read barriers  _(files: crates/larp-shader/src/emit/lower.rs)_
-- `4b02d59e13` 2026-12-19 10:45 [gpu] Batch retired pool layouts, shrink streaming surplus early and reset empty mip budgets  _(files: crates/larp-gpu/src/mips.rs, crates/larp-gpu/src/pager.rs, crates/larp-gpu/src/poolheap.rs)_
-- `118e634e23` 2026-12-19 10:37 [other] Merge Wave D d-a21 (v044-d-a21-guest-cpu-waits-hooks-threadpolicy)  _(files: apps/larp/src/hooks.rs)_
-- `5514fa61a7` 2026-12-19 10:37 [shader] Merge Wave D d-a19 (v044-d-a19-shaders-midtier-vol-px-r3)  _(files: shaders/replace/6871d6e4b3ac9a10.compute.hlsl, shaders/replace/a10179ab7eda0dc3.compute.hlsl, shaders/replace/b96880482a17f632.compute.hlsl, shaders/replace/eae3498e6553afa8.compute.hlsl)_
-- `a87df9beb8` 2026-12-19 10:37 [shader] Merge Wave D d-a18 (v044-d-a18-shaders-midtier-gi-atmo-r3)  _(files: shaders/replace/813783478ebb80e6.compute.hlsl, shaders/replace/a41f0b553a07e79d.compute.hlsl)_
-- `17431a0e17` 2026-12-19 10:37 [shader] Merge Wave D d-a17 (v044-d-a17-shaders-midtier-shadows-postfx-r3)  _(files: shaders/replace/1250dc0656b3c091.compute.hlsl, shaders/replace/534b3645dd344ab2.compute.hlsl, shaders/replace/fb515ca95d694c18.compute.hlsl, shaders/replace/ffd9788ba9fec033.compute.hlsl)_
-- `f9bb3b70d7` 2026-12-19 10:37 [shader] Merge Wave D d-a16 (v044-d-a16-shader-6d7fe774-r3)  _(files: shaders/replace/6d7fe7745ab9c6d8.compute.hlsl)_
-- `d7c8f5355a` 2026-12-19 10:37 [shader] Merge Wave D d-a15 (v044-d-a15-shader-488b12f5-r3)  _(files: shaders/replace/488b12f581b37bfc.compute.hlsl)_
-- `881db63f8f` 2026-12-19 10:37 [shader] Merge Wave D d-a14 (v044-d-a14-shader-6f225b64-r3)  _(files: shaders/replace/6f225b641c5b0708.compute.hlsl)_
-- `62985f3f23` 2026-12-19 10:37 [shader] Merge Wave D d-a13 (v044-d-a13-shader-117143a2-r3)  _(files: shaders/replace/117143a278e9a631.compute.hlsl)_
-- `a613ce0d7c` 2026-12-19 10:37 [shader] Merge Wave D d-a12 (v044-d-a12-shader-922e1d0e-r3)  _(files: shaders/replace/922e1d0ee1e19a85.compute.hlsl)_
-- `e2d580d098` 2026-12-19 10:37 [shader] Merge Wave D d-a11 (v044-d-a11-shader-8cb27ccf-r3)  _(files: shaders/replace/8cb27ccf2d50c606.compute.hlsl)_
-- `4240fab185` 2026-12-19 10:37 [shader] Merge Wave D d-a10 (v044-d-a10-shader-6318f669-r3)  _(files: shaders/replace/6318f669e4f17d65.pixel.hlsl)_
-- `18fe397d3a` 2026-12-19 10:37 [shader] Merge Wave D d-a9 (v044-d-a9-shader-f0c91b4d-r3)  _(files: shaders/replace/f0c91b4d2578f5bf.compute.hlsl)_
-- `cb708c7fb6` 2026-12-19 10:37 [shader] Merge Wave D d-a8 (v044-d-a8-shader-57724872-r3)  _(files: shaders/replace/577248728544d74b.compute.hlsl)_
-- `943377888e` 2026-12-19 10:37 [shader] Merge Wave D d-a7 (v044-d-a7-shader-d9fcb8a4-r3)  _(files: shaders/replace/d9fcb8a4425fc59b.pixel.hlsl)_
-- `ec59704856` 2026-12-19 10:37 [shader] Merge Wave D d-a6 (v044-d-a6-shader-940c2635-r3)  _(files: shaders/replace/940c2635dc1312f4.compute.hlsl)_
-- `f5274e0a39` 2026-12-19 10:37 [shader] Merge Wave D d-a5 (v044-d-a5-shader-776d835d-r3)  _(files: shaders/replace/776d835da5ffa646.compute.hlsl)_
-- `3b155556fc` 2026-12-19 10:37 [shader] Merge Wave D d-a4 (v044-d-a4-shader-df11dcd0-r3)  _(files: shaders/replace/df11dcd012cd7382.compute.hlsl)_
-- `288108079a` 2026-12-19 10:37 [shader] Merge Wave D d-a3 (v044-d-a3-shader-34fb51b8-r3)  _(files: shaders/replace/34fb51b8a0312e82.compute.hlsl)_
-- `bf766fb4c6` 2026-12-19 10:37 [shader] Merge Wave D d-a2 (v044-d-a2-shader-2dc364df-r3)  _(files: shaders/replace/2dc364df5d3278b8.compute.hlsl)_
-- `e092ff464e` 2026-12-19 10:37 [shader] Merge Wave D d-a1 (v044-d-a1-revert-8bbcbda6-clouds-regression)  _(files: shaders/replace/8bbcbda6008eaa37.compute.hlsl)_
-- `b8050df8e6` 2026-12-19 10:37 [gpu] Merge Wave D d-o13 (v044-d-o13-draw-tablefill-descriptor-hotpath)  _(files: crates/larp-gpu/src/descriptor.rs, crates/larp-gpu/src/draw.rs)_
-- `92e13347bd` 2026-12-19 10:37 [gpu] Merge Wave D d-o12 (v044-d-o12-heapfeed-objdirect-coalesce-copies)  _(files: crates/larp-gpu/src/heapfeed.rs, crates/larp-gpu/src/heapfeed/direct.rs)_
-- `e5c1711bbf` 2026-12-19 10:37 [gpu] Merge Wave D d-o11 (v044-d-o11-night-vram-texheap-slab-rollback)  _(files: crates/larp-gpu/src/cardmem.rs, crates/larp-gpu/src/texheap.rs)_
-- `4bcbf08276` 2026-12-19 10:37 [shader] Merge Wave D d-o9 (v044-d-o9-tune-table-revert-21e7-sweep-r2)  _(files: crates/larp-shader/src/emit/by_hash/tune_table.rs)_
-- `2530c741d9` 2026-12-19 10:37 [gpu] Merge Wave D d-o7 (v044-d-o7-rt-builds-tlas-t4-bvh-vram)  _(files: crates/larp-gpu/src/rt.rs)_
-- `8dac8451c9` 2026-12-19 10:37 [gpu] Merge Wave D d-o6 (v044-d-o6-depth-twins-and-safe-barriers)  _(files: crates/larp-gpu/src/barriers.rs, crates/larp-gpu/src/perf_flags.rs)_
-- `d2e9dc41b9` 2026-12-19 10:37 [gpu] Merge Wave D d-o5 (v044-d-o5-between-lists-submitahead-xefg-present)  _(files: crates/larp-gpu/src/host.rs, crates/larp-gpu/src/submitahead.rs)_
-- `367020e9e7` 2026-12-19 10:37 [gpu] Merge Wave D d-o4 (v044-d-o4-binoculars-scope-zoom-cpu-stall)  _(files: crates/larp-gpu/src/copyback.rs, crates/larp-gpu/src/fence.rs, crates/larp-gpu/src/framewaits.rs, crates/larp-gpu/src/host/cardwait.rs)_
-- `90128c78c0` 2026-12-19 10:37 [gpu] Merge Wave D d-o3 (v044-d-o3-xess-fg-tearing-xell-pacing)  _(files: crates/larp-gpu/src/pacing.rs, crates/larp-gpu/src/xefg.rs)_
-- `2b892c5f92` 2026-12-19 10:37 [gpu] Merge Wave D d-o2 (v044-d-o2-night-vram-phone-nr-pause-pso-evict)  _(files: crates/larp-gpu/src/dlss/nr.rs, crates/larp-gpu/src/pipeline/created.rs, crates/larp-gpu/src/residency.rs)_
-- `03e886bcb0` 2026-12-19 10:37 [core] Merge Wave D d-o1 (v044-d-o1-weather-cycle-lmb070-default-on)  _(files: apps/larp/src/weather.rs, crates/larp-game/src/hooks.rs)_
-- `5726f39467` 2026-12-19 10:34 [gpu] perf(rt): pace prebuilt BLAS compaction by bytes per frame, reclaim idle RT scratch promptly  _(files: crates/larp-gpu/src/rt.rs)_
-- `115680e65b` 2026-12-19 10:34 [gpu] fix(fence): null-event CPU fence waits no longer settle every flight in the air  _(files: crates/larp-gpu/src/copyback.rs, crates/larp-gpu/src/fence.rs, crates/larp-gpu/src/framewaits.rs, crates/larp-gpu/src/host/cardwait.rs)_
-- `60aec70657` 2026-12-19 10:33 [gpu] feat(cardmem): age-based idle texture heap rollback for evening/night and scene exits  _(files: crates/larp-gpu/src/cardmem.rs, crates/larp-gpu/src/texheap.rs)_
-- `18de82b7e9` 2026-12-19 10:32 [gpu] fix(barriers): close dedup/collapse/ledger ordering hazards; LARP_TWIN_LEDGER A/B switch  _(files: crates/larp-gpu/src/barriers.rs, crates/larp-gpu/src/perf_flags.rs)_
-- `b67f4fb802` 2026-12-19 10:30 [shader] perf(shader): revert 21e71a82 tune pair, measured Wave32 pairs for four hot programs  _(files: crates/larp-shader/src/emit/by_hash/tune_table.rs)_
-- `e1c00fb2ae` 2026-12-19 10:29 [gpu] perf(submit-ahead,present): spin before parking, wake only a parked worker; XeSS FG presents without tearing  _(files: crates/larp-gpu/src/host.rs, crates/larp-gpu/src/submitahead.rs)_
-- `5fc3d0f75e` 2026-12-19 10:28 [gpu] perf(heapfeed): page-sized COPY marks for heap-direct, in-flight guess stays 64 KiB  _(files: crates/larp-gpu/src/heapfeed.rs, crates/larp-gpu/src/heapfeed/direct.rs)_
-- `be81e62dd6` 2026-12-19 10:24 [core] fix(weather): port larp-more-better v0.7.0 weather fix, default it on  _(files: apps/larp/src/weather.rs, crates/larp-game/src/hooks.rs)_
-- `d7aadec02f` 2026-12-19 10:24 [gpu] fix(dlss/nr,pipeline,residency): ride out the phone's VRAM bump, resume NR sooner, let dusk retire the day's PSOs  _(files: crates/larp-gpu/src/dlss/nr.rs, crates/larp-gpu/src/pipeline/created.rs, crates/larp-gpu/src/residency.rs)_
-- `a4529ecb06` 2026-12-19 10:23 [other] Bound texture band scans and defer lock and frameheap fallback loads  _(files: apps/larp/src/hooks.rs)_
-- `5652dfb10e` 2026-12-19 10:22 [gpu] fix(xefg): XeLL markers bracket the real frame; tell XeSS FG the frame time  _(files: crates/larp-gpu/src/pacing.rs, crates/larp-gpu/src/xefg.rs)_
-- `984981f450` 2026-12-19 10:22 [gpu] perf(descriptor,draw): one stripe-set read per batch of record reads; no zero-fill of sparse table captures  _(files: crates/larp-gpu/src/descriptor.rs, crates/larp-gpu/src/draw.rs)_
-- `7778ada887` 2026-12-19 10:10 [shader] Simplify wave32 leader selection and shadow alpha rounding masks  _(files: shaders/replace/813783478ebb80e6.compute.hlsl, shaders/replace/a41f0b553a07e79d.compute.hlsl)_
-- `1ebca383e7` 2026-12-19 10:09 [shader] Reuse shadow alpha rounding shifts and combine far-only instance reads  _(files: shaders/replace/1250dc0656b3c091.compute.hlsl, shaders/replace/534b3645dd344ab2.compute.hlsl, shaders/replace/fb515ca95d694c18.compute.hlsl, shaders/replace/ffd9788ba9fec033.compute.hlsl)_
-- `99a267e053` 2026-12-19 10:08 [shader] Simplify two-copy volume loops, tile flags and bounded decal indices  _(files: shaders/replace/6871d6e4b3ac9a10.compute.hlsl, shaders/replace/a10179ab7eda0dc3.compute.hlsl, shaders/replace/b96880482a17f632.compute.hlsl, shaders/replace/eae3498e6553afa8.compute.hlsl)_
-- `f2c4b03e6a` 2026-12-19 10:08 [shader] Vectorize four adjacent shadow transform words while preserving address clamps  _(files: shaders/replace/922e1d0ee1e19a85.compute.hlsl)_
-- `72f7f83571` 2026-12-19 10:08 [shader] Compact both Morton coordinates in parallel in f0c91b4d  _(files: shaders/replace/f0c91b4d2578f5bf.compute.hlsl)_
-- `6e4f6364c1` 2026-12-19 10:08 [shader] Pre-shift temporal GI class tables into metadata position  _(files: shaders/replace/34fb51b8a0312e82.compute.hlsl)_
-- `c4d4b38fa4` 2026-12-19 10:08 [shader] Simplify wave32 lane selection and bin counts in 6d7fe774  _(files: shaders/replace/6d7fe7745ab9c6d8.compute.hlsl)_
-- `4dbe80d330` 2026-12-19 10:07 [shader] shaders: shorten df11dcd012cd7382 live ranges across halo preload  _(files: shaders/replace/df11dcd012cd7382.compute.hlsl)_
-- `3dcab78b56` 2026-12-19 10:07 [shader] Simplify checkerboard side tap indexing using the shared column stride  _(files: shaders/replace/117143a278e9a631.compute.hlsl)_
-- `856cf08f95` 2026-12-19 10:07 [shader] Simplify 2dc364df specular loop termination for two lobe bits  _(files: shaders/replace/2dc364df5d3278b8.compute.hlsl)_
-- `55af80b4ec` 2026-12-19 10:07 [shader] Fold specular atlas scale into mip reciprocals in 940c2635  _(files: shaders/replace/940c2635dc1312f4.compute.hlsl)_
-- `a6116e34fe` 2026-12-19 10:07 [shader] Drop redundant tiled volumetrics row mask for 64-thread groups  _(files: shaders/replace/6f225b641c5b0708.compute.hlsl)_
-- `f2847e8977` 2026-12-19 10:07 [shader] Hoist tile border coordinates and pack signed motion x offset in 488b12f5  _(files: shaders/replace/488b12f581b37bfc.compute.hlsl)_
-- `71c45856c1` 2026-12-19 10:07 [shader] Fold local exposure grid validation into one unsigned range check  _(files: shaders/replace/6318f669e4f17d65.pixel.hlsl)_
-- `e748c581b2` 2026-12-19 10:07 [shader] Shorten terrain normal lifetimes and simplify ordered LOD bit test  _(files: shaders/replace/d9fcb8a4425fc59b.pixel.hlsl)_
-- `26f022440d` 2026-12-19 10:07 [shader] Stop the probe tile walk at its final cell and drop the countdown  _(files: shaders/replace/8cb27ccf2d50c606.compute.hlsl)_
-- `8b61841345` 2026-12-19 10:07 [shader] Drop redundant wave32 row mask in volumetric upsample  _(files: shaders/replace/577248728544d74b.compute.hlsl)_
-- `e8f5a7b42a` 2026-12-19 10:07 [shader] Reuse the precise shadow tap index for the 4096-iteration guard  _(files: shaders/replace/776d835da5ffa646.compute.hlsl)_
-- `43c3d804d8` 2026-12-19 10:06 [shader] Restore Wave B cloud march for 8bbcbda6 after Wave C GPU regression  _(files: shaders/replace/8bbcbda6008eaa37.compute.hlsl)_
-- `ce9b7aeea0` 2026-12-19 09:22 [shader] test(shader): assert computed-offset CBV stays unpromoted after cbv_candidates fix  _(files: crates/larp-shader/src/emit/shader.rs)_
-- `14b4729476` 2026-12-19 09:16 [gpu] Merge Wave C c-x1 (v044-c-x1-xess-fg-2x-bug)  _(files: crates/larp-gpu/src/overlay/tequila_ui.rs, crates/larp-gpu/src/xefg.rs, crates/larp-hle/src/settings.rs)_
-- `abfdbaa8ff` 2026-12-19 09:16 [gpu] fix(promote-cbvs): exclude computed-offset CBVs in lower.rs and zero-pad 256B root CBV tails in draw.rs  _(files: crates/larp-gpu/src/draw.rs, crates/larp-shader/src/emit/lower.rs)_
-- `ddb31a3cc7` 2026-12-19 09:15 [gpu] fix(xefg): XeSS FG 2x starts on NVIDIA/AMD, F10 never shows it live when it is not  _(files: crates/larp-gpu/src/overlay/tequila_ui.rs, crates/larp-gpu/src/xefg.rs, crates/larp-hle/src/settings.rs)_
-- `b8ff21bc18` 2026-12-19 09:11 [gpu] Merge Wave C c-x4 (v044-c-x4-fast-drive-road-texture-streaming)  _(files: crates/larp-gpu/src/streamed.rs, crates/larp-gpu/src/texevents.rs, crates/larp-hle/src/modules/dstorage.rs)_
-- `3135dcbfb7` 2026-12-19 09:11 [core] Merge Wave C c-x3 (v044-c-x3-9950x3d-stutters-regression)  _(files: crates/larp-core/src/thread_policy.rs, crates/larp-hle/src/modules/placement.rs)_
-- `41e9fd1488` 2026-12-19 09:11 [gpu] Merge Wave C c-x2 (v044-c-x2-promote-cbvs-texture-flicker)  _(files: crates/larp-gpu/src/pipeline.rs, crates/larp-shader/src/emit/shader.rs)_
-- `f1202db286` 2026-12-19 09:11 [gpu] Merge Wave C c-a21 (v044-c-a21-vodka-v081-pager-poolheap-directslab)  _(files: crates/larp-gpu/src/pager.rs)_
-- `89d5bfe40c` 2026-12-19 09:11 [gpu] Merge Wave C c-a20 (v044-c-a20-vram-texheap-mips-sparse)  _(files: crates/larp-gpu/src/mips.rs, crates/larp-gpu/src/sparse.rs, crates/larp-gpu/src/texheap.rs)_
-- `10be402e89` 2026-12-19 09:11 [shader] Merge Wave C c-a19 (v044-c-a19-active-rt-trio-c)  _(files: shaders/replace/6871d6e4b3ac9a10.compute.hlsl, shaders/replace/a10179ab7eda0dc3.compute.hlsl, shaders/replace/b96880482a17f632.compute.hlsl)_
-- `de82966ef6` 2026-12-19 09:11 [shader] Merge Wave C c-a18 (v044-c-a18-active-sky-post-poisson-classify)  _(files: shaders/replace/0908c3a85098c08c.compute.hlsl, shaders/replace/7c649c422f6208e4.pixel.hlsl, shaders/replace/a25ed0e3d4d521ba.compute.hlsl, shaders/replace/eae3498e6553afa8.compute.hlsl)_
-- `287dea9b39` 2026-12-19 09:11 [shader] Merge Wave C c-a17 (v044-c-a17-rt-city-trio-b)  _(files: shaders/replace/534b3645dd344ab2.compute.hlsl, shaders/replace/813783478ebb80e6.compute.hlsl, shaders/replace/a41f0b553a07e79d.compute.hlsl)_
-- `fb805b8b46` 2026-12-19 09:11 [shader] Merge Wave C c-a16 (v044-c-a16-rt-city-trio-a)  _(files: shaders/replace/1250dc0656b3c091.compute.hlsl, shaders/replace/fb515ca95d694c18.compute.hlsl, shaders/replace/ffd9788ba9fec033.compute.hlsl)_
-- `cfde298582` 2026-12-19 09:11 [shader] Merge Wave C c-a15 (v044-c-a15-shaders-488b-6d7f-r2)  _(files: shaders/replace/488b12f581b37bfc.compute.hlsl, shaders/replace/6d7fe7745ab9c6d8.compute.hlsl)_
-- `9860243a28` 2026-12-19 09:11 [shader] Merge Wave C c-a14 (v044-c-a14-shaders-1171-6f22-r2)  _(files: shaders/replace/117143a278e9a631.compute.hlsl, shaders/replace/6f225b641c5b0708.compute.hlsl)_
-- `5336643c32` 2026-12-19 09:11 [shader] Merge Wave C c-a13 (v044-c-a13-shaders-8cb2-922e-r2)  _(files: shaders/replace/8cb27ccf2d50c606.compute.hlsl, shaders/replace/922e1d0ee1e19a85.compute.hlsl)_
-- `c80088da14` 2026-12-19 09:11 [shader] Merge Wave C c-a12 (v044-c-a12-shader-6318f669-composite-r2)  _(files: shaders/replace/6318f669e4f17d65.pixel.hlsl)_
-- `89035a3cb7` 2026-12-19 09:11 [shader] Merge Wave C c-a11 (v044-c-a11-shader-f0c91b4d-r2)  _(files: shaders/replace/f0c91b4d2578f5bf.compute.hlsl)_
-- `81d9d92548` 2026-12-19 09:11 [shader] Merge Wave C c-a10 (v044-c-a10-shader-57724872-r2)  _(files: shaders/replace/577248728544d74b.compute.hlsl)_
-- `3cc2bb0a96` 2026-12-19 09:11 [shader] Merge Wave C c-a9 (v044-c-a9-shader-d9fcb8a4-pixel)  _(files: shaders/replace/d9fcb8a4425fc59b.pixel.hlsl)_
-- `2b4e0f1d69` 2026-12-19 09:11 [shader] Merge Wave C c-a8 (v044-c-a8-shader-8bbcbda6-clouds-r2)  _(files: shaders/replace/8bbcbda6008eaa37.compute.hlsl)_
-- `58a3c08d7f` 2026-12-19 09:11 [shader] Merge Wave C c-a7 (v044-c-a7-shader-940c2635-r2)  _(files: shaders/replace/940c2635dc1312f4.compute.hlsl)_
-- `fef0bbeefd` 2026-12-19 09:11 [shader] Merge Wave C c-a6 (v044-c-a6-shader-776d835d-r2)  _(files: shaders/replace/776d835da5ffa646.compute.hlsl)_
-- `f212f2ba61` 2026-12-19 09:11 [shader] Merge Wave C c-a5 (v044-c-a5-shader-df11dcd0-r2)  _(files: shaders/replace/df11dcd012cd7382.compute.hlsl)_
-- `642097aa71` 2026-12-19 09:11 [shader] Merge Wave C c-a4 (v044-c-a4-shader-34fb51b8-r2)  _(files: shaders/replace/34fb51b8a0312e82.compute.hlsl)_
-- `35fe8d1600` 2026-12-19 09:11 [shader] Merge Wave C c-a3 (v044-c-a3-shader-2dc364df-r2)  _(files: shaders/replace/2dc364df5d3278b8.compute.hlsl)_
-- `ff0d1a4dda` 2026-12-19 09:11 [gpu] Merge Wave C c-a1 (v044-c-a1-fluxer-minimal-f9-vram-rounding)  _(files: crates/larp-gpu/src/overlay/perf.rs, crates/larp-gpu/src/overlay/tequila_perf.rs)_
-- `f452918440` 2026-12-19 09:11 [gpu] Merge Wave C c-o13 (v044-c-o13-hle-spinfloor-mods-manifest)  _(files: apps/larp/src/hooks.rs, apps/larp/src/mods.rs, crates/larp-gpu/src/pipeline/manifest.rs, crates/larp-hle/src/lib.rs)_
-- `a46d7a03a7` 2026-12-19 09:11 [gpu] Merge Wave C c-o12 (v044-c-o12-heapfeed-shadow-copies-host)  _(files: crates/larp-gpu/src/heapfeed.rs, crates/larp-gpu/src/heapfeed/direct.rs, crates/larp-gpu/src/host.rs, crates/larp-gpu/src/shadow.rs)_
-- `0329f72e73` 2026-12-19 09:11 [gpu] Merge Wave C c-o11 (v044-c-o11-renodx-and-draw-hotpath)  _(files: crates/larp-gpu/src/draw.rs, crates/larp-gpu/src/hdr.rs, crates/larp-gpu/src/pipeline/host.rs)_
-- `9d5649f5b9` 2026-12-19 09:11 [gpu] Merge Wave C c-o10 (v044-c-o10-vsh5-shader-cache)  _(files: crates/larp-gpu/src/shader_cache.rs, crates/larp-shader/src/emit/mod.rs)_
-- `bcaec0b3ca` 2026-12-19 09:11 [shader] Merge Wave C c-o9 (v044-c-o9-translated-hot-shaders-by-hash)  _(files: crates/larp-shader/src/emit/by_hash/tune_table.rs)_
-- `68154ce8ee` 2026-12-19 09:11 [shader] Merge Wave C c-o8 (v044-c-o8-global-shader-compiler-opt)  _(files: crates/larp-shader/src/emit/bitcode/opt/bitcode_passes.rs, crates/larp-shader/src/emit/lower.rs)_
-- `9ddf56f62e` 2026-12-19 09:11 [hle] Merge Wave C c-o7 (v044-c-o7-buri-night-foliage-moving-light)  _(files: crates/larp-hle/src/rtultra.rs, crates/larp-shader/src/emit/by_hash/cube_arrays.rs)_
-- `045017b0cb` 2026-12-19 09:11 [gpu] Merge Wave C c-o6 (v044-c-o6-rt-builds-tlas-blas-compaction)  _(files: crates/larp-gpu/src/rt.rs)_
-- `7f11cc65a0` 2026-12-19 09:11 [gpu] Merge Wave C c-o5 (v044-c-o5-between-lists-depth-twins-barriers)  _(files: crates/larp-gpu/src/barriers.rs)_
-- `f18e93e657` 2026-12-19 09:11 [gpu] Merge Wave C c-o4 (v044-c-o4-rr-vram-streamline-workout-crash)  _(files: crates/larp-gpu/src/dlssfg.rs, crates/larp-gpu/src/rr.rs, crates/larp-gpu/src/streamline.rs)_
-- `76e8c39884` 2026-12-19 09:11 [gpu] Merge Wave C c-o3 (v044-c-o3-vram-rollback-photomode-fov)  _(files: crates/larp-gpu/src/cardmem.rs, crates/larp-gpu/src/cardmem/trim.rs, crates/larp-gpu/src/ownedslab.rs)_
-- `fe1ff66a22` 2026-12-19 09:11 [gpu] Merge Wave C c-o2 (v044-c-o2-prep-ms-descriptor-frag)  _(files: crates/larp-gpu/src/descriptor/host.rs, crates/larp-gpu/src/descriptor/v2_fast.rs, crates/larp-gpu/src/tablefill.rs)_
-- `c253ec89ee` 2026-12-19 09:11 [gpu] Merge Wave C c-o1 (v044-c-o1-nuke-thin-wait-submitahead)  _(files: crates/larp-gpu/src/list.rs, crates/larp-gpu/src/list/thin.rs, crates/larp-gpu/src/submitahead.rs)_
-- `6d05b3905d` 2026-12-19 09:10 [core] fix(placement): keep dual-CCD frame threads on one L3 domain, offload only background  _(files: crates/larp-core/src/thread_policy.rs, crates/larp-hle/src/modules/placement.rs)_
-- `a777eb6d40` 2026-12-19 09:09 [gpu] fix(promote-cbvs): run programs whose root CBV reads are unbounded unpromoted  _(files: crates/larp-gpu/src/pipeline.rs, crates/larp-shader/src/emit/shader.rs)_
-- `a8539b40ac` 2026-12-19 09:05 [gpu] feat(shader-cache): VSH5 identity from EffectiveSettings snapshot (VODKA v0.8.1 port)  _(files: crates/larp-gpu/src/shader_cache.rs, crates/larp-shader/src/emit/mod.rs)_
-- `baf1522ef9` 2026-12-19 08:59 [gpu] fix(larp-gpu): segregate dynamic descriptor runs so bundles never strand  _(files: crates/larp-gpu/src/descriptor/host.rs, crates/larp-gpu/src/descriptor/v2_fast.rs, crates/larp-gpu/src/tablefill.rs)_
-- `2ed396b015` 2026-12-19 08:59 [gpu] feat(hdr,draw): wire RenoDX b13 space50 host root CBV (LARP_RENODX=1) and cache per-pipeline dirty root mask  _(files: crates/larp-gpu/src/draw.rs, crates/larp-gpu/src/hdr.rs, crates/larp-gpu/src/pipeline/host.rs)_
-- `93ae8fc6a1` 2026-12-19 08:58 [gpu] Prefer urgent DirectStorage ties and skip redundant streaming work during bursts  _(files: crates/larp-gpu/src/streamed.rs, crates/larp-gpu/src/texevents.rs, crates/larp-hle/src/modules/dstorage.rs)_
-- `da6198e6d4` 2026-12-19 08:54 [shader] perf(shader): measured Wave32 tune pairs for six hot translated-only programs  _(files: crates/larp-shader/src/emit/by_hash/tune_table.rs)_
-- `e34fc023c8` 2026-12-19 08:53 [gpu] fix(dlssfg,rr): no DLSS-G present without depth/MV tags; release idle RR guides and FG copies  _(files: crates/larp-gpu/src/dlssfg.rs, crates/larp-gpu/src/rr.rs, crates/larp-gpu/src/streamline.rs)_
-- `690eb3858e` 2026-12-19 08:52 [shader] fix(shader): sample the streetlamp programs' far profile as a cube array (CUBE_ARRAYS)  _(files: crates/larp-shader/src/emit/lower.rs)_
-- `e5c2eaf7fe` 2026-12-19 08:52 [gpu] fix(vram): fast over-budget pressure ramp, burst spill trim, 4 MiB copy heaps  _(files: crates/larp-gpu/src/cardmem.rs, crates/larp-gpu/src/cardmem/trim.rs, crates/larp-gpu/src/ownedslab.rs)_
-- `6dae9561a4` 2026-12-19 08:52 [gpu] perf(rt): bound prebuilt BLAS compaction per frame; count TLAS recordings and build barriers  _(files: crates/larp-gpu/src/rt.rs)_
-- `d1debec737` 2026-12-19 08:49 [gpu] perf(larp-gpu): hold heap-direct scratch stripes, trim long-idle carded copies on roomy cards  _(files: crates/larp-gpu/src/heapfeed.rs, crates/larp-gpu/src/heapfeed/direct.rs, crates/larp-gpu/src/host.rs, crates/larp-gpu/src/shadow.rs)_
-- `880cc14e3e` 2026-12-19 08:48 [gpu] fix(larp-gpu): keep thin recordings alive until submit-ahead detaches them; single-pass batch promotion  _(files: crates/larp-gpu/src/list.rs, crates/larp-gpu/src/list/thin.rs, crates/larp-gpu/src/submitahead.rs)_
-- `72e3f9877a` 2026-12-19 08:48 [gpu] feat(hle,mods,manifest): wire CS spin floor override, per-hook job A/B with mods, register Wave C runtime switches  _(files: apps/larp/src/hooks.rs, apps/larp/src/mods.rs, crates/larp-gpu/src/pipeline/manifest.rs, crates/larp-hle/src/lib.rs)_
-- `8cb3e5b056` 2026-12-19 08:47 [gpu] perf(barriers): join title barrier calls that repeat the pending batch  _(files: crates/larp-gpu/src/barriers.rs)_
-- `b590b182ef` 2026-12-19 08:43 [gpu] perf(vram): reduce midrange texture heap slack and drain idle tiles sooner under pressure  _(files: crates/larp-gpu/src/mips.rs, crates/larp-gpu/src/sparse.rs, crates/larp-gpu/src/texheap.rs)_
-- `7a6865b972` 2026-12-19 08:42 [shader] perf(shader/opt): exact known-bits for ashr, sext, products, IMad/UMad, Ubfe fields, signed compares  _(files: crates/larp-shader/src/emit/bitcode/opt/bitcode_passes.rs)_
-- `3eeafdc68f` 2026-12-19 08:42 [hle] rtultra: report a lasting Screen Probes spacing / GI tier mismatch (Buri night foliage)  _(files: crates/larp-hle/src/rtultra.rs, crates/larp-shader/src/emit/by_hash/cube_arrays.rs)_
-- `d019ebab2f` 2026-12-19 08:38 [gpu] Preserve fractional VRAM budgets and fit both figures in the Minimal F9 card  _(files: crates/larp-gpu/src/overlay/perf.rs, crates/larp-gpu/src/overlay/tequila_perf.rs)_
-- `48f8d12f02` 2026-12-19 08:33 [gpu] test(pager): cover sustained refusal resets and credit VODKA elastic shrink  _(files: crates/larp-gpu/src/pager.rs)_
-- `2e16614703` 2026-12-19 08:31 [shader] Batch water descriptor reads and skip geometry for empty decal masks  _(files: shaders/replace/6871d6e4b3ac9a10.compute.hlsl, shaders/replace/a10179ab7eda0dc3.compute.hlsl, shaders/replace/b96880482a17f632.compute.hlsl)_
-- `9c847e58f3` 2026-12-19 08:31 [shader] Trim probe neighborhood work and coalesce tiled shadow atomics  _(files: shaders/replace/8cb27ccf2d50c606.compute.hlsl, shaders/replace/922e1d0ee1e19a85.compute.hlsl)_
-- `c195366a67` 2026-12-19 08:29 [shader] Shorten cloud march live ranges and skip next-step reads on exit  _(files: shaders/replace/8bbcbda6008eaa37.compute.hlsl)_
-- `510bb3a8c8` 2026-12-19 08:29 [shader] Shorten gather shader live ranges and stop saturated density marches  _(files: shaders/replace/776d835da5ffa646.compute.hlsl)_
-- `308e12b37c` 2026-12-19 08:29 [shader] Reduce cloud and stencil address work, shorten post-process lifetimes and simplify wave bin masks  _(files: shaders/replace/0908c3a85098c08c.compute.hlsl, shaders/replace/7c649c422f6208e4.pixel.hlsl, shaders/replace/a25ed0e3d4d521ba.compute.hlsl, shaders/replace/eae3498e6553afa8.compute.hlsl)_
-- `7e6620e7c0` 2026-12-19 08:29 [shader] Defer MaterialMasks tangent construction and skip unused wet normals and filtered rays  _(files: shaders/replace/f0c91b4d2578f5bf.compute.hlsl)_
-- `d4d617cc25` 2026-12-19 08:29 [shader] Trim shadow candidate checks and combine instance loads across three RT shaders  _(files: shaders/replace/1250dc0656b3c091.compute.hlsl, shaders/replace/fb515ca95d694c18.compute.hlsl, shaders/replace/ffd9788ba9fec033.compute.hlsl)_
-- `a54bd5dfef` 2026-12-19 08:28 [shader] Combine shadow U-axis loads and skip redundant triangle checks in far-only RT queries  _(files: shaders/replace/534b3645dd344ab2.compute.hlsl, shaders/replace/813783478ebb80e6.compute.hlsl, shaders/replace/a41f0b553a07e79d.compute.hlsl)_
-- `ca02493710` 2026-12-19 08:28 [shader] Shorten bent-cone tap lifetimes and fold tiled wet voting into wave allocation  _(files: shaders/replace/117143a278e9a631.compute.hlsl, shaders/replace/6f225b641c5b0708.compute.hlsl)_
-- `1f5c4c2b75` 2026-12-19 08:28 [shader] Hoist GI probe grid arithmetic and shorten specular loop live ranges  _(files: shaders/replace/2dc364df5d3278b8.compute.hlsl)_
-- `7e849c6fb5` 2026-12-19 08:28 [shader] Restore single facing walk in 6d7fe774 and spread 488b12f5 tile reads across 32 banks  _(files: shaders/replace/488b12f581b37bfc.compute.hlsl, shaders/replace/6d7fe7745ab9c6d8.compute.hlsl)_
-- `de270aaa42` 2026-12-19 08:27 [shader] shaders: reuse df11dcd012cd7382 centre depth and simplify flicker tests  _(files: shaders/replace/df11dcd012cd7382.compute.hlsl)_
-- `0bbaa34ffa` 2026-12-19 08:27 [shader] Shorten GI reprojection live ranges and reduce history gathers channel by channel  _(files: shaders/replace/34fb51b8a0312e82.compute.hlsl)_
-- `c02590b0fb` 2026-12-19 08:27 [shader] Share composite radial exponent and curve constants, clamp selected grade weights  _(files: shaders/replace/6318f669e4f17d65.pixel.hlsl)_
-- `7465296810` 2026-12-19 08:27 [shader] Hoist GI probe bias and reuse viewport data in 940c2635  _(files: shaders/replace/940c2635dc1312f4.compute.hlsl)_
-- `5135338781` 2026-12-19 08:27 [shader] Combine terrain fade quad votes before texture ID loads and simplify tint and face selection  _(files: shaders/replace/d9fcb8a4425fc59b.pixel.hlsl)_
-- `8688765979` 2026-12-19 08:27 [shader] perf(shaders): defer fog UV work and skip missed sky intersections  _(files: shaders/replace/577248728544d74b.compute.hlsl)_
-- `2a9f9fd860` 2026-12-19 07:18 [shader] chore(shader): register LARP_W11C_DXIL_OPT in larp_shader::SWITCHES  _(files: crates/larp-shader/src/lib.rs)_
-- `ca31aade2f` 2026-12-19 07:17 [gpu] Merge v044-b-o11-bvh-texevents-directslab-memory-cpu-vram into perf/v044-overnight  _(files: crates/larp-gpu/src/directslab.rs, crates/larp-gpu/src/memory.rs, crates/larp-gpu/src/texevents.rs)_
-- `2d89c8d8d5` 2026-12-19 07:17 [shader] Merge v044-b-o9-shadow-atlas-fix-d9fc-decal-shaders into perf/v044-overnight  _(files: shaders/replace/1f1fbd86759b3da2.compute.hlsl, shaders/replace/b96880482a17f632.compute.hlsl, shaders/replace/d9fcb8a4425fc59b.pixel.hlsl, shaders/replace/trace_shadow_rays.hlsli)_
-- `65b7860196` 2026-12-19 07:17 [shader] Merge v044-b-o8-known-bits-loadvec-1cd9-48e7 into perf/v044-overnight  _(files: crates/larp-shader/src/emit/bitcode/opt/bitcode_passes.rs)_
-- `fd6fda7a3f` 2026-12-19 07:17 [gpu] perf(larp-gpu): pressure-aware direct slab packing, allocation-free placement overlap scan  _(files: crates/larp-gpu/src/directslab.rs, crates/larp-gpu/src/memory.rs, crates/larp-gpu/src/texevents.rs)_
-- `d7cd1975c9` 2026-12-19 07:14 [shader] shaders: restore shadow_atlas shifted loads; trim d9fcb8a4, b9688048, 1f1fbd86  _(files: shaders/replace/1f1fbd86759b3da2.compute.hlsl, shaders/replace/b96880482a17f632.compute.hlsl, shaders/replace/d9fcb8a4425fc59b.pixel.hlsl, shaders/replace/trace_shadow_rays.hlsli)_
-- `eefde826b4` 2026-12-19 07:13 [shader] feat(shader/opt): restore W11C known-bits folds in bitcode_passes (LARP_W11C_DXIL_OPT)  _(files: crates/larp-shader/src/emit/bitcode/opt/bitcode_passes.rs)_
-- `6158a3c7d3` 2026-12-19 07:12 [shader] Merge v044-b-o13-lmb070-rayquery-exchanges-made-f16-wave into perf/v044-overnight  _(files: crates/larp-shader/src/emit/made.rs, crates/larp-shader/src/emit/rayquery.rs)_
-- `36a1f810df` 2026-12-19 07:12 [gpu] Merge v044-b-o12-upscalers-sanitize-rr-sharpen-reflex-hdr into perf/v044-overnight  _(files: crates/larp-gpu/src/dlss.rs, crates/larp-gpu/src/rr.rs, crates/larp-gpu/src/sharpen.rs)_
-- `88b0d16d1f` 2026-12-19 07:12 [shader] Merge v044-b-o10-wave12a-facing-walk-17-consumers into perf/v044-overnight  _(files: shaders/replace/08e50a381bf0a55d.compute.hlsl, shaders/replace/0f9382de73901605.compute.hlsl, shaders/replace/0fa0a1fcb90a8d21.compute.hlsl, shaders/replace/306e8053bb5c7b83.compute.hlsl …)_
-- `6cce0648b5` 2026-12-19 07:12 [shader] Merge v044-b-a13-rt-shaders-12site into perf/v044-overnight  _(files: shaders/replace/534b3645dd344ab2.compute.hlsl, shaders/replace/693d1d787d4a22eb.compute.hlsl, shaders/replace/813783478ebb80e6.compute.hlsl, shaders/replace/8e5d070d8d4793ea.compute.hlsl …)_
-- `d9c2aca384` 2026-12-19 07:11 [gpu] perf(gpu/upscalers): release idle RR guides and sharpen scratch, skip guide conversion for refused RR  _(files: crates/larp-gpu/src/dlss.rs, crates/larp-gpu/src/rr.rs, crates/larp-gpu/src/sharpen.rs)_
-- `bc2bc34f0a` 2026-12-19 07:10 [gpu] chore: wire Wave B post-merge hooks (sweep_cold_now, manifest, sources test)  _(files: apps/larp/src/run.rs, crates/larp-gpu/src/barriers.rs, crates/larp-gpu/src/cardmem.rs, crates/larp-gpu/src/pipeline/manifest.rs …)_
-- `a5e317ecfb` 2026-12-19 07:10 [shader] perf(shaders): reduce RT shadow and V-buffer candidate work  _(files: shaders/replace/534b3645dd344ab2.compute.hlsl, shaders/replace/693d1d787d4a22eb.compute.hlsl, shaders/replace/813783478ebb80e6.compute.hlsl, shaders/replace/8e5d070d8d4793ea.compute.hlsl …)_
-- `b6c9fca526` 2026-12-19 07:10 [shader] perf(shader): LMB v0.7.0 lazy ray-query stand-in triangle and unseen-when-empty first-lane reads  _(files: crates/larp-shader/src/emit/made.rs, crates/larp-shader/src/emit/rayquery.rs)_
-- `52c3c0ebe5` 2026-12-19 07:09 [shader] shaders: port Wave 12A two-query facing walk to 17 RT compute shaders  _(files: shaders/replace/08e50a381bf0a55d.compute.hlsl, shaders/replace/0f9382de73901605.compute.hlsl, shaders/replace/0fa0a1fcb90a8d21.compute.hlsl, shaders/replace/306e8053bb5c7b83.compute.hlsl …)_
-- `5d4753caf5` 2026-12-19 07:08 [gpu] Merge v044-b-o7-rt-builds-speedup-nr-flicker into perf/v044-overnight  _(files: crates/larp-gpu/src/dlss/nr.rs, crates/larp-gpu/src/rt.rs)_
-- `907e913bf5` 2026-12-19 07:07 [gpu] fix(dlss/nr): never pause a running NR for the streaming pool's pressure  _(files: crates/larp-gpu/src/dlss/nr.rs)_
-- `3d2d81f7fa` 2026-12-19 07:05 [hle] Merge v044-b-h6-tls-dstorage-waits-hooks-cpu into perf/v044-overnight  _(files: apps/larp/src/hooks.rs, crates/larp-hle/src/modules/dstorage.rs, crates/larp-hle/src/modules/waits.rs)_
-- `39cd5f61e1` 2026-12-19 07:05 [gpu] Merge v044-b-h5-copies-1500mb-shadow-heapfeed-descriptor into perf/v044-overnight  _(files: crates/larp-gpu/src/descriptor/host.rs, crates/larp-gpu/src/shadow.rs)_
-- `1022a69a9e` 2026-12-19 07:05 [shader] Merge v044-b-h4-renodx-wiring-clouds-composite into perf/v044-overnight  _(files: crates/larp-shader/src/emit/hdr_join.rs, crates/larp-shader/src/emit/shader.rs, shaders/replace/6318f669e4f17d65.pixel.hlsl, shaders/replace/8bbcbda6008eaa37.compute.hlsl)_
-- `4e21f81482` 2026-12-19 07:05 [shader] Merge v044-b-h3-compiler-lower-constfold-provenance into perf/v044-overnight  _(files: crates/larp-shader/src/emit/lower.rs)_
-- `54c4cdc212` 2026-12-19 07:05 [gpu] Merge v044-b-h2-facing-walk-wave32-gated into perf/v044-overnight  _(files: crates/larp-gpu/src/shader_replace.rs, shaders/replace/facing_walk.hlsli)_
-- `93f7da2486` 2026-12-19 07:05 [shader] Merge v044-b-h1-byhash-1cd9-2f03-top-translated into perf/v044-overnight  _(files: crates/larp-shader/src/emit/by_hash.rs, crates/larp-shader/src/emit/by_hash/idle_lds_reads.rs, crates/larp-shader/src/emit/by_hash/local_wave_body.rs, crates/larp-shader/src/emit/by_hash/tune_table.rs …)_
-- `4946d0cfe6` 2026-12-19 07:05 [hle] Merge v044-b-a16-fluxer-gi-live-change-dualsense-speaker into perf/v044-overnight  _(files: apps/larp/src/gi_ultra.rs, crates/larp-hle/src/modules/gameinput/haptics.rs, crates/larp-hle/src/rtultra.rs, crates/larp-hle/src/settings/menu.rs)_
-- `235668806f` 2026-12-19 07:05 [hle] Merge v044-b-a15-subrender-joinwake-audio-cpu into perf/v044-overnight  _(files: apps/larp/src/subrender.rs, crates/larp-hle/src/joinwake.rs, crates/larp-hle/src/modules/apu.rs, crates/larp-hle/src/modules/dsp.rs)_
-- `e7c062b84c` 2026-12-19 07:05 [gpu] Merge v044-b-a14-vram-heaps-mips-ownedslab-pieces into perf/v044-overnight  _(files: crates/larp-gpu/src/heaps.rs, crates/larp-gpu/src/mips.rs, crates/larp-gpu/src/ownedslab.rs, crates/larp-gpu/src/pieces.rs …)_
-- `ae63bda407` 2026-12-19 07:05 [shader] Merge v044-b-a12-rt-shaders-36site-18site into perf/v044-overnight  _(files: shaders/replace/1250dc0656b3c091.compute.hlsl, shaders/replace/7ec122fc9eedf367.compute.hlsl, shaders/replace/fb515ca95d694c18.compute.hlsl, shaders/replace/ffd9788ba9fec033.compute.hlsl)_
-- `90842c1cd3` 2026-12-19 07:05 [shader] Merge v044-b-a11-shaders-volumetrics-6f22-a101-6871-926c into perf/v044-overnight  _(files: shaders/replace/6871d6e4b3ac9a10.compute.hlsl, shaders/replace/6f225b641c5b0708.compute.hlsl, shaders/replace/926c46bab3b86bd6.compute.hlsl, shaders/replace/a10179ab7eda0dc3.compute.hlsl)_
-- `855ae0bd38` 2026-12-19 07:05 [gpu] Merge v044-b-a10-launcher-saves-f9-f10-polish into perf/v044-overnight  _(files: crates/larp-gpu/src/overlay/panel.rs, crates/larp-gpu/src/overlay/perf.rs)_
-- `c24ef0391e` 2026-12-19 07:05 [gpu] Merge v044-b-a9-dlssfg-pacing-placement-cpu into perf/v044-overnight  _(files: crates/larp-gpu/src/dlssfg.rs, crates/larp-gpu/src/pacing.rs, crates/larp-hle/src/modules/placement.rs)_
-- `5ec6f58851` 2026-12-19 07:05 [other] Merge v044-b-a8-ultrawide-race-and-run-wiring into perf/v044-overnight  _(files: apps/larp/src/main.rs, apps/larp/src/run.rs, crates/larp-ultrawide/src/lib.rs, crates/larp-ultrawide/src/patches.rs)_
-- `212a103d2c` 2026-12-19 07:05 [shader] Merge v044-b-a7-shaders-6539-488b-1171 into perf/v044-overnight  _(files: shaders/replace/117143a278e9a631.compute.hlsl, shaders/replace/488b12f581b37bfc.compute.hlsl, shaders/replace/6539386abadf88c7.pixel.hlsl)_
-- `68350a640b` 2026-12-19 07:05 [shader] Merge v044-b-a6-shaders-f0c9-940c-922e into perf/v044-overnight  _(files: shaders/replace/922e1d0ee1e19a85.compute.hlsl, shaders/replace/940c2635dc1312f4.compute.hlsl, shaders/replace/f0c91b4d2578f5bf.compute.hlsl)_
-- `0a8c7718a6` 2026-12-19 07:05 [shader] Merge v044-b-a5-shaders-5772-8cb2 into perf/v044-overnight  _(files: shaders/replace/577248728544d74b.compute.hlsl, shaders/replace/8cb27ccf2d50c606.compute.hlsl)_
-- `98cc3a224b` 2026-12-19 07:05 [shader] Merge v044-b-a4-shader-776d835d into perf/v044-overnight  _(files: shaders/replace/776d835da5ffa646.compute.hlsl)_
-- `cc531fe24d` 2026-12-19 07:05 [shader] Merge v044-b-a3-shader-df11dcd0 into perf/v044-overnight  _(files: shaders/replace/df11dcd012cd7382.compute.hlsl)_
-- `e4814e568f` 2026-12-19 07:05 [shader] Merge v044-b-a2-shader-34fb51b8 into perf/v044-overnight  _(files: shaders/replace/34fb51b8a0312e82.compute.hlsl)_
-- `b24cf053b3` 2026-12-19 07:05 [shader] Merge v044-b-a1-shader-2dc364df into perf/v044-overnight  _(files: shaders/replace/2dc364df5d3278b8.compute.hlsl)_
-- `bf2d7a5bdb` 2026-12-19 07:05 [gpu] Merge v044-b-o6-hybrid-heapahead-draw-indirect into perf/v044-overnight  _(files: crates/larp-gpu/src/draw.rs, crates/larp-gpu/src/heapahead.rs, crates/larp-gpu/src/indirect.rs)_
-- `7cd99a260f` 2026-12-19 07:05 [gpu] Merge v044-b-o5-vsh5-output-digest-cache into perf/v044-overnight  _(files: crates/larp-gpu/src/pipeline/manifest.rs, crates/larp-gpu/src/shader_cache.rs)_
-- `aa11067fb9` 2026-12-19 07:05 [gpu] Merge v044-b-o4-depth-twins-barriers-gpu-trim into perf/v044-overnight  _(files: crates/larp-gpu/src/barriers.rs)_
-- `57151299a0` 2026-12-19 07:05 [gpu] Merge v044-b-o3-nuke-thin-wait-hitches into perf/v044-overnight  _(files: crates/larp-gpu/src/list.rs, crates/larp-gpu/src/list/thin.rs, crates/larp-gpu/src/queue.rs, crates/larp-gpu/src/submitahead.rs)_
-- `4bde392861` 2026-12-19 07:05 [gpu] Merge v044-b-o2-host-spill-reclaim-nopool-copyback into perf/v044-overnight  _(files: crates/larp-gpu/src/cardmem.rs, crates/larp-gpu/src/host.rs, crates/larp-gpu/src/poolheap.rs)_
-- `1950dc4ce7` 2026-12-19 07:05 [gpu] Merge v044-b-o1-cold-pso-eviction into perf/v044-overnight  _(files: crates/larp-gpu/src/pipeline.rs, crates/larp-gpu/src/pipeline/created.rs, crates/larp-gpu/src/pipeline/make.rs)_
-- `33fb3238a1` 2026-12-19 07:02 [shader] perf(shaders): reduce material, probe GI and cascade shadow work  _(files: shaders/replace/922e1d0ee1e19a85.compute.hlsl, shaders/replace/940c2635dc1312f4.compute.hlsl, shaders/replace/f0c91b4d2578f5bf.compute.hlsl)_
-- `b6fcc53c24` 2026-12-19 07:02 [gpu] perf(rt,dlss/nr): age out idle RT transient spares; NR full-VRAM anti-flap hysteresis  _(files: crates/larp-gpu/src/dlss/nr.rs, crates/larp-gpu/src/rt.rs)_
-- `f1b03343a3` 2026-12-19 07:01 [gpu] perf(pipeline): cold PSO eviction for preloads, tunable age, sweep_cold_now  _(files: crates/larp-gpu/src/pipeline.rs, crates/larp-gpu/src/pipeline/created.rs, crates/larp-gpu/src/pipeline/make.rs)_
-- `5a59892731` 2026-12-19 07:01 [shader] perf(shader): deduplicate sampler/heap handles, fold view shifts, tighten legacy_mul, add DepthProcessing fast scan  _(files: crates/larp-shader/src/emit/lower.rs)_
-- `479b10c3ad` 2026-12-19 07:01 [shader] perf(shaders): reduce water volume loads and redundant wave reductions  _(files: shaders/replace/6871d6e4b3ac9a10.compute.hlsl, shaders/replace/6f225b641c5b0708.compute.hlsl, shaders/replace/926c46bab3b86bd6.compute.hlsl, shaders/replace/a10179ab7eda0dc3.compute.hlsl)_
-- `f79f924682` 2026-12-19 07:00 [gpu] perf(heapahead/draw/indirect): LARP_HEAP_AHEAD=hybrid delta catch-up, leaner heap pass, adaptive 4K indirect splits  _(files: crates/larp-gpu/src/draw.rs, crates/larp-gpu/src/heapahead.rs, crates/larp-gpu/src/indirect.rs)_
-- `42cd748e3c` 2026-12-19 06:59 [shader] shaders: shorten tiled RT shadow candidate live ranges  _(files: shaders/replace/1250dc0656b3c091.compute.hlsl, shaders/replace/7ec122fc9eedf367.compute.hlsl, shaders/replace/fb515ca95d694c18.compute.hlsl, shaders/replace/ffd9788ba9fec033.compute.hlsl)_
-- `eb792dcc91` 2026-12-19 06:59 [gpu] perf(shader_cache): keep translations through test-only edits; register Wave A H5 runtime-only knobs  _(files: crates/larp-gpu/src/pipeline/manifest.rs, crates/larp-gpu/src/shader_cache.rs)_
-- `7850bca9b3` 2026-12-19 06:59 [hle] perf(cpu): target split wakes and skip idle join and audio work  _(files: apps/larp/src/subrender.rs, crates/larp-hle/src/joinwake.rs, crates/larp-hle/src/modules/apu.rs, crates/larp-hle/src/modules/dsp.rs)_
-- `f3dccfeba8` 2026-12-19 06:58 [gpu] Wire staged cross-port save commands and show memory recovery in full F9  _(files: crates/larp-gpu/src/overlay/panel.rs, crates/larp-gpu/src/overlay/perf.rs)_
-- `f519449e5c` 2026-12-19 06:57 [hle] perf(hooks,dstorage,waits): lock-free global table fast path, zero-alloc chunk traversal, deferred staging wakes, opt-in short-sleep hires  _(files: apps/larp/src/hooks.rs, crates/larp-hle/src/modules/dstorage.rs, crates/larp-hle/src/modules/waits.rs)_
-- `f67c020819` 2026-12-19 06:57 [shader] feat(shader): wire gated b13 space50 RenoDX hook and optimize clouds/composite  _(files: crates/larp-shader/src/emit/hdr_join.rs, crates/larp-shader/src/emit/shader.rs, shaders/replace/6318f669e4f17d65.pixel.hlsl, shaders/replace/8bbcbda6008eaa37.compute.hlsl)_
-- `e0741381b0` 2026-12-19 06:57 [shader] shaders: share the df11dcd012cd7382 halo barrier with flicker votes  _(files: shaders/replace/df11dcd012cd7382.compute.hlsl)_
-- `a4bd9d1431` 2026-12-19 06:55 [gpu] perf(fg): reuse guide metadata, bound FSR spin and prefer hybrid P cores for recording  _(files: crates/larp-gpu/src/dlssfg.rs, crates/larp-gpu/src/pacing.rs, crates/larp-hle/src/modules/placement.rs)_
-- `6f4e5b3f52` 2026-12-19 06:55 [gpu] perf(barriers): scope discard invalidation of depth/twin sync proofs to the discarded textures  _(files: crates/larp-gpu/src/barriers.rs)_
-- `362809a8ae` 2026-12-19 06:55 [gpu] perf(gpu): reclaim constrained heaps and bound mip compaction churn  _(files: crates/larp-gpu/src/heaps.rs, crates/larp-gpu/src/mips.rs, crates/larp-gpu/src/ownedslab.rs, crates/larp-gpu/src/pieces.rs …)_
-- `af6e105d50` 2026-12-19 06:54 [shader] Reduce probe reservoir and atlas work in 2dc364df  _(files: shaders/replace/2dc364df5d3278b8.compute.hlsl)_
-- `392910a961` 2026-12-19 06:54 [shader] Trim classified gather 776d835d ray and light marches  _(files: shaders/replace/776d835da5ffa646.compute.hlsl)_
-- `6991e0011b` 2026-12-19 06:53 [shader] Trim foliage voxel math and Wave32 reprojection and bent-cone work  _(files: shaders/replace/117143a278e9a631.compute.hlsl, shaders/replace/488b12f581b37bfc.compute.hlsl, shaders/replace/6539386abadf88c7.pixel.hlsl)_
-- `519c8170fe` 2026-12-19 06:52 [gpu] perf(gpu): reclaim idle carded Pool::Copies buffers and deduplicate descriptor view decodes  _(files: crates/larp-gpu/src/descriptor/host.rs, crates/larp-gpu/src/shadow.rs)_
-- `1cafbf8a6d` 2026-12-19 06:51 [other] fix(larp): serialize ultrawide writes between image loading and hooks  _(files: apps/larp/src/main.rs, apps/larp/src/run.rs, crates/larp-ultrawide/src/lib.rs, crates/larp-ultrawide/src/patches.rs)_
-- `b0c0fcc846` 2026-12-19 06:50 [hle] Defer GI tier changes to restart and limit DualSense speaker peaks  _(files: apps/larp/src/gi_ultra.rs, crates/larp-hle/src/modules/gameinput/haptics.rs, crates/larp-hle/src/rtultra.rs, crates/larp-hle/src/settings/menu.rs)_
-- `6ceeeb53a0` 2026-12-19 06:48 [shader] perf(shaders): trim temporal GI reprojection and skip zero-weight AO  _(files: shaders/replace/34fb51b8a0312e82.compute.hlsl)_
-- `47778a57b3` 2026-12-19 06:47 [gpu] perf(thin): waited-for lists jump ahead; wire LARP_SUBMIT_AHEAD_WAIT=worker  _(files: crates/larp-gpu/src/list.rs, crates/larp-gpu/src/list/thin.rs, crates/larp-gpu/src/queue.rs, crates/larp-gpu/src/submitahead.rs)_
-- `db09d98ca3` 2026-12-19 06:47 [shader] perf(shaders): trim fog compositing and probe radiance walks  _(files: shaders/replace/577248728544d74b.compute.hlsl, shaders/replace/8cb27ccf2d50c606.compute.hlsl)_
-- `09021eb0f7` 2026-12-19 06:46 [shader] perf(shader): tune top translated shaders and restore Wave32 by_hash sibling rules  _(files: crates/larp-shader/src/emit/by_hash.rs, crates/larp-shader/src/emit/by_hash/idle_lds_reads.rs, crates/larp-shader/src/emit/by_hash/local_wave_body.rs, crates/larp-shader/src/emit/by_hash/tune_table.rs …)_
-- `767208e81d` 2026-12-19 06:45 [gpu] feat(cardmem/host/poolheap): wire spilled-VRAM recovery, NoPool attribution, copyback trailing absorb  _(files: crates/larp-gpu/src/cardmem.rs, crates/larp-gpu/src/host.rs, crates/larp-gpu/src/poolheap.rs)_
-- `1d64e68378` 2026-12-19 06:44 [gpu] rt/gpu: harden facing_walk.hlsli hit guards and bidirectional WAVE32_ONLY test  _(files: crates/larp-gpu/src/shader_replace.rs, shaders/replace/facing_walk.hlsli)_
-- `d2f385ed5b` 2026-12-19 06:01 [gpu] fix(dlss/nr): preserve 0.4.3 LARP_NR_DIRECT_LEGACY=true default (opt-in #3790 guard with =0)  _(files: crates/larp-gpu/src/dlss/nr.rs)_
-- `b55313653b` 2026-12-19 05:49 [gpu] chore: wire Wave A post-merge hooks, shader switches and pcsetup sidecars  _(files: crates/larp-gpu/src/barriers.rs, crates/larp-gpu/src/draw.rs, crates/larp-gpu/src/host.rs, crates/larp-gpu/src/pipeline/manifest.rs …)_
-- `6341707cb9` 2026-12-19 05:40 [gpu] Merge v044-h6-manifest-copyback-queue-fence-vsh5-design into perf/v044-overnight  _(files: crates/larp-gpu/src/copyback.rs, crates/larp-gpu/src/pipeline/manifest.rs, crates/larp-gpu/src/queue.rs)_
-- `1c907508b5` 2026-12-19 05:40 [core] Merge v044-h5-recomp-tupdate-titleopt-tls-recordroom into perf/v044-overnight  _(files: apps/larp/src/record_room.rs, apps/larp/src/title_opt.rs, crates/larp-loader/src/tls.rs, crates/larp-recomp/Cargo.toml …)_
-- `4bb187bc31` 2026-12-19 05:40 [gpu] Merge v044-h4-nopool-residency-spill-recovery-renodx into perf/v044-overnight  _(files: crates/larp-gpu/src/hostmem.rs, crates/larp-gpu/src/residency.rs, crates/larp-shader/src/emit/hdr_join.rs)_
-- `651fab4018` 2026-12-19 05:40 [shader] Merge v044-h3-fluxer-visual-hlsl-forensics into perf/v044-overnight  _(files: shaders/replace/6318f669e4f17d65.pixel.hlsl, shaders/replace/8bbcbda6008eaa37.compute.hlsl, shaders/replace/926c46bab3b86bd6.compute.hlsl)_
-- `a9d15a3d76` 2026-12-19 05:40 [gpu] Merge v044-h2-gated-shader-replace-and-w8-w12-lifts into perf/v044-overnight  _(files: crates/larp-gpu/src/shader_replace.rs, shaders/replace/117143a278e9a631.compute.cbvs, shaders/replace/117143a278e9a631.compute.hlsl, shaders/replace/117143a278e9a631.compute.srvs …)_
-- `981e775e33` 2026-12-19 05:40 [shader] Merge v044-h1-vodka3699-rt-guards-and-d9fcb8a4 into perf/v044-overnight  _(files: shaders/replace/02737aba304c298a.compute.hlsl, shaders/replace/306e8053bb5c7b83.compute.hlsl, shaders/replace/3592426e3e9142d8.compute.hlsl, shaders/replace/36f04a4ed0ad1d9b.compute.hlsl …)_
-- `7b697650ee` 2026-12-19 05:40 [core] Merge v044-a10-controls-leds-settings-menu-achievements into perf/v044-overnight  _(files: crates/larp-game/src/settings.rs, crates/larp-gpu/src/overlay/tequila_ui.rs, crates/larp-hle/src/modules/achievements.rs, crates/larp-hle/src/modules/achievements/catalog.rs …)_
-- `f8fd434b92` 2026-12-19 05:40 [gpu] Merge v044-a8-reflex-frame-sharpen-nis-tonemap-hdr into perf/v044-overnight  _(files: crates/larp-gpu/src/frame.rs, crates/larp-gpu/src/framewarp/margin.rs, crates/larp-gpu/src/hdr.rs, crates/larp-gpu/src/nis/LICENSE.txt …)_
-- `6524b7523d` 2026-12-19 05:40 [gpu] Merge v044-a7-byhash-cubearrays-16xaf-mipbias-rtultra into perf/v044-overnight  _(files: crates/larp-gpu/src/mip_bias.rs, crates/larp-gpu/src/sampler.rs, crates/larp-hle/src/rtultra.rs, crates/larp-shader/src/emit/by_hash.rs …)_
-- `bf7262e999` 2026-12-19 05:40 [shader] Merge v044-a6-shader-compiler-amd-branches-a2-w13d-loadvec into perf/v044-overnight  _(files: crates/larp-shader/src/emit/bitcode/d2.rs, crates/larp-shader/src/emit/bitcode/load_vec.rs, crates/larp-shader/src/emit/bitcode/opt.rs, crates/larp-shader/src/emit/bitcode/opt/amd_branches.rs …)_
-- `dd9b82dd0a` 2026-12-19 05:40 [hle] Merge v044-a5-audio-dsp-opus-avx2-formats into perf/v044-overnight  _(files: crates/larp-formats/src/bcpack.rs, crates/larp-formats/src/bcpack/avx2.rs, crates/larp-formats/src/bcpack/bc7_fast.rs, crates/larp-formats/src/bcpack/parity.rs …)_
-- `2e32a75344` 2026-12-19 05:40 [core] Merge v044-a4-insertq-threadpolicy-placement-xmem-waits into perf/v044-overnight  _(files: crates/larp-core/src/thread_policy.rs, crates/larp-hle/src/modules/placement.rs, crates/larp-hle/src/modules/waits.rs, crates/larp-hle/src/modules/xmem.rs …)_
-- `932d75c374` 2026-12-19 05:40 [gpu] Merge v044-a3-shadow-4270-drivercache-3816-make-2997-cachespace into perf/v044-overnight  _(files: crates/larp-gpu/src/cache_space.rs, crates/larp-gpu/src/drivercache.rs, crates/larp-gpu/src/pipeline/make.rs, crates/larp-gpu/src/shadow.rs)_
-- `0838f43333` 2026-12-19 05:40 [gpu] Merge v044-a2-pieces-heaps-memory-byteviews-safecopy-pagetable into perf/v044-overnight  _(files: crates/larp-gpu/src/byteviews.rs, crates/larp-gpu/src/heaps.rs, crates/larp-gpu/src/memory.rs, crates/larp-gpu/src/pagetable.rs …)_
-- `a33044e834` 2026-12-19 05:40 [gpu] Merge v044-a1-mips-pager-dstorage-streaming into perf/v044-overnight  _(files: crates/larp-gpu/src/mips.rs, crates/larp-gpu/src/pager.rs, crates/larp-hle/src/modules/dstorage.rs, crates/larp-hle/src/modules/dstorage/inflate_cache.rs)_
-- `c5a1db1d01` 2026-12-19 05:40 [gpu] Merge v044-o7-host-submitahead-barriers-poolheap-resource-indirect into perf/v044-overnight  _(files: crates/larp-gpu/src/barriers.rs, crates/larp-gpu/src/host.rs, crates/larp-gpu/src/indirect.rs, crates/larp-gpu/src/poolheap.rs …)_
-- `509e0948d6` 2026-12-19 05:40 [gpu] Merge v044-o6-dlss-sanitize-vram-nr-fsr-rawshadows into perf/v044-overnight  _(files: crates/larp-gpu/src/dlss.rs, crates/larp-gpu/src/dlss/nr.rs, crates/larp-gpu/src/dlss/nr/runtime.rs, crates/larp-gpu/src/dlss/nr/timing.rs …)_
-- `ec14d9e89c` 2026-12-19 05:40 [gpu] Merge v044-o5-draw-directslab-descriptors-texevents into perf/v044-overnight  _(files: crates/larp-gpu/src/descriptor.rs, crates/larp-gpu/src/descriptor/host.rs, crates/larp-gpu/src/descriptor/stage.rs, crates/larp-gpu/src/directslab.rs …)_
-- `434ecf7cfa` 2026-12-19 05:40 [other] Merge v044-o4-subrender-globaltablegate-pr245-giultra into perf/v044-overnight  _(files: apps/larp/src/gi_ultra.rs, apps/larp/src/hooks.rs, apps/larp/src/mods.rs, apps/larp/src/subrender.rs)_
-- `c9148b21fc` 2026-12-19 05:40 [gpu] Merge v044-o3-black-squares-5shader-pingpong-w13d into perf/v044-overnight  _(files: crates/larp-gpu/src/shader_cache.rs, crates/larp-shader/src/emit/bitcode.rs, crates/larp-shader/src/emit/exchanges.rs, crates/larp-shader/src/emit/lower.rs …)_
-- `d028dcd53f` 2026-12-19 05:40 [gpu] Merge v044-o2-rt-vram-prebuild-bvh-gather into perf/v044-overnight  _(files: crates/larp-gpu/src/bvh.rs, crates/larp-gpu/src/rt.rs, crates/larp-gpu/src/rt/opt.rs, crates/larp-gpu/src/rt/prebuild.rs)_
-- `de8d6d5476` 2026-12-19 05:40 [gpu] Merge v044-o1-vram-cardmem-ownedslab-texheap into perf/v044-overnight  _(files: crates/larp-gpu/src/cardmem.rs, crates/larp-gpu/src/cardmem/commit.rs, crates/larp-gpu/src/cardmem/placeline.rs, crates/larp-gpu/src/cardmem/trim.rs …)_
-- `13661fb1ab` 2026-12-19 05:38 [gpu] 0.4.4: card memory for long sessions on 12 GB and 8 GB cards  _(files: crates/larp-gpu/src/cardmem.rs, crates/larp-gpu/src/cardmem/commit.rs, crates/larp-gpu/src/cardmem/placeline.rs, crates/larp-gpu/src/cardmem/trim.rs …)_
-- `bb52363364` 2026-12-19 05:37 [gpu] 0.4.4: DLSS input cleaning ring of 4, one paired pass, VRAM relief and openNR/RR hardening  _(files: crates/larp-gpu/src/dlss.rs, crates/larp-gpu/src/dlss/nr.rs, crates/larp-gpu/src/dlss/nr/runtime.rs, crates/larp-gpu/src/dlss/nr/timing.rs …)_
-- `738e80b125` 2026-12-19 05:35 [other] 0.4.4: per-block global table gate, split lighting/P11 fixes, GI range, mod hook isolation  _(files: apps/larp/src/gi_ultra.rs, apps/larp/src/hooks.rs, apps/larp/src/mods.rs, apps/larp/src/subrender.rs)_
-- `7a93af497a` 2026-12-19 05:33 [core] feat: port opt-in larp-recomp/tupdate, title_opt, transactional TLS, and record_room overflow fallback  _(files: apps/larp/src/record_room.rs, apps/larp/src/title_opt.rs, crates/larp-loader/src/tls.rs, crates/larp-recomp/Cargo.toml …)_
-- `aa28067eac` 2026-12-19 05:33 [gpu] gpu/shader: add no-pool attribution, residency spill recovery, and gated hdr_join  _(files: crates/larp-gpu/src/hostmem.rs, crates/larp-gpu/src/residency.rs, crates/larp-shader/src/emit/hdr_join.rs)_
-- `7f487ad4cd` 2026-12-19 05:33 [gpu] 0.4.4: fix black squares in the ray-tile sorts, ping-pong exchanges opt-in, join edges on native AMD  _(files: crates/larp-gpu/src/shader_cache.rs, crates/larp-shader/src/emit/bitcode.rs, crates/larp-shader/src/emit/exchanges.rs, crates/larp-shader/src/emit/lower.rs …)_
-- `6a106fd63e` 2026-12-19 05:32 [gpu] perf(rt): RT VRAM cuts, spill queries, bounded prebuild memo and gather barrier switch  _(files: crates/larp-gpu/src/bvh.rs, crates/larp-gpu/src/rt.rs, crates/larp-gpu/src/rt/opt.rs, crates/larp-gpu/src/rt/prebuild.rs)_
-- `e2e46e6f09` 2026-12-19 05:31 [shader] shader: normalize AMD branches and guard wave, LDS and raw-load optimizations  _(files: crates/larp-shader/src/emit/bitcode/d2.rs, crates/larp-shader/src/emit/bitcode/load_vec.rs, crates/larp-shader/src/emit/bitcode/opt.rs, crates/larp-shader/src/emit/bitcode/opt/amd_branches.rs …)_
-- `a815ea0496` 2026-12-19 05:31 [gpu] Protect in-flight pager slots and recover incomplete streamed textures  _(files: crates/larp-gpu/src/mips.rs, crates/larp-gpu/src/pager.rs, crates/larp-hle/src/modules/dstorage.rs, crates/larp-hle/src/modules/dstorage/inflate_cache.rs)_
-- `b14446b894` 2026-12-19 05:30 [gpu] v0.4.4: register runtime-only manifest switches and port Wave 8K/9F/9G/12D copyback and queue changes  _(files: crates/larp-gpu/src/copyback.rs, crates/larp-gpu/src/pipeline/manifest.rs, crates/larp-gpu/src/queue.rs)_
-- `62da937fd4` 2026-12-19 05:30 [gpu] 0.4.4: pin direct slab slices per view, targeted mip invalidation, shown filter, draw batching  _(files: crates/larp-gpu/src/descriptor.rs, crates/larp-gpu/src/descriptor/host.rs, crates/larp-gpu/src/descriptor/stage.rs, crates/larp-gpu/src/directslab.rs …)_
-- `4b83a14728` 2026-12-19 05:28 [gpu] 0.4.4: host lists, DRED, mod windows, lazy depth twins, layout cache, 4K splits, alias pool isolation  _(files: crates/larp-gpu/src/barriers.rs, crates/larp-gpu/src/host.rs, crates/larp-gpu/src/indirect.rs, crates/larp-gpu/src/poolheap.rs …)_
-- `bbcd7a595e` 2026-12-19 05:28 [gpu] Adapt Reflex pacing to CPU load, trim idle warp and sharpening targets, and port NIS and live HDR controls  _(files: crates/larp-gpu/src/frame.rs, crates/larp-gpu/src/framewarp/margin.rs, crates/larp-gpu/src/hdr.rs, crates/larp-gpu/src/nis/LICENSE.txt …)_
-- `ba98a43483` 2026-12-19 05:28 [shader] fix(shader): restore 926c46ba cascade stride and harden 8bbcbda6/6318f669 finite guards  _(files: shaders/replace/6318f669e4f17d65.pixel.hlsl, shaders/replace/8bbcbda6008eaa37.compute.hlsl, shaders/replace/926c46bab3b86bd6.compute.hlsl)_
-- `667af495f5` 2026-12-19 05:28 [core] Restore map keyboard navigation, guard TAA jitter and add live controller lighting  _(files: crates/larp-game/src/settings.rs, crates/larp-gpu/src/overlay/tequila_ui.rs, crates/larp-hle/src/modules/achievements.rs, crates/larp-hle/src/modules/achievements/catalog.rs …)_
-- `8ae6829c27` 2026-12-19 05:27 [gpu] larp-gpu: port Wave 8-12 compute lifts, gate all Wave32 shaders, and add LARP_SHADER_REPLACE_SKIP  _(files: crates/larp-gpu/src/shader_replace.rs, shaders/replace/117143a278e9a631.compute.cbvs, shaders/replace/117143a278e9a631.compute.hlsl, shaders/replace/117143a278e9a631.compute.srvs …)_
-- `9074d56398` 2026-12-19 05:24 [core] Patch immediate INSERTQ faults, tune Intel and Ryzen placement, and fix XMem and wait lifetimes  _(files: crates/larp-core/src/thread_policy.rs, crates/larp-hle/src/modules/placement.rs, crates/larp-hle/src/modules/waits.rs, crates/larp-hle/src/modules/xmem.rs …)_
-- `069c22f69d` 2026-12-19 05:24 [gpu] Fix reflection filtering, sampler sharpness and RT fallback, and key lamp and decal rules  _(files: crates/larp-gpu/src/mip_bias.rs, crates/larp-gpu/src/sampler.rs, crates/larp-hle/src/rtultra.rs, crates/larp-shader/src/emit/by_hash.rs …)_
-- `d414270091` 2026-12-19 05:23 [gpu] Bound shadow scratch, scale warm pipeline workers and resolve relocated DXCache  _(files: crates/larp-gpu/src/cache_space.rs, crates/larp-gpu/src/drivercache.rs, crates/larp-gpu/src/pipeline/make.rs, crates/larp-gpu/src/shadow.rs)_
-- `5459167605` 2026-12-19 05:22 [hle] perf: tile reverb, parallelize audio and accelerate SILK, XMA and BC7  _(files: crates/larp-formats/src/bcpack.rs, crates/larp-formats/src/bcpack/avx2.rs, crates/larp-formats/src/bcpack/bc7_fast.rs, crates/larp-formats/src/bcpack/parity.rs …)_
-- `cb6faaab87` 2026-12-19 05:22 [shader] shaders: guard RT committed hit reads and clamp terrain descriptor IDs  _(files: shaders/replace/02737aba304c298a.compute.hlsl, shaders/replace/306e8053bb5c7b83.compute.hlsl, shaders/replace/3592426e3e9142d8.compute.hlsl, shaders/replace/36f04a4ed0ad1d9b.compute.hlsl …)_
-- `78458f2a26` 2026-12-19 05:22 [gpu] Reduce geometry heap slack, batch page publication and guard GPU buffer reads  _(files: crates/larp-gpu/src/byteviews.rs, crates/larp-gpu/src/heaps.rs, crates/larp-gpu/src/memory.rs, crates/larp-gpu/src/pagetable.rs …)_
-- `f954f59c5a` 2026-12-19 05:08 [gpu] chore: scaffold modules and flags for v0.4.4 performance and stability pass  _(files: apps/larp/Cargo.toml, apps/larp/src/main.rs, apps/larp/src/record_room.rs, apps/larp/src/title_opt.rs …)_
+- `3a3b2f31eb` 2026-12-20 00:20 [gpu] Port upstream VODKA 0.8.1's shader translator GPU passes  _(files: crates/larp-gpu/src/pipeline.rs, crates/larp-gpu/src/shader_cache.rs, crates/larp-gpu/src/shader_replace.rs, crates/larp-shader/Cargo.toml …)_
+- `8d45887201` 2026-12-20 07:54 [gpu] Merge commit '3a3b2f31' into release/v1.5.0-pre.2  _(files: crates/larp-gpu/src/pipeline.rs, crates/larp-gpu/src/shader_cache.rs, crates/larp-gpu/src/shader_replace.rs, crates/larp-shader/Cargo.toml …)_
+
+## JaxeMaster/Jaxe — 59 new code commit(s) (compare)
+
+- `3b6c0c00e7` 2026-12-19 23:32 [other] fix(gpu): keep an optional HUD-free scene for AMD FSR pacing  _(files: crates/jaxe-gpu/src/dlssfg.rs, crates/jaxe-gpu/src/fsrfg.rs, crates/jaxe-gpu/src/fsrfg/hudless.rs)_
+- `2763c9c52e` 2026-12-20 06:49 [other] fix(launcher): keep F10 sharpening changes across restarts  _(files: tools/test_sharpen_launcher.ps1)_
+- `0f0d8fea52` 2026-12-20 07:43 [other] fix(launcher): keep the latest crash logs in report uploads  _(files: tools/test_report_bundle.ps1)_
+- `3ce70ad9c7` 2026-12-20 08:38 [other] fix(launcher): explain PowerShell parameter errors on startup and Play  _(files: tools/test_launcher_startup.ps1)_
+- `1f04ec601d` 2026-12-20 09:50 [other] fix(gpu): extend the AMD reticle relay to missing red-dot variants  _(files: crates/jaxe-gpu/src/draw.rs, crates/jaxe-gpu/src/draw/ret_b.rs, crates/jaxe-gpu/src/pipeline.rs, crates/jaxe-gpu/src/pipeline/host/ret_b.rs …)_
+- `e8576a0ee5` 2026-12-20 10:00 [other] fix(graphics): use a compatible Series S game upscaler outside 1080p  _(files: apps/jaxe/src/hooks.rs, apps/jaxe/src/run.rs, crates/jaxe-ultrawide/src/lib.rs, crates/jaxe-ultrawide/src/patches.rs)_
+- `02555c5089` 2026-12-20 10:11 [other] fix(gpu): stop Play when no compatible D3D12 device is available  _(files: apps/jaxe/src/run.rs, crates/jaxe-gpu/src/host.rs, crates/jaxe-gpu/src/lib.rs, tools/test_crash_prompt.ps1)_
+- `6eb13fb517` 2026-12-20 10:28 [other] fix(gpu): keep fence values and device errors in relay stall reports  _(files: crates/jaxe-gpu/src/host.rs, crates/jaxe-gpu/src/stall.rs)_
+- `b7ff073250` 2026-12-20 10:51 [other] Merge pull request #371 from JaxeMaster/fix/keep-crash-report-logs  _(files: tools/test_report_bundle.ps1)_
+- `b3ff18fcdd` 2026-12-20 10:52 [other] Merge pull request #372 from JaxeMaster/fix/launcher-parameter-diagnostics  _(files: tools/test_launcher_startup.ps1)_
+- `55227aa91f` 2026-12-20 10:52 [other] Merge pull request #365 from JaxeMaster/fix/f10-sharpening  _(files: tools/test_sharpen_launcher.ps1)_
+- `3b15b38647` 2026-12-20 10:57 [other] Merge pull request #376 from JaxeMaster/fix/enhanced-barriers-startup  _(files: apps/jaxe/src/run.rs, crates/jaxe-gpu/src/host.rs, crates/jaxe-gpu/src/lib.rs, tools/test_crash_prompt.ps1)_
+- `7f4c3f909f` 2026-12-20 10:57 [other] Merge pull request #375 from JaxeMaster/fix/series-s-game-upscaler  _(files: apps/jaxe/src/hooks.rs, apps/jaxe/src/run.rs, crates/jaxe-ultrawide/src/lib.rs, crates/jaxe-ultrawide/src/patches.rs)_
+- `103e3e4e5a` 2026-12-20 10:57 [other] Merge pull request #377 from JaxeMaster/fix/relay-stall-diagnostics  _(files: crates/jaxe-gpu/src/host.rs, crates/jaxe-gpu/src/stall.rs)_
+- `34ab4778d2` 2026-12-20 11:02 [other] Merge pull request #374 from JaxeMaster/fix/amd-reticle-variants  _(files: crates/jaxe-gpu/src/draw.rs, crates/jaxe-gpu/src/draw/ret_b.rs, crates/jaxe-gpu/src/pipeline.rs, crates/jaxe-gpu/src/pipeline/host/ret_b.rs …)_
+- `2166b22713` 2026-12-20 11:08 [other] feat(launcher): let players rename saved setups on the Play tab  _(files: tools/test_setup_names.ps1)_
+- `ec7cf2191d` 2026-12-20 11:20 [other] fix(gpu): retain FSR scenes until the presenter detaches  _(files: crates/jaxe-gpu/src/fsrfg.rs, crates/jaxe-gpu/src/host.rs)_
+- `2771b79722` 2026-12-20 11:20 [other] fix(input): restore the Windows pointer on menu entry  _(files: crates/jaxe-hle/src/modules/gameinput/native_mouse.rs, crates/jaxe-hle/src/modules/lifecycle.rs)_
+- `f28094c62e` 2026-12-20 11:33 [other] fix(launcher): keep crash headlines tied to the reported session  _(files: tools/test_crash_prompt.ps1, tools/test_launcher_responsiveness.ps1)_
+- `ab86b9817e` 2026-12-20 11:42 [other] fix(memory): reject write-combined allocations when page commits fail  _(files: apps/jaxe/Cargo.toml, apps/jaxe/src/hooks.rs, crates/jaxe-gpu/src/wcdemand.rs)_
+- `13343772e2` 2026-12-20 11:59 [other] feat(overlay): add a one-row F9 display and smooth the FPS counter  _(files: crates/jaxe-gpu/src/overlay.rs, crates/jaxe-gpu/src/overlay/font.rs, crates/jaxe-gpu/src/overlay/perf.rs, crates/jaxe-hle/src/modules/gameinput.rs …)_
+- `821948a3a9` 2026-12-20 12:08 [other] fix(launcher): keep F10 pad and HUD choices during save migration  _(files: tools/test_launcher_saves.ps1)_
+- `021ee69dc9` 2026-12-20 12:19 [other] fix(launcher): show light trigger keys for safe drilling and revs  _(files: tools/test_launcher_turkish.ps1)_
+- `00de0c2be4` 2026-12-20 12:29 [other] fix(launcher): group repeated Windows quota dialogs  _(files: tools/test_launcher_startup.ps1)_
+- `d7dedde117` 2026-12-20 12:42 [other] fix(launcher): keep early pager refusals in allocation diagnostics  _(files: tools/test_crash_prompt.ps1)_
+- `4f962bd352` 2026-12-20 12:51 [other] chore(shaders): snapshot the release sources for cache compatibility  _(files: crates/jaxe-shader/key-sources/v2026.12.20.1/emit/bitcode/opt.rs.txt, crates/jaxe-shader/key-sources/v2026.12.20.1/emit/bitcode/tree.rs.txt, crates/jaxe-shader/key-sources/v2026.12.20.1/emit/shader.rs.txt, crates/jaxe-shader/key-sources/v2026.12.20.1/lib.rs.txt)_
+- `5ef57a502f` 2026-12-20 12:51 [other] perf(shaders): add opt-in PLACE for screen probe ray activation  _(files: crates/jaxe-gpu/src/host.rs, crates/jaxe-shader/src/emit/bitcode/opt.rs, crates/jaxe-shader/src/emit/bitcode/opt/place.rs, crates/jaxe-shader/src/emit/bitcode/tree.rs …)_
+- `5deb24a2c6` 2026-12-20 12:56 [other] fix(launcher): show the VISE fallback key and log it on launch  _(files: tools/test_auto_tune.ps1, tools/test_launcher_responsiveness.ps1, tools/test_vise_menu_key.ps1)_
+- `f26ca7ad5e` 2026-12-20 13:17 [other] feat(input): let players hold a key for on-foot controls while driving  _(files: crates/jaxe-hle/src/iconswap.rs, crates/jaxe-hle/src/modules/gameinput.rs, crates/jaxe-hle/src/modules/gameinput/mnk.rs, crates/jaxe-hle/src/modules/gameinput/native_mouse.rs …)_
+- `fd8baa0227` 2026-12-20 13:31 [other] fix(launcher): refresh ReBAR diagnostics when the GPU profile changes  _(files: tools/test_auto_profile.ps1, tools/test_rebar_launcher.ps1)_
+- `218c016cd7` 2026-12-20 13:46 [other] fix(input): keep the gamepad connected across host slot changes  _(files: crates/jaxe-hle/src/modules/gameinput.rs)_
+- `e494222f7e` 2026-12-20 14:02 [other] fix(overlay): fit the full F9 panel when VRAM rows grow  _(files: crates/jaxe-gpu/src/overlay.rs)_
+- `bded3943ea` 2026-12-20 14:16 [other] fix(input): check Steam actions before reporting the backend ready  _(files: crates/jaxe-hle/src/modules/gameinput/steam_input.rs)_
+- `240b3f5729` 2026-12-20 14:33 [other] fix(window): fit the fallback window to the desktop work area  _(files: crates/jaxe-gpu/src/host.rs, tools/test_launcher_turkish.ps1)_
+- `2c37a9e443` 2026-12-20 14:51 [other] fix(gpu): respect padded rows when reading phone photos  _(files: apps/jaxe/src/copyback.rs, crates/jaxe-game/src/hooks.rs, crates/jaxe-gpu/src/copyback/buffers.rs)_
+- `f3bc26caf1` 2026-12-20 15:40 [other] feat(launcher): default the shader optimizer selector to Auto  _(files: crates/jaxe-shader/tests/probe.rs, tools/test_auto_profile.ps1, tools/test_launcher_turkish.ps1, tools/test_rx6000_auto.ps1)_
+- `07a25c97df` 2026-12-20 15:55 [other] perf(shaders): select PLACE in Auto for RX 6000 screen probes  _(files: crates/jaxe-gpu/src/cardmem/rx6000.rs, crates/jaxe-gpu/src/host.rs, crates/jaxe-shader/src/emit/probe.rs, crates/jaxe-shader/src/key_sources.rs …)_
+- `ecdf14e20f` 2026-12-20 15:59 [other] Merge pull request #396 from JaxeMaster/perf/probe-shader-placement  _(files: crates/jaxe-gpu/src/cardmem/rx6000.rs, crates/jaxe-gpu/src/host.rs, crates/jaxe-shader/key-sources/v2026.12.20.1/emit/bitcode/opt.rs.txt, crates/jaxe-shader/key-sources/v2026.12.20.1/emit/bitcode/tree.rs.txt …)_
+- `54d557fc8e` 2026-12-20 16:05 [other] test(launcher): keep both ReBAR and optimizer checks after merge  _(files: crates/jaxe-gpu/src/cardmem/rx6000.rs, crates/jaxe-gpu/src/host.rs, crates/jaxe-shader/key-sources/v2026.12.20.1/emit/bitcode/opt.rs.txt, crates/jaxe-shader/key-sources/v2026.12.20.1/emit/bitcode/tree.rs.txt …)_
+- `3fab1d86e9` 2026-12-20 16:09 [other] Merge pull request #385 from JaxeMaster/feat/rename-saved-setups  _(files: tools/test_setup_names.ps1)_
+- `824308fafc` 2026-12-20 16:10 [other] Merge pull request #389 from JaxeMaster/fix/session-crash-headlines  _(files: tools/test_crash_prompt.ps1, tools/test_launcher_responsiveness.ps1)_
+- `3b11037885` 2026-12-20 16:11 [other] Merge pull request #393 from JaxeMaster/fix/light-trigger-guide  _(files: tools/test_launcher_turkish.ps1)_
+- `07785bba2d` 2026-12-20 16:11 [other] test(launcher): keep window and optimizer checks together  _(files: crates/jaxe-gpu/src/cardmem/rx6000.rs, crates/jaxe-gpu/src/host.rs, crates/jaxe-shader/key-sources/v2026.12.20.1/emit/bitcode/opt.rs.txt, crates/jaxe-shader/key-sources/v2026.12.20.1/emit/bitcode/tree.rs.txt …)_
+- `5598990513` 2026-12-20 16:11 [other] Merge pull request #394 from JaxeMaster/fix/quota-dialog-loop  _(files: tools/test_launcher_startup.ps1)_
+- `50dd15a9c9` 2026-12-20 16:12 [other] Merge pull request #395 from JaxeMaster/fix/pager-failure-details  _(files: tools/test_crash_prompt.ps1)_
+- `d2169976c2` 2026-12-20 16:13 [other] Merge pull request #397 from JaxeMaster/fix/vise-key-display  _(files: tools/test_auto_tune.ps1, tools/test_launcher_responsiveness.ps1, tools/test_vise_menu_key.ps1)_
+- `f2c9445dba` 2026-12-20 16:16 [other] Merge pull request #399 from JaxeMaster/fix/refresh-gpu-diagnostics  _(files: tools/test_auto_profile.ps1, tools/test_rebar_launcher.ps1)_
+- `2207ed9c0e` 2026-12-20 16:16 [other] Merge pull request #392 from JaxeMaster/fix/preserve-f10-migration  _(files: tools/test_launcher_saves.ps1)_
+- `6d583cfb66` 2026-12-20 16:33 [other] Merge pull request #403 from JaxeMaster/fix/fit-presentation-window  _(files: crates/jaxe-gpu/src/host.rs, tools/test_launcher_turkish.ps1)_
+- `7f3c55a823` 2026-12-20 16:33 [other] Merge pull request #388 from JaxeMaster/fix/menu-cursor-visibility  _(files: crates/jaxe-hle/src/modules/gameinput/native_mouse.rs, crates/jaxe-hle/src/modules/lifecycle.rs)_
+- `f6a68f7827` 2026-12-20 16:33 [other] Merge pull request #390 from JaxeMaster/fix/wc-heap-commit-failure  _(files: apps/jaxe/Cargo.toml, apps/jaxe/src/hooks.rs, crates/jaxe-gpu/src/wcdemand.rs)_
+- `ddcbdfb9a4` 2026-12-20 16:33 [other] Merge pull request #400 from JaxeMaster/fix/gamepad-handoff  _(files: crates/jaxe-hle/src/modules/gameinput.rs)_
+- `93342acb28` 2026-12-20 16:33 [other] Merge pull request #402 from JaxeMaster/fix/verify-steam-actions  _(files: crates/jaxe-hle/src/modules/gameinput/steam_input.rs)_
+- `60a44a4198` 2026-12-20 16:33 [other] Merge pull request #401 from JaxeMaster/fix/fit-f9-pool-rows  _(files: crates/jaxe-gpu/src/overlay.rs)_
+- `ee2bcfbf10` 2026-12-20 16:33 [other] Merge pull request #391 from JaxeMaster/feat/f9-frame-strip  _(files: crates/jaxe-gpu/src/overlay.rs, crates/jaxe-gpu/src/overlay/font.rs, crates/jaxe-gpu/src/overlay/perf.rs, crates/jaxe-hle/src/modules/gameinput.rs …)_
+- `6cae527c84` 2026-12-20 16:33 [other] Merge pull request #404 from JaxeMaster/fix/phone-photo-pitch  _(files: apps/jaxe/src/copyback.rs, crates/jaxe-game/src/hooks.rs, crates/jaxe-gpu/src/copyback/buffers.rs)_
+- `a8695cba5b` 2026-12-20 16:34 [other] Merge pull request #363 from JaxeMaster/fix/fsr-proxy-hud  _(files: crates/jaxe-gpu/src/dlssfg.rs, crates/jaxe-gpu/src/fsrfg.rs, crates/jaxe-gpu/src/fsrfg/hudless.rs, crates/jaxe-gpu/src/host.rs)_
+- `a0ede827c5` 2026-12-20 16:34 [other] Merge main and keep the Steam Link and on-foot controls instructions  _(files: apps/jaxe/Cargo.toml, apps/jaxe/src/copyback.rs, apps/jaxe/src/hooks.rs, crates/jaxe-game/src/hooks.rs …)_
+- `a9d6386295` 2026-12-20 16:34 [other] Merge pull request #398 from JaxeMaster/feat/hold-on-foot-controls  _(files: crates/jaxe-hle/src/iconswap.rs, crates/jaxe-hle/src/modules/gameinput.rs, crates/jaxe-hle/src/modules/gameinput/mnk.rs, crates/jaxe-hle/src/modules/gameinput/native_mouse.rs …)_
+
+## WERFESR/PANDIK-WERFESR-SHADDER — 7 new code commit(s) (compare)
+
+- `6fb6717aaa` 2026-12-20 11:19 [gpu] XeSS frame generation 3x/4x on NVIDIA and AMD (from vodka-rdna a757f2b)  _(files: crates/larp-gpu/src/lib.rs, crates/larp-gpu/src/pipeline/manifest.rs, crates/larp-gpu/src/xefg.rs, crates/larp-gpu/src/xepacing.rs …)_
+- `414a238e06` 2026-12-20 11:19 [gpu] First-chance exception reports: first three per address in full, repeats counted  _(files: crates/larp-gpu/src/pipeline/manifest.rs, crates/larp-loader/src/crash.rs)_
+- `4d01628a7a` 2026-12-20 11:19 [gpu] Discord presence (opt-in) and the launcher's last five sessions  _(files: apps/larp/src/run.rs, crates/larp-gpu/src/pipeline/manifest.rs, crates/larp-hle/src/werfesr/actions.rs, crates/larp-hle/src/werfesr/mod.rs …)_
+- `d35e263899` 2026-12-20 11:19 [gpu] VODKA 0.8 visual fixes (opt-in) and translations kept in memory on a full disk  _(files: crates/larp-gpu/src/shader_cache.rs, crates/larp-shader/src/emit/by_hash.rs, crates/larp-shader/src/emit/by_hash/cube_arrays.rs, crates/larp-shader/src/emit/by_hash/rounded_point_samples.rs …)_
+- `7e143f023d` 2026-12-20 11:19 [hle] Discord presence: log the first status shown and a refused one  _(files: crates/larp-hle/src/werfesr/presence.rs)_
+- `8bdf6ac37f` 2026-12-20 11:19 [core] Built-in DLSS 5 (VODKA's neural rendering), opt-in, without MFG Unlocker or ReShade  _(files: apps/larp/src/run.rs, crates/larp-game/src/settings.rs, crates/larp-gpu/src/cardmem.rs, crates/larp-gpu/src/dlss.rs …)_
+- `ea8a67e4c9` 2026-12-20 15:38 [gpu] Opt-in: preload the pipelines earlier runs drew whatever the free RAM (LARP_PRELOAD_DRAWN_PHYS_MB)  _(files: crates/larp-gpu/src/pipeline/make.rs, crates/larp-gpu/src/pipeline/manifest.rs)_
 
 ## Latest heads
 
 | Repo | Head |
 |---|---|
 | skuza-oss/vodka | `da4549a766` |
-| VGLALALA/vodka-rdna | `88afe4a5f8` |
+| VGLALALA/vodka-rdna | `bcc6cc1b38` |
 | recompdev/tequila | `5ec53af67f` |
 | larp-more-better/larp-more-better | `2f3d9c9ab3` |
-| JaxeMaster/Jaxe | `3642c22d75` |
+| JaxeMaster/Jaxe | `a9d6386295` |
 | VictoryX-dev/Revive | `6372f99a46` |
 | sanzaru-js/BedLarp | `2b2bba8e23` |
 | gabztoo/LumeGX-RDNA1 | `99732c053d` |
 | wizard369op/wizardslop | `5ec975fd09` |
 | LadrilloEnBici/Allan | `b31fca6d32` |
 | fabionfsc/sixseven | `14785f5e8f` |
-| WERFESR/PANDIK-WERFESR-SHADDER | `67f740c639` |
+| WERFESR/PANDIK-WERFESR-SHADDER | `5632898ff3` |
 | apxllxz/Aetos | `afc0881be6` |
 

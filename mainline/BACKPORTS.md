@@ -171,3 +171,23 @@ Items to evaluate (most are env-switch style on its larp-amd base):
 - **2026-12-20 03:41 离线可移植性实测（D-016/D-017）**：T-110/T-112/T-113 不能直接 apply（75,890B/8 文件/50 hunks 5 文件失败；15,130B 依赖不存在的 `card_pool::trim`；26,792B 依赖不存在的 `submitahead.rs`）→ 降 P3/BLOCKED 待重设计；T-114/T-115/T-117 初评保留 TODO；**T-118 已适配落码 `5cd730ca`**（host.rs `queue_progress` 替换 7 处裸 `GetCompletedValue`，`cargo check` pass；未入 087E967E，待独立一车复验）。
 
 - **2026-12-20 03:50 离线复评（D-018）**：**T-114 已适配落码 `119856cb`**（rt.rs `Recorded/Earlier/visible_version/earlier_of`；直接 trace 只见本列表或已提交 TLAS 版本，否则回落 empty；单测 3/3 pass，未入 087E967E）；**T-115**（paging wait heartbeat，24,143B/6 文件；本树无 `residency::wait_for`/heartbeat/trim_idle_card_spare，descriptor wait_for 为非阻塞排队）→ 降 P3/BLOCKED；**T-117**（Aetos 44,533B：窄屏障 +350 行需重写；Fat LTO 仅构建参数，需隔离 target-dir + 一车 fps A/B）→ 降 P3/BLOCKED。
+
+## R-39 新候选（2026-12-21，watch 刷新；仅入队未移植）
+> 详细证据：`albus/upstream-delta-triage-20261221.md`（上游 08d3ea99→21dda7b2cc，41 提交）与 `albus/watch-r39-triage-20261221.md`（三方 68 代码提交）。全部不触 shader 翻译源（无 Cache FULL；仅 #474 PARTIAL）。
+
+| T | 事项 | 来源（sha / PR） | 判定 | 本树状态 |
+|---|---|---|---|---|
+| T-149 | host-copy/placed texture 初始化发布出锁 + 按址 pin（title 纹理 UAF） | 上游 `4df5b314`（#484） | P1（Batch-1） | resource.rs:1608/1724/2748/3593 has-bug；干净 apply |
+| T-150 | call_after 保留 rdx/xmm1-3/SEH | 上游 `3208b5d6`（#506） | P1（Batch-1） | after.rs has-bug；干净 apply |
+| T-151 | pager 页等待防饿死 + 拒绝 recommit 记录进崩溃报告 | 上游 `618075f6`（#407） | P1（Batch-2） | pager 仅 spin_loop；干净 apply |
+| T-152 | mip CPU 缓存按 handle + 流式缓冲限界 + detile 打包 | 上游 `ef87ad57`（#469）+ 前置 `c3208d14`（#438） | P1（改动大，复核后单独/并入 Batch-2） | mips.rs has-bug |
+| T-153 | 进程外写崩溃 dump（修 0 字节/冻结） | 上游 `61d2396e`（#128/#6904） | P2（诊断批，须确认） | crash_dump.rs:429 进程内 |
+| T-154 | 限界投机 detile、合并写、pager 锁外 reap | 上游 `a53afb44`（#489） | P2（依赖 T-151/T-160/T-149） | pager/texevents has-bug |
+| T-155 | 昂贵 GPU 诊断改 LARP_DIAG_CHECKS opt-in | 上游 `9125a859`（#414） | P2（前置） | 无该开关 |
+| T-156 | alias Through 缓冲锁外创建/退役 + 代际守卫 | 上游 `95447175`（#475） | P2 | texture.rs:76/87/97/496 has-bug |
+| T-157 | 缓存 miss 代际复用 + plane PSO 锁外初始化 | 上游 `82cdc7ce`（#476） | P2（#526 前置） | host.rs/cache.rs has-bug；不改 T-129 |
+| T-158 | 可写 UAV 绑定前驱逐上传镜像 | 上游 `b1b80864`（#370） | P2（依赖 #414/#343/#445） | has-bug |
+| T-159 | 跨 list 深度读布局按提交顺序和解 | 上游 `ffce0345`（#526） | P2（依赖 #414/#476/#409） | has-bug |
+| T-160 | pager 小类预算 exact-fit 修复 | 上游 `173d01ef`（#461） | P3（随 T-151 同批） | pager.rs:1847 |
+| T-161 | LARP_CUBE_ARRAYS opt-in 视修（路灯 cube array 采样） | PANDIK `d35e263899` | P3 evaluate-first，Cache FULL | lower.rs:20578 仍按 cube |
+| T-162 | first-chance 异常日志按地址限流 | PANDIK `414a238e06` | P4，Cache NONE | crash.rs:415-422 无限流 |
