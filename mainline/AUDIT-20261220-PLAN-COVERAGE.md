@@ -131,3 +131,7 @@
 > **R-09 更新（2026-12-20 04:22）**：关闭 T-095（120fps 可 env 用，UI/UX 项不做）；T-123 评估后降 P3/BLOCKED（Aetos 方案需改返回 Arc + 7 调用点，纯 perf 无实测热点）；`cargo check -p larp --release` rc=0 复核 T-114/T-118/T-122 组合可编译（未重建 exe）。总账 124：DONE 85、DOING 3、有效 119 → binary **71.4%** / weighted **72.7%**（`R-20261220-09`）。
 
 > **R-10 更新（2026-12-20 04:36）**：离线轮：T-084 静态取证完成（`albus/ring-release-recon-20261220.md`：dtor 0 命中已解释=内联于 `0x4F67B10`；真实释放链与 generation 布局；可 hook 6 点；ring 相关性仍待活车）；新增 T-125 活车只计数探针（BLOCKED）；T-083 收口。总账 125：DONE 87、DOING 3、有效 120 → binary **72.5%** / weighted **73.8%**（`R-20261220-10`）。
+
+> **R-11/R-12 更新（2026-12-20 12:00–12:40）**：R-11 发车 P2-1（PID 5588，087E967E，`LARP_FRAME_RATE=60`；T-075/T-109/T-077→DOING），新增 T-126 第三方候选池（P3/TODO），D-024 整体重编译前先问机主；R-12 上下文治理（T-127 DONE，D-025：context_guard.py、铁律14、检查点、`.workbuddy` junction）。总账 127：DONE 88、DOING 6、TODO 10、BLOCKED 18、CANCELLED 5、有效 122 → binary 72.1% / weighted 74.6%（R-12）。
+
+> **R-13 更新（2026-12-20 13:50）**：车 1（PID 5588）结束并收口：watch PASS（world 105.5min）；615 样本 median 34.3 fps（≥30 82.8%）→ P2-1 采纳保留 60，B0→B1；T-075/T-109/T-077 DONE；退出=外部强杀非崩溃（无 WER/dmp，日志停于正常行，marker 残留；D-026）；新增 T-128（pre 查 safe-mode.marker，DONE）与 T-129（cache 丢 1 条 P4 TODO）。总账 129：DONE 92、DOING 3、TODO 11、BLOCKED 18、CANCELLED 5、有效 124 → binary **74.2%** / weighted **75.4%**（`R-20261220-13`）；open P0/P1 均无。
