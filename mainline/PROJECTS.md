@@ -167,3 +167,13 @@ GitHub API（2026-12-19 12:07–12:12 UTC 查询）：
 3. 被封（451）/下架的项目保留在表里并标注（历史 + 镜像线索）。
 4. 每次 review 更新 "Last review" 行；不追求逐日精确，星数/版本以实时页面为准。
 5. 发现可吸收的东西 → 进 `mainline/BACKPORTS.md`（带来源、目标文件、风险、单变量验证方式），不要只留在清单里。
+
+---
+
+## 勘误注记（2026-12-20，T-126 / D-030）
+
+- **Darner**：官方为 GTA HUB `TrustNo1/Darner`（最新 v2026.12.18.02，GPL-3.0，VIctory 系）；`TrustNo1` 是维护者/GTA HUB 账号，不是分支名（分支为 main/base-next）。本树已有 mods 加载器与 `LARP_TRAINER=1`，仅跟踪。
+- **CNF Larp**：不是独立分支；CNF 原件 `1c2a608` 存 `larpcity/larp` 的 stock-original（上游祖先）。"Series X/S 直启、原生键鼠、11 语言、内置 DLSS/FSR"属 LarpCity；`resolution=default` 只对旧构建成立（README:76 v4+ 已修）。市面带 CNF 名的启动器为第三方，拒入生产。
+- **LarpCity**：正式版即上游本身（gamingwithhomie 维护）；内置 XeSS 不实（`docs/frame-generation.md:3` 明写不随包发 XeSS 二进制，仅 OptiScaler 路由）。测试版 v1.4-rc.2 的 139 PR/RR/native-16-bit/Streamline/约 370 MB/约 22 min 属实，本树基线 `08d3ea9956` 已含。
+- **Kerosene**：`ACDevkit/Kerosene`（MIT，ViceHook 训练器，非移植层）；菜单热键 F4（larp 系/VODKA）、Darner 下 F6。
+- **jaxe**：GPL-3.0 分支，官方仅 Radeon（RX 6000+）；"RX 7000 原生 FP16"未证实。
