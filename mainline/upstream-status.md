@@ -1,14 +1,10 @@
 # Upstream status (auto-generated)
 
-Generated: **2026-12-20T06:15:27Z** by `mainline/scripts/upstream_watch.py` (workflow `mainline-upstream-watch`). Do not edit by hand.
+Generated: **2026-12-20T06:21:22Z** by `mainline/scripts/upstream_watch.py` (workflow `mainline-upstream-watch`). Do not edit by hand.
 
 ## CHANGED since previous snapshot
 
-- **VGLALALA/vodka-rdna**: version `v1.5.0-pre.1` → `v1.5.0-pre.1`, commit `01b177290e` → `88afe4a5f8` (2026-12-20T01:05:50Z)
-- **recompdev/tequila**: version `v0.4.3` → `v0.5.0`, commit `7c09631b53` → `5ec53af67f` (2026-12-20T05:57:58Z)
-- **JaxeMaster/Jaxe**: version `v2026.12.19.1` → `v2026.12.19.2`, commit `6678f9bb28` → `3642c22d75` (2026-12-19T23:31:31Z)
-- **zortos293/XSEmu**: version `v0.7.9` → `v0.7.9`, commit `f042c38fe3` → `5f25da8d3b` (2026-12-20T04:28:07Z)
-- **apxllxz/Aetos**: version `aetos-1.9.7` → `aetos-1.9.9`, commit `6554881416` → `afc0881be6` (2026-12-19T22:00:45Z)
+- **zortos293/XSEmu**: version `v0.7.9` → `v0.7.9`, commit `5f25da8d3b` → `5f25da8d3b` (2026-12-20T04:28:07Z)
 
 | Project | Latest version | Version time | Latest commit | Commit time | Commit |
 |---|---|---|---|---|---|

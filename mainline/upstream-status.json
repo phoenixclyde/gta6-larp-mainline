@@ -1,5 +1,5 @@
 {
-  "generated": "2026-12-20T06:15:27Z",
+  "generated": "2026-12-20T06:21:22Z",
   "sources": {
     "aetos": {
       "commit": "afc0881be6",
@@ -154,7 +154,7 @@
       "kind": "github",
       "name": "recompdev/tequila",
       "pushed_at": "2026-12-20T05:58:00Z",
-      "stars": 241,
+      "stars": 242,
       "url": "https://github.com/recompdev/tequila",
       "version": "v0.5.0",
       "version_name": "Tequila v0.5.0",
@@ -169,7 +169,7 @@
       "kind": "github",
       "name": "skuza-oss/vodka",
       "pushed_at": "2026-12-19T05:31:05Z",
-      "stars": 15150,
+      "stars": 15153,
       "url": "https://github.com/skuza-oss/vodka",
       "version": "v0.8.1",
       "version_name": "VODKA v0.8.1",
@@ -213,7 +213,7 @@
       "errors": [],
       "kind": "github",
       "name": "zortos293/XSEmu",
-      "pushed_at": "2026-12-20T04:28:09Z",
+      "pushed_at": "2026-12-20T06:21:24Z",
       "stars": 1694,
       "url": "https://github.com/zortos293/XSEmu",
       "version": "v0.7.9",
