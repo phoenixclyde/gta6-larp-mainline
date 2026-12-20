@@ -191,3 +191,5 @@ Items to evaluate (most are env-switch style on its larp-amd base):
 | T-160 | pager 小类预算 exact-fit 修复 | 上游 `173d01ef`（#461） | P3（随 T-151 同批） | pager.rs:1847 |
 | T-161 | LARP_CUBE_ARRAYS opt-in 视修（路灯 cube array 采样） | PANDIK `d35e263899` | P3 evaluate-first，Cache FULL | lower.rs:20578 仍按 cube |
 | T-162 | first-chance 异常日志按地址限流 | PANDIK `414a238e06` | P4，Cache NONE | crash.rs:415-422 无限流 |
+
+- **R-41（2026-12-21，D-048）**：上游 `08d3ea99..21dda7b2cc` 41 提交已**全量 merge** 入 mainline（merge commit `4a0d0e6f`，0 冲突，check+定向测试绿，Cache 仅 #474 PARTIAL）。上表 T-149..T-160（及原 WATCH/SKIP 的 29 项）均随 sync 入树，待重编+单变量车（D-024）；T-161/T-162 为三方 PANDIK 候选仍待评估，不在上游 merge 内。
