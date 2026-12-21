@@ -302,6 +302,9 @@ const RUNTIME_ONLY: &[&str] = &[
     "LARP_STALL_S",
     "LARP_STACKS",
     "LARP_STACKS_AT_KILL",
+    // Whether every first-chance exception report is printed in full
+    // (`larp_loader::crash`): logging only, never a pipeline input.
+    "LARP_EXCEPTION_LOG_ALL",
     "LARP_TITLE_WATCHDOG",
     // Shader dump output only; the saved containers are not inputs to a pipeline.
     "LARP_SHADER_SAVE",
@@ -1917,6 +1920,8 @@ mod tests {
         assert!(!affects_blobs(OsStr::new("larp_record_pool")));
         assert!(RUNTIME_ONLY.contains(&"LARP_DEFER_LISTS"));
         assert!(!affects_blobs(OsStr::new("LARP_DEFER_LISTS")));
+        assert!(RUNTIME_ONLY.contains(&"LARP_EXCEPTION_LOG_ALL"));
+        assert!(!affects_blobs(OsStr::new("LARP_EXCEPTION_LOG_ALL")));
         let inputs = larp_shader::SWITCHES.iter().copied().chain(["LARP_SHADER_REPLACE", "LARP_PIPELINE_BLOBS"]);
         for input in inputs {
             assert!(affects_blobs(OsStr::new(input)), "{input} is left out of the identity");
