@@ -266,6 +266,9 @@ const RUNTIME_ONLY: &[&str] = &[
     // Copy-list submission strategy only; it changes no pipeline description or translation.
     "LARP_COPY_ENHANCED_BARRIER",
     "LARP_ANTILAG2",
+    // Anti-Lag 2's slow-call guard switch (`antilag`, imported under its
+    // upstream name): timing only, no pipeline description follows from it.
+    "JAXE_AL2_GUARD",
     "LARP_SWAP_BUFFERS",
     "LARP_EVEN_PACING",
     // Whether the driver's sleep runs before a game tick (`reflex`
@@ -1699,6 +1702,8 @@ mod tests {
             ("LARP_STACKS_AT_KILL", "1"),
             ("LARP_TITLE_WATCHDOG", "0"),
             ("LARP_ANTILAG2", "1"),
+            ("JAXE_AL2_GUARD", "0"),
+            ("JAXE_AL2_GUARD", "1"),
             ("LARP_SWAP_BUFFERS", "3"),
             ("LARP_EVEN_PACING", "1"),
             ("LARP_SWEEP_SETTLE", "1"),
@@ -1922,6 +1927,8 @@ mod tests {
         assert!(!affects_blobs(OsStr::new("LARP_DEFER_LISTS")));
         assert!(RUNTIME_ONLY.contains(&"LARP_EXCEPTION_LOG_ALL"));
         assert!(!affects_blobs(OsStr::new("LARP_EXCEPTION_LOG_ALL")));
+        assert!(RUNTIME_ONLY.contains(&"JAXE_AL2_GUARD"));
+        assert!(!affects_blobs(OsStr::new("JAXE_AL2_GUARD")));
         let inputs = larp_shader::SWITCHES.iter().copied().chain(["LARP_SHADER_REPLACE", "LARP_PIPELINE_BLOBS"]);
         for input in inputs {
             assert!(affects_blobs(OsStr::new(input)), "{input} is left out of the identity");

@@ -29,6 +29,10 @@
 //!   unavailable: a card of another make (`amdxc64.dll` not loaded) or a
 //!   driver that does not export `AmdExtD3DCreateInterface`/refuses the
 //!   interface. The tick path then costs one atomically-loaded flag.
+//! - Slow-call guard: three `Update(None)` pacing calls longer than 100 ms
+//!   within 300 calls stop Anti-Lag 2 for the rest of the run and tell the
+//!   driver off; a refused disable is reported as `DISABLE_FAILED`.
+//!   `JAXE_AL2_GUARD=0` turns the guard off (default on).
 //!
 //! Windows only; on other targets the module is empty (the caller is the
 //! Windows-only title hook in `apps/larp`).
@@ -132,6 +136,52 @@ static GIVING: Mutex<()> = Mutex::new(());
 /// Anti-Lag 2 is toggled off and back on.
 const MAX_ENABLE_REFUSALS: u32 = 3;
 
+/// Session latch set when the slow-call guard trips: every entry point
+/// stops asking for Anti-Lag 2 for the rest of the run.
+static GAVE_UP: AtomicBool = AtomicBool::new(false);
+/// Set when the guard stops updates but the driver rejects `MODE_OFF`.
+static DISABLE_FAILED: AtomicBool = AtomicBool::new(false);
+
+/// Whether the slow-call guard stopped Anti-Lag 2 for this run.
+pub fn guard_tripped() -> bool {
+    GAVE_UP.load(Relaxed)
+}
+
+/// Whether the guard stopped updates and the driver refused to turn it off
+/// (`DISABLE_FAILED`).
+pub fn driver_disable_failed() -> bool {
+    DISABLE_FAILED.load(Relaxed)
+}
+
+#[derive(Default)]
+struct Guard {
+    calls: u64,
+    slow: [u64; 2],
+}
+
+impl Guard {
+    /// Records one timed `Update(None)` call; whether its third slow call in
+    /// the current 300-call window trips the guard.
+    fn note(&mut self, ms: f64) -> bool {
+        self.calls += 1;
+        if ms <= 100.0 {
+            return false;
+        }
+        let [first, second] = self.slow;
+        self.slow = [second, self.calls];
+        first != 0 && self.calls - first < 300
+    }
+}
+
+static GUARD: Mutex<Guard> = Mutex::new(Guard { calls: 0, slow: [0; 2] });
+
+/// Whether the slow-call guard is on: `JAXE_AL2_GUARD=0` turns it off,
+/// unset/empty/anything else leaves it on.
+fn guard_on() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| std::env::var("JAXE_AL2_GUARD").map_or(true, |v| v.trim() != "0"))
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 struct RefusalState {
     /// Incremented on [`set`] transitions so a late refusal from an in-flight
@@ -197,9 +247,22 @@ fn enable_refusal_reason(hr: HRESULT) -> String {
     format!("driver refused Anti-Lag 2 initialization ({hr:?})")
 }
 
+fn guard_reason(tripped: bool, disable_failed: bool) -> Option<&'static str> {
+    if disable_failed {
+        Some("Anti-Lag 2 DISABLE_FAILED: guard stopped updates and the driver refused to turn it off; restart to reset")
+    } else if tripped {
+        Some("Anti-Lag 2 guard stopped updates after repeated frame-start delays; restart to reset")
+    } else {
+        None
+    }
+}
+
 /// For the settings menu: how Anti-Lag 2 stands now. Empty while it runs;
 /// otherwise why it cannot, or where the last change went.
 pub fn status() -> String {
+    if let Some(why) = guard_reason(GAVE_UP.load(Relaxed), DISABLE_FAILED.load(Relaxed)) {
+        return larp_core::i18n::format("status.not_there", &[&why]);
+    }
     if !wanted() {
         return String::new();
     }
@@ -241,6 +304,10 @@ pub(crate) fn should_run(wanted: bool, fg_enabled: bool) -> bool {
 }
 
 fn wanted() -> bool {
+    // Every path shares the session latch once the slow-call guard trips.
+    if GAVE_UP.load(Relaxed) {
+        return false;
+    }
     WANTED.load(Relaxed)
 }
 
@@ -315,6 +382,11 @@ fn create(device: &windows::Win32::Graphics::Direct3D12::ID3D12Device) -> Result
 /// the last mode it was given stands. Turning the option off (the menu) is
 /// retried on each tick until the driver accepts it, then nothing.
 pub fn tick_start() {
+    // A tripped guard is a session latch: the driver was told off once (or
+    // refused) and is not contacted again until the title restarts.
+    if GAVE_UP.load(Relaxed) {
+        return;
+    }
     let wanted = wanted();
     // Off, and the driver is not on (never told, or already told off):
     // nothing to load or take back. This is all a tick costs without the
@@ -403,13 +475,31 @@ fn update_tick(
     // The SDK's null call requests the delay, even on a transition tick, and
     // explicitly accepts S_OK or S_FALSE as success. Its result cannot undo
     // a mode the driver already accepted.
+    let began = guard_on().then(std::time::Instant::now);
     let hr = update(None);
-    if hr == S_OK || hr == S_FALSE { S_OK } else { hr }
+    let elapsed = began.map(|start| start.elapsed());
+    let outcome = if hr == S_OK || hr == S_FALSE { S_OK } else { hr };
+    if let Some(elapsed) = elapsed {
+        let ms = elapsed.as_secs_f64() * 1000.0;
+        let tripped = GUARD.lock().unwrap_or_else(PoisonError::into_inner).note(ms);
+        if tripped {
+            GAVE_UP.store(true, Relaxed);
+            let disable_hr = update(Some(&mut ApiDataV1::mode(MODE_OFF)));
+            if disable_hr.is_err() {
+                DISABLE_FAILED.store(true, Relaxed);
+                tracing::warn!(?disable_hr, last_ms = ms, "Anti-Lag 2 guard stopped updates, driver rejected disable");
+            } else {
+                tracing::warn!(last_ms = ms, "Anti-Lag 2 off for this run after repeated frame-start delays");
+            }
+        }
+    }
+    outcome
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::{AtomicU64, AtomicU8};
     use windows::Win32::Foundation::{E_FAIL, E_NOTIMPL};
 
     #[test]
@@ -745,5 +835,167 @@ mod tests {
         assert!(!should_run(false, true));
         assert!(should_run(true, false));
         assert!(!should_run(true, true));
+    }
+
+    #[test]
+    fn three_long_frame_starts_trigger_give_up() {
+        let mut g = Guard::default();
+        assert!(!g.note(150.0));
+        assert!(!g.note(170.0));
+        assert!(g.note(120.0));
+    }
+
+    #[test]
+    fn three_stalls_must_fit_in_exactly_300_updates() {
+        for last in [300, 301] {
+            let mut g = Guard::default();
+            for call in 1..=last {
+                let ms = if call == 1 || call == 2 || call == last { 110.0 } else { 100.0 };
+                assert_eq!(g.note(ms), call == 300 && last == 300);
+            }
+        }
+    }
+
+    #[test]
+    fn long_starts_far_apart_do_not_trigger() {
+        let mut g = Guard::default();
+        for i in 0..500 {
+            assert!(!g.note(if i % 200 == 0 { 170.0 } else { 4.0 }));
+        }
+    }
+
+    #[test]
+    fn stalls_count_across_window_boundaries() {
+        let mut g = Guard::default();
+        for _ in 0..299 {
+            assert!(!g.note(100.0));
+        }
+        assert!(!g.note(101.0));
+        assert!(!g.note(101.0));
+        assert!(g.note(101.0));
+    }
+
+    #[test]
+    fn guard_reasons_cover_trip_and_disable_failure() {
+        assert_eq!(guard_reason(false, false), None);
+        let tripped = guard_reason(true, false).unwrap();
+        assert!(tripped.contains("guard stopped updates"), "{tripped}");
+        let failed = guard_reason(true, true).unwrap();
+        assert!(failed.contains("DISABLE_FAILED"), "{failed}");
+        let shown = larp_core::i18n::format("status.not_there", &[&failed]);
+        assert!(shown.contains("DISABLE_FAILED"), "{shown}");
+    }
+
+    // Run in a child so the session latch, guard state and mocked API do not
+    // escape into the other tests of this process.
+    #[test]
+    fn tick_start_stays_off_after_stalls_unless_guard_disabled() {
+        const CHILD: &str = "JAXE_TEST_AL2_GUARD_CHILD";
+        if std::env::var_os(CHILD).is_none() {
+            for mode in ["default", "1", "0", "refused"] {
+                let mut cmd = std::process::Command::new(std::env::current_exe().unwrap());
+                cmd.args([
+                    "--exact",
+                    "antilag::tests::tick_start_stays_off_after_stalls_unless_guard_disabled",
+                ])
+                .env(CHILD, mode);
+                match mode {
+                    "default" => {
+                        cmd.env_remove("JAXE_AL2_GUARD");
+                    }
+                    "0" => {
+                        cmd.env("JAXE_AL2_GUARD", "0");
+                    }
+                    _ => {
+                        cmd.env("JAXE_AL2_GUARD", "1");
+                    }
+                }
+                let output = cmd.output().unwrap();
+                assert!(
+                    output.status.success(),
+                    "guard {mode}: {}",
+                    String::from_utf8_lossy(&output.stdout)
+                );
+                assert!(
+                    String::from_utf8_lossy(&output.stdout).contains("1 passed"),
+                    "guard {mode} did not run its child test:\n{}",
+                    String::from_utf8_lossy(&output.stdout)
+                );
+            }
+            return;
+        }
+        let mode = std::env::var(CHILD).unwrap();
+        let guard_expected = mode != "0";
+        assert_eq!(guard_on(), guard_expected, "JAXE_AL2_GUARD mode {mode}");
+        static DISABLES: AtomicU8 = AtomicU8::new(0);
+        static CALLS: AtomicU64 = AtomicU64::new(0);
+        unsafe extern "system" fn release(_: *mut c_void) -> u32 {
+            1
+        }
+        unsafe extern "system" fn update(_: *mut c_void, data: *mut c_void) -> HRESULT {
+            if data.is_null() {
+                std::thread::sleep(std::time::Duration::from_millis(110));
+            }
+            CALLS.fetch_add(1, Relaxed);
+            if !data.is_null() {
+                // SAFETY: production passes only ApiDataV1 records to update.
+                let record = unsafe { &*data.cast::<ApiDataV1>() };
+                if record.size == 32 && record.version == 1 && record.mode == MODE_OFF {
+                    DISABLES.fetch_add(1, Relaxed);
+                    if std::env::var(CHILD).as_deref() == Ok("refused") {
+                        return E_FAIL;
+                    }
+                }
+            }
+            S_OK
+        }
+        static TABLE: Vtbl = Vtbl {
+            _query: 0,
+            _add_ref: 0,
+            release,
+            update,
+        };
+        static INTERFACE: &Vtbl = &TABLE;
+        assert!(API.set(Ok(Api(std::ptr::from_ref(&INTERFACE).cast_mut().cast()))).is_ok());
+        set(true);
+        assert!(wanted(), "set(true) asks for Anti-Lag 2");
+        for _ in 0..3 {
+            tick_start();
+        }
+        let calls = CALLS.load(Relaxed);
+        if guard_expected {
+            assert!(guard_tripped());
+            assert_eq!(DISABLES.load(Relaxed), 1);
+            assert_eq!(driver_disable_failed(), mode == "refused");
+            let status_text = status();
+            assert!(!status_text.is_empty());
+            if mode == "refused" {
+                assert!(status_text.contains("DISABLE_FAILED"), "{status_text}");
+            } else {
+                assert!(status_text.contains("guard"), "{status_text}");
+            }
+            set(false);
+            tick_start();
+            set(true);
+            tick_start();
+            assert_eq!(CALLS.load(Relaxed), calls, "tripped guard kept contacting the driver");
+            assert!(!wanted(), "tripped guard latch survives set(true)");
+            assert!(guard_tripped());
+        } else {
+            assert!(!guard_tripped());
+            assert!(!driver_disable_failed());
+            assert_eq!(DISABLES.load(Relaxed), 0);
+            assert_eq!(CALLS.load(Relaxed), calls);
+            assert_eq!(status(), "", "guard off: no guard status");
+            set(false);
+            tick_start();
+            set(true);
+            tick_start();
+            assert!(CALLS.load(Relaxed) > calls, "guard off: driver still gets ticks");
+            assert!(!guard_tripped());
+            assert_eq!(status(), String::new());
+            set(false);
+        }
+        assert_eq!(guard_tripped(), guard_expected);
     }
 }
