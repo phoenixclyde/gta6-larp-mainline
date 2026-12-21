@@ -309,6 +309,10 @@ const RUNTIME_ONLY: &[&str] = &[
     // (`larp_loader::crash`): logging only, never a pipeline input.
     "LARP_EXCEPTION_LOG_ALL",
     "LARP_TITLE_WATCHDOG",
+    // The world table clear's diagnostic VEH and bucket-skip switch (#2568):
+    // title CPU code only, never a pipeline's description or translation.
+    "LARP_WORLD_TABLE_GUARD",
+    "LARP_TABLE_CLEAR_GUARD",
     // Shader dump output only; the saved containers are not inputs to a pipeline.
     "LARP_SHADER_SAVE",
     // Where some render targets' memory comes from (#3285, `placedrt`): a
@@ -1929,6 +1933,10 @@ mod tests {
         assert!(!affects_blobs(OsStr::new("LARP_EXCEPTION_LOG_ALL")));
         assert!(RUNTIME_ONLY.contains(&"JAXE_AL2_GUARD"));
         assert!(!affects_blobs(OsStr::new("JAXE_AL2_GUARD")));
+        assert!(RUNTIME_ONLY.contains(&"LARP_WORLD_TABLE_GUARD"));
+        assert!(!affects_blobs(OsStr::new("LARP_WORLD_TABLE_GUARD")));
+        assert!(RUNTIME_ONLY.contains(&"LARP_TABLE_CLEAR_GUARD"));
+        assert!(!affects_blobs(OsStr::new("LARP_TABLE_CLEAR_GUARD")));
         let inputs = larp_shader::SWITCHES.iter().copied().chain(["LARP_SHADER_REPLACE", "LARP_PIPELINE_BLOBS"]);
         for input in inputs {
             assert!(affects_blobs(OsStr::new(input)), "{input} is left out of the identity");

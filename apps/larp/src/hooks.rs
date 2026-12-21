@@ -884,6 +884,161 @@ pub fn frame_batch_take(blake3_hex: &str, base: usize) {
     }
 }
 
+/// Whether `LARP_WORLD_TABLE_GUARD=1` asks for the world table clear's
+/// diagnostic hook (issue #2568). Only `1` opts in.
+pub fn world_table_guard_enabled(value: Option<&std::ffi::OsStr>) -> bool {
+    value == Some(std::ffi::OsStr::new("1"))
+}
+
+/// Whether `LARP_TABLE_CLEAR_GUARD=1` asks the world table clear's handler
+/// to skip a corrupt bucket (installed by `LARP_WORLD_TABLE_GUARD=1`). Only
+/// `1` opts in.
+pub fn table_clear_guard_enabled(value: Option<&std::ffi::OsStr>) -> bool {
+    value == Some(std::ffi::OsStr::new("1"))
+}
+
+/// Diagnoses, and when `skip` is asked for skips past, a corrupt bucket in
+/// the title's world table clear, in the image at `base`
+/// (`larp_game::hooks::WorldTableClear`, issue #2568). The clear walks the
+/// bucket table at `W+0xf0010`; a bucket slot holding non-pointer bytes
+/// faults at `title+0x55ae14c` or `title+0x55ae150` with `r10` that value.
+/// The handler is placed only when the image's bytes at the clear's entry
+/// and both sites are as expected; every other exception goes on to the
+/// search as it would, including the crash report for this one when skipping
+/// is off or used up. Call before the title runs.
+pub fn world_table_clear(blake3_hex: &str, base: usize, image_size: usize, skip: bool) {
+    const WITHOUT: &str = "a corrupt bucket in the title's world table clear faults the title (#2568)";
+    let Some(t) = larp_game::hooks::hooks(blake3_hex).and_then(|h| h.world_table_clear.as_ref()) else {
+        tracing::debug!("hook: none for this build (world table clear): {WITHOUT}");
+        return;
+    };
+    let f = &t.clear_entry;
+    if f.rva.checked_add(f.entry.len()).is_none_or(|end| end > image_size) {
+        tracing::warn!(
+            "hook: world table clear at title+{:#x} not placed: the clear entry lies outside the image; {WITHOUT}",
+            f.rva
+        );
+        return;
+    }
+    // SAFETY: `base` is the mapped title image of `image_size` bytes from `LoadedImage`, and
+    // `f.rva + f.entry.len() <= image_size`.
+    let entry = unsafe { std::slice::from_raw_parts((base + f.rva) as *const u8, f.entry.len()) };
+    if entry != f.entry {
+        tracing::warn!(
+            "hook: world table clear at title+{:#x} not placed: the clear's entry bytes are not the code expected; {WITHOUT}",
+            f.rva
+        );
+        return;
+    }
+    let guard = larp_loader::table_clear_guard::TableClear {
+        base,
+        image_size,
+        site_read: base + t.site_read,
+        site_write: base + t.site_write,
+        skip_to: base + t.skip_to,
+        skip,
+        expected_read: t.expected_read,
+        expected_write: t.expected_write,
+    };
+    // SAFETY: `base` is the mapped title image of `image_size` bytes matching `blake3_hex`;
+    // `install` checks both sites' bytes inside the image before registering anything.
+    use larp_loader::table_clear_guard::Install;
+    match unsafe { larp_loader::table_clear_guard::install(guard) } {
+        Install::Done => tracing::info!(
+            site_read = format_args!("{:#x}", t.site_read),
+            site_write = format_args!("{:#x}", t.site_write),
+            skip,
+            "hook: world table clear guard placed (#2568)"
+        ),
+        Install::AlreadyInstalled => tracing::debug!("hook: world table clear guard already in place"),
+        Install::RegistrationFailed => tracing::warn!(
+            "hook: world table clear at title+{:#x} not placed: the system did not register the exception handler; {WITHOUT}",
+            t.site_read
+        ),
+        Install::ImageMismatch(mismatch) => tracing::warn!(
+            "hook: world table clear at title+{:#x} not placed: image byte check failed: {mismatch}; {WITHOUT}",
+            t.site_read
+        ),
+    }
+}
+
+#[cfg(test)]
+mod world_table_clear_tests {
+    use super::{RETAIL_BUILD, table_clear_guard_enabled, world_table_guard_enabled};
+
+    #[test]
+    fn requires_explicit_opt_in() {
+        for enabled in [
+            world_table_guard_enabled as fn(Option<&std::ffi::OsStr>) -> bool,
+            table_clear_guard_enabled,
+        ] {
+            assert!(!enabled(None));
+            for value in ["", "0", "true", " 1", "2", "yes"] {
+                assert!(!enabled(Some(value.as_ref())), "{value:?}");
+            }
+            assert!(enabled(Some("1".as_ref())));
+        }
+    }
+
+    fn world_table_clear() -> larp_game::hooks::WorldTableClear {
+        larp_game::hooks::hooks(RETAIL_BUILD)
+            .and_then(|h| h.world_table_clear)
+            .expect("the build's entry")
+    }
+
+    #[test]
+    fn retail_table_names_the_reported_sites_and_bytes() {
+        let t = world_table_clear();
+        assert_eq!(t.site_read, 0x55A_E14C);
+        assert_eq!(t.site_write, 0x55A_E150);
+        assert_eq!(t.skip_to, 0x55A_E165);
+        assert_eq!(t.site_write, t.site_read + 4, "the write follows the read instruction");
+        assert_eq!(
+            t.expected_read,
+            &[0x49, 0x8B, 0x72, 0x20, 0x4D, 0x89, 0x1A, 0x4C, 0x89, 0x50, 0x28, 0x4D, 0x89, 0xD3]
+        );
+        assert_eq!(t.expected_read.len(), 14);
+        assert_eq!(t.expected_write, &[0x4D, 0x89, 0x1A]);
+        assert_eq!(
+            &t.expected_read[4..7],
+            t.expected_write,
+            "the write site's bytes are inside the read's"
+        );
+        assert_eq!(t.clear_entry.rva, 0x55A_E100);
+        assert_eq!(t.clear_entry.entry, &[0x56, 0x48, 0x8B, 0x81, 0x10, 0x00, 0x0F, 0x00]);
+        assert!(t.clear_entry.rip_relative.is_empty());
+    }
+
+    #[test]
+    fn the_table_bytes_accept_an_image_built_from_the_table_and_reject_a_changed_byte() {
+        let t = world_table_clear();
+        let mut image = vec![0u8; t.skip_to];
+        image[t.site_read..t.site_read + t.expected_read.len()].copy_from_slice(t.expected_read);
+        image[t.site_write..t.site_write + t.expected_write.len()].copy_from_slice(t.expected_write);
+        assert_eq!(
+            larp_loader::table_clear_guard::check_sites(
+                &image,
+                t.site_read,
+                t.expected_read,
+                t.site_write,
+                t.expected_write
+            ),
+            Ok(())
+        );
+        image[t.site_write + 2] ^= 0x01;
+        assert!(
+            larp_loader::table_clear_guard::check_sites(
+                &image,
+                t.site_read,
+                t.expected_read,
+                t.site_write,
+                t.expected_write
+            )
+            .is_err()
+        );
+    }
+}
+
 #[cfg(test)]
 mod frame_batch_take_tests {
     use super::RETAIL_BUILD;

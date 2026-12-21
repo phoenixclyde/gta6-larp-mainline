@@ -62,6 +62,7 @@ mod relocate;
 mod replay;
 pub mod resolve;
 mod stacks;
+pub mod table_clear_guard;
 mod threads;
 mod thunks;
 mod tls;

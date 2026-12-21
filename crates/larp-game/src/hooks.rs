@@ -1447,6 +1447,9 @@ pub struct Hooks {
     /// Where the take of a frame batch context breaks on an empty pool
     /// (issue #2989, `apps/larp` `hooks.rs` `frame_batch_take`).
     pub frame_batch_take: Option<FrameBatchTake>,
+    /// The title's world table clear, which faults on a corrupt bucket
+    /// (issue #2568, `apps/larp` `hooks.rs` `world_table_clear`).
+    pub world_table_clear: Option<WorldTableClear>,
     /// Offsets in the image of `mov r8d, 10h` (`41 B8 10 00 00 00`), the
     /// alignment each function that uploads a constant buffer passes to
     /// the transient pool's allocator for it: the deferred uploads
@@ -2319,6 +2322,23 @@ const HOOKS: &[Hooks] = &[Hooks {
         breaks: 0x8F_67E7,
         empty_rsi: 0xFFFF_FFFF_0000_0000,
     }),
+    world_table_clear: Some(WorldTableClear {
+        site_read: 0x55A_E14C,
+        site_write: 0x55A_E150,
+        skip_to: 0x55A_E165,
+        // mov rsi, [r10+20h]; mov [r10], r11; mov [rax+28h], r10; mov r11, r10
+        expected_read: &[
+            0x49, 0x8B, 0x72, 0x20, 0x4D, 0x89, 0x1A, 0x4C, 0x89, 0x50, 0x28, 0x4D, 0x89, 0xD3,
+        ],
+        // mov [r10], r11
+        expected_write: &[0x4D, 0x89, 0x1A],
+        // push rsi; mov rax, [rcx+0F0010h]
+        clear_entry: Function {
+            rva: 0x55A_E100,
+            entry: &[0x56, 0x48, 0x8B, 0x81, 0x10, 0x00, 0x0F, 0x00],
+            rip_relative: &[],
+        },
+    }),
 }];
 
 /// Byte offsets of fields inside the title's view-state object.
@@ -2428,6 +2448,37 @@ pub struct FrameBatchTake {
     /// a context was taken) has `rsi` 0, and is left alone.
     pub breaks: usize,
     pub empty_rsi: u64,
+}
+
+/// The title's world table clear (issue #2568, `+0x55ae100`), which walks a
+/// bucket table at `W+0xf0010` (`T = [W+0xf0010]`: `+0` the bucket array
+/// pointer, `+8` a `u32` bucket count, `+0x10` a `u32` in-use count, `+0x28`
+/// the chain head) and links each non-empty bucket's nodes through the qword
+/// at the node's start, reading the next node at `+0x20`. A bucket slot
+/// holding non-pointer bytes (five observed crashes: a power of two) faults
+/// at `site_read` or `site_write` with `r10` that value. The handler
+/// (`larp_loader::table_clear_guard`) logs the table header and neighboring
+/// bucket slots, and with `LARP_TABLE_CLEAR_GUARD=1` resumes at `skip_to`
+/// (clear that bucket slot and advance) for at most four skips a process.
+#[derive(Debug, Clone, Copy)]
+pub struct WorldTableClear {
+    /// Offset in the image of `mov rsi, [r10+0x20]`, the read of a bucket
+    /// head's next node.
+    pub site_read: usize,
+    /// Offset in the image of `mov [r10], r11`, the write of the chain link
+    /// into a bucket head.
+    pub site_write: usize,
+    /// Offset in the image of the loop tail (`mov r11, [rax]; jmp +0x55ae120`):
+    /// the bucket slot is cleared and the bucket index advanced there.
+    pub skip_to: usize,
+    /// The bytes at `site_read` (the read, the write, the head update and
+    /// the register move), compared before the handler is registered.
+    pub expected_read: &'static [u8],
+    /// The bytes at `site_write`, compared too.
+    pub expected_write: &'static [u8],
+    /// The clear function's entry (`+0x55ae100`), omitted from the crash
+    /// sites' checks and verified by the installer for context.
+    pub clear_entry: Function,
 }
 
 /// The hooks of the build with this BLAKE3 hash, if we have any for it.
