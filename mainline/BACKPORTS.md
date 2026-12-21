@@ -193,3 +193,23 @@ Items to evaluate (most are env-switch style on its larp-amd base):
 | T-162 | first-chance 异常日志按地址限流 | PANDIK `414a238e06` | P4，Cache NONE | crash.rs:415-422 无限流 |
 
 - **R-41（2026-12-21，D-048）**：上游 `08d3ea99..21dda7b2cc` 41 提交已**全量 merge** 入 mainline（merge commit `4a0d0e6f`，0 冲突，check+定向测试绿，Cache 仅 #474 PARTIAL）。上表 T-149..T-160（及原 WATCH/SKIP 的 29 项）均随 sync 入树，待重编+单变量车（D-024）；T-161/T-162 为三方 PANDIK 候选仍待评估，不在上游 merge 内。
+
+## R-43 新候选（2026-12-21，二轮 watch：上游 31 已 merge + 三方 306 分诊）
+> 上游 31 条已全量 merge `bbb81966`（+T-177 修复 `dc42583c`）；证据：`albus/upstream-delta-triage-r43-20261221.md`、`albus/t177-shader-test-tdr-20261221.md`、`albus/watch-r43-tp-tequila-aetos.md`、`albus/watch-r43-tp-jaxe-lumegx.md`。
+
+| T | 事项 | 来源（sha） | 判定 | 本树状态 |
+|---|---|---|---|---|
+| T-164 | 上游 shader 三件套 #550/#575/#566（#550 wave_base 已按 T-177 回退） | 上游 `c3b32ce1`/`ba7841bc`/`2f9219ce` | P1 已入树 DOING（Cache FULL） | 合并解冲突；T-177 回退 #550 wave_base |
+| T-165 | warm-manifest/env 卫生 + fork 缺口 LARP_WINDOW_AT RUNTIME_ONLY | 上游 `c0117af1`/`fbaf0650`/`1498da69` | P2 已入树 DOING | manifest RUNTIME_ONLY；1 行 fork 缺口待补 |
+| T-166 | GPU heap/VRAM 批 #527/#528/#529/#558/#404/#419 | 上游 `46c28d2d`/`94f0f1fb`/`cf6a63f2`/`5c886c0e`/`afdc891c`/`67e46a35` | P2 已入树 DOING | Cache NONE；含 d3d12ma shim |
+| T-167 | CPU/HLE 锁与延迟小项 #536/#548/#541/#552/#555/#524/#567 | 上游 | P2 已入树 DOING | Cache NONE |
+| T-168 | 默认行为观察 #376 subrender 镜像权重 / #563 pool-aim reset | 上游 `c990559e`/`60c8c4b3` | P3 已入树 TODO | Cache NONE；待车观察 |
+| T-169 | watch.rs 无锁读槽（替 SPANS 全局 Mutex） | Aetos `619f7d7bc8` | P2 TODO | 未移植；+231/-6 含 5 测 |
+| T-170 | mips Change.done→PieceMasks + 单趟 cpu_mip0 | Aetos `619f7d7bc8` | P2 TODO | 未移植；+240/-20 含 2 测 |
+| T-171 | vmcalls Drop 胶水编掉 + query.rs 空闲免锁 | tequila `1ade8a5a12` | P3 TODO | 未移植 |
+| T-172 | AMD 取反分支重写 pass（LARP_AMD_BRANCHES=0 关） | LumeGX `12c21de3fa`+`021fb4cdf8` | P3 TODO evaluate-first | 未移植；Cache FULL 默认改全部 AMD 翻译 |
+| T-173 | 比较采样器 filter 0x80 替换 reduction 位 | LumeGX `45f73a8264` | P3 TODO | 本树同 bug（emit/mod.rs:2116-2118、shader_replace.rs:1653-1655） |
+| T-174 | JAXE_AMD_LOD_FIX opt-in 3 像素程序 LOD dither→s_nop | Jaxe `0a067c250c` | P3 TODO evaluate-first | 未移植；Cache FULL（3 程序键） |
+| T-175 | 体积雾重建历史权重修正（4 程序 Code 规则） | Jaxe `c21cedbc49` | P3 TODO | 未移植；Cache FULL |
+| T-176 | Anti-Lag 2 慢调用守卫（opt-in） | Jaxe `df844438`+`b720fac0`+`23db6dfe` | P4 TODO | 未移植；Cache NONE |
+| T-177 | 新 TDR：p4_4_wave64_emulation_readfirstlane_pair_and_ballot_dedup | 上游 #550 回归（`c3b32ce1`） | P1 DONE（A2 `dc42583c`） | 已修：恢复 pre-#550 wave_base；p4_4 pass；lib 511/2 |
