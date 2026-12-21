@@ -114,6 +114,33 @@ pub fn amd_lod_fix(hash: u64) -> bool {
     lod_fades().iter().any(|&(id, _)| id == hash)
 }
 
+/// Fog reconstruction history-weight edits (`JAXE_FOG_FIX`): `(name, code length, code FNV,
+/// edits)` per affected program. Data in `by_hash/fog_fix.rs`.
+const FOG_FIX: &[(&str, usize, u64, &[Code])] = include!("by_hash/fog_fix.rs");
+
+/// Whether `JAXE_FOG_FIX` asks for the fog history-weight correction (`1` or `history`,
+/// surrounding whitespace ignored; unset or any other value stays off).
+fn fog_fix_asked(value: Option<&str>) -> bool {
+    value.is_some_and(|v| matches!(v.trim(), "1" | "history"))
+}
+
+/// The [`FOG_FIX`] edits for a program whose code has `len` bytes and [`code_key`] `fnv`, when
+/// the opt-in switch is `asked`: on every host, since the edits do not depend on wave width.
+fn fog_history_for(asked: bool, len: usize, fnv: u64) -> &'static [Code] {
+    if !asked {
+        return &[];
+    }
+    FOG_FIX
+        .iter()
+        .find(|entry| entry.1 == len && entry.2 == fnv)
+        .map_or(&[], |entry| entry.3)
+}
+
+fn fog_fix_enabled() -> bool {
+    static ASKED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ASKED.get_or_init(|| fog_fix_asked(std::env::var("JAXE_FOG_FIX").ok().as_deref()))
+}
+
 /// The rules of [`CODE`] for a program's GFX10 code as stored, on this host, in the table's
 /// order: a program may have several, each a stretch of its own.
 fn code_rules(code: &[u8]) -> impl Iterator<Item = &'static Code> {
@@ -122,13 +149,20 @@ fn code_rules(code: &[u8]) -> impl Iterator<Item = &'static Code> {
 
 /// [`code_rules`] of a program whose code has `len` bytes and [`code_key`] `fnv`.
 fn code_rules_for_key(len: usize, fnv: u64) -> impl Iterator<Item = &'static Code> {
-    code_rules_for_key_with(len, fnv, lod_fades())
+    let fog = fog_history_for(fog_fix_enabled(), len, fnv);
+    code_rules_for_key_with(len, fnv, lod_fades(), fog)
 }
 
-fn code_rules_for_key_with(len: usize, fnv: u64, lod: &'static [(u64, Code)]) -> impl Iterator<Item = &'static Code> {
+fn code_rules_for_key_with(
+    len: usize,
+    fnv: u64,
+    lod: &'static [(u64, Code)],
+    fog: &'static [Code],
+) -> impl Iterator<Item = &'static Code> {
     let wave32 = super::host_uses_wave32();
     CODE.iter()
         .chain(lod.iter().map(|(_, code)| code))
+        .chain(fog.iter())
         .filter(move |r| r.every_host || wave32)
         .filter(move |r| r.len == len && r.fnv == fnv)
 }
@@ -153,16 +187,25 @@ pub fn code_key(bytes: &[u8]) -> u64 {
     })
 }
 
-/// Whether `code` matches any entry in [`CODE`] or the active [`LOD_FADES`] (on either wave
-/// width).
+/// Whether `code` matches any entry in [`CODE`] or the active [`LOD_FADES`] or [`FOG_FIX`]
+/// edits (on either wave width).
 pub fn has_code_rule(code: Option<CodeKey>) -> bool {
-    has_code_rule_with(code, lod_fades())
+    let fog = match code {
+        Some((len, fnv)) => fog_history_for(fog_fix_enabled(), len as usize, fnv),
+        None => &[],
+    };
+    has_code_rule_with(code, lod_fades(), fog)
 }
 
-fn has_code_rule_with(code: Option<CodeKey>, lod: &'static [(u64, Code)]) -> bool {
+fn has_code_rule_with(
+    code: Option<CodeKey>,
+    lod: &'static [(u64, Code)],
+    fog: &'static [Code],
+) -> bool {
     let Some((len, fnv)) = code else { return false };
     CODE.iter().any(|r| r.len == len as usize && r.fnv == fnv)
         || lod.iter().any(|(_, r)| r.len == len as usize && r.fnv == fnv)
+        || fog.iter().any(|r| r.len == len as usize && r.fnv == fnv)
 }
 
 /// What is overridden for one program. The default overrides nothing.
@@ -1693,7 +1736,7 @@ mod tests {
         assert!(lod_fades_for(false, true).is_empty());
         assert!(lod_fades_for(true, false).is_empty());
         assert!(lod_fades_for(false, false).is_empty());
-        let selected = |len, fnv| code_rules_for_key_with(len, fnv, on).count();
+        let selected = |len, fnv| code_rules_for_key_with(len, fnv, on, &[]).count();
         let expected = [
             (0x6590_393e_d93f_f071, 4800usize, 0x2456_e1cd_e348_d8f1u64, 0xd4usize),
             (0xb564_0b10_7548_3a54, 5824, 0x11d6_3dd7_2ffa_835f, 0xd4),
@@ -1710,12 +1753,78 @@ mod tests {
             assert_eq!(selected(code.len, code.fnv), 1);
             assert_eq!(selected(code.len + 4, code.fnv), 0);
             assert_eq!(selected(code.len, code.fnv ^ 1), 0);
-            assert!(has_code_rule_with(Some((code.len as u32, code.fnv)), on));
-            assert!(!has_code_rule_with(Some((code.len as u32, code.fnv)), &[]));
+            assert!(has_code_rule_with(Some((code.len as u32, code.fnv)), on, &[]));
+            assert!(!has_code_rule_with(Some((code.len as u32, code.fnv)), &[], &[]));
         }
         // Same mesh, alpha-clipped material: not one of the three programs.
-        assert!(!has_code_rule_with(Some((5056, 0xb889_2794_add4_ae85)), on));
+        assert!(!has_code_rule_with(Some((5056, 0xb889_2794_add4_ae85)), on, &[]));
         assert!(!on.iter().any(|&(id, _)| id == 0x8a53_5182_2b1a_4929));
+    }
+
+    #[test]
+    fn fog_fix_keys_only_the_four_reconstruction_programs_while_opted_in() {
+        assert!(fog_fix_asked(Some("1")));
+        assert!(fog_fix_asked(Some(" history ")));
+        assert!(!fog_fix_asked(Some("0")));
+        assert!(!fog_fix_asked(Some("coords")));
+        assert!(!fog_fix_asked(Some("")));
+        assert!(!fog_fix_asked(None));
+
+        let expected_keys = [
+            ("NO_ALPHA", 16640usize, 0xf0be_87b0_bd37_d69eu64),
+            ("FULL", 18368, 0xdff4_546b_752d_2394),
+            ("HIGH", 18368, 0x0bda_bdf7_e0bd_d6c6),
+            ("LOW", 18368, 0x3bd6_7a16_c32e_dd22),
+        ];
+        let no_alpha_from = [
+            0x25c4, 0x25c8, 0x25dc, 0x25f8, 0x25fc, 0x261c, 0x269c, 0x26a4, 0x26ac, 0x26bc, 0x26c8, 0x26d4, 0x26f0,
+        ];
+        let full_from = [
+            0x2a24, 0x2a28, 0x2a54, 0x2a60, 0x2a74, 0x2a90, 0x2af4, 0x2b00, 0x2b04, 0x2b1c, 0x2b20, 0x2b24, 0x2b44,
+        ];
+        let no_alpha_words = [
+            0x065C_3680, 0x563C_36F2, 0x5650_34F2, 0x0652_3880, 0x564C_38F2, 0x0652_3480, 0x0638_2A80,
+            0x564E_2AF2, 0x063A_2880, 0x5654_28F2, 0x0644_2C80, 0x5656_2CF2, 0x0002_34F0,
+        ];
+        let full_words = [
+            0x0692_4480, 0x568C_44F2, 0x0692_4680, 0x568E_46F2, 0x0692_3C80, 0x5690_3CF2, 0x0686_3880,
+            0x5696_38F2, 0x0646_3480, 0x0684_3680, 0x5694_36F2, 0x568A_34F2, 0x0002_3CF0,
+        ];
+
+        assert_eq!(FOG_FIX.len(), expected_keys.len());
+        for (index, (&(name, len, fnv, edits), &(ename, elen, efnv))) in
+            FOG_FIX.iter().zip(&expected_keys).enumerate()
+        {
+            assert_eq!((name, len, fnv), (ename, elen, efnv));
+            assert_eq!(edits.len(), 13);
+            let shift = if index >= 2 { 0x10 } else { 0 };
+            let (froms, words) = if index == 0 {
+                (&no_alpha_from, &no_alpha_words)
+            } else {
+                (&full_from, &full_words)
+            };
+            for (rule, (&from, &word)) in edits.iter().zip(froms.iter().zip(words.iter())) {
+                assert_eq!((rule.len, rule.fnv), (len, fnv));
+                assert_eq!((rule.from, rule.to), (from + shift, from + shift + 4));
+                assert_eq!(rule.words.len(), 1);
+                assert_eq!(rule.words[0], word);
+                assert!(rule.every_host);
+            }
+            let on = fog_history_for(true, len, fnv);
+            assert_eq!(on.len(), 13);
+            assert!(fog_history_for(false, len, fnv).is_empty());
+            assert!(fog_history_for(true, len + 4, fnv).is_empty());
+            assert!(fog_history_for(true, len, fnv ^ 1).is_empty());
+            let selected = |l: usize, f: u64, fog: &'static [Code]| {
+                code_rules_for_key_with(l, f, &[], fog).count()
+            };
+            assert_eq!(selected(len, fnv, on), 13);
+            assert_eq!(selected(len, fnv, &[]), 0);
+            assert_eq!(selected(len + 4, fnv, on), 0);
+            assert_eq!(selected(len, fnv ^ 1, on), 0);
+            assert!(has_code_rule_with(Some((len as u32, fnv)), &[], on));
+            assert!(!has_code_rule_with(Some((len as u32, fnv)), &[], &[]));
+        }
     }
 
     #[test]
