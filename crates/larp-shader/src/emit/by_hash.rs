@@ -58,6 +58,62 @@ const DEFRAG_SCAN: &[u32] = include!("by_hash/defrag_scan.rs");
 
 const S_NOP: u32 = 0xBF80_0000;
 
+// RX 7900 XT hangs in Jaxe #213 and Clancy #1123. DominickDuh and panvarg
+// isolated the LOD dither test in VIctoryBogdy #199 and #303. These are the
+// three pixel programs at the six recorded stops in Clancy's dive report.
+// Each range starts at v_cmpx_gt_f32 (noise > fade), followed by s_andn2,
+// the all-dead branch, s_wqm and s_and. Leave the incoming live mask intact
+// throughout shading, including the values selected for the MRT exports.
+// Dropping only the final discards could export undefined colours. The
+// separate quad sample mask and other materials on the mesh still apply.
+const fn lod_fade(len: usize, fnv: u64, from: usize) -> Code {
+    Code {
+        len,
+        fnv,
+        from,
+        to: from + 5 * 4,
+        words: &[], // replace_code pads the range with s_nop
+        every_host: true, // both wave sizes on the selected host
+    }
+}
+
+const LOD_FADES: &[(u64, Code)] = &[
+    (
+        0x6590_393e_d93f_f071,
+        lod_fade(4800, 0x2456_e1cd_e348_d8f1, 0xd4),
+    ),
+    (
+        0xb564_0b10_7548_3a54,
+        lod_fade(5824, 0x11d6_3dd7_2ffa_835f, 0xd4),
+    ),
+    (
+        0xd42a_2d8a_9d2c_954a,
+        lod_fade(2240, 0x9843_5f7c_a605_b139, 0x9c),
+    ),
+];
+
+/// Whether `JAXE_AMD_LOD_FIX` asks for the LOD dither bypass (`1`, surrounding whitespace ignored).
+fn lod_fix_asked(value: Option<&str>) -> bool {
+    value.is_some_and(|v| v.trim() == "1")
+}
+
+/// The [`LOD_FADES`] rules that apply on a host: only with the opt-in switch and a Windows AMD or
+/// Intel host (`super::live_quads_host`, the same hosts the dither test runs on).
+fn lod_fades_for(asked: bool, quads_host: bool) -> &'static [(u64, Code)] {
+    if asked && quads_host { LOD_FADES } else { &[] }
+}
+
+fn lod_fades() -> &'static [(u64, Code)] {
+    static ASKED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    let asked = *ASKED.get_or_init(|| lod_fix_asked(std::env::var("JAXE_AMD_LOD_FIX").ok().as_deref()));
+    lod_fades_for(asked, super::live_quads_host())
+}
+
+/// Whether `hash` is one of the three programs whose LOD dither test the opt-in switch bypasses.
+pub fn amd_lod_fix(hash: u64) -> bool {
+    lod_fades().iter().any(|&(id, _)| id == hash)
+}
+
 /// The rules of [`CODE`] for a program's GFX10 code as stored, on this host, in the table's
 /// order: a program may have several, each a stretch of its own.
 fn code_rules(code: &[u8]) -> impl Iterator<Item = &'static Code> {
@@ -66,8 +122,13 @@ fn code_rules(code: &[u8]) -> impl Iterator<Item = &'static Code> {
 
 /// [`code_rules`] of a program whose code has `len` bytes and [`code_key`] `fnv`.
 fn code_rules_for_key(len: usize, fnv: u64) -> impl Iterator<Item = &'static Code> {
+    code_rules_for_key_with(len, fnv, lod_fades())
+}
+
+fn code_rules_for_key_with(len: usize, fnv: u64, lod: &'static [(u64, Code)]) -> impl Iterator<Item = &'static Code> {
     let wave32 = super::host_uses_wave32();
     CODE.iter()
+        .chain(lod.iter().map(|(_, code)| code))
         .filter(move |r| r.every_host || wave32)
         .filter(move |r| r.len == len && r.fnv == fnv)
 }
@@ -92,10 +153,16 @@ pub fn code_key(bytes: &[u8]) -> u64 {
     })
 }
 
-/// Whether `code` matches any entry in [`CODE`] (on either wave width).
+/// Whether `code` matches any entry in [`CODE`] or the active [`LOD_FADES`] (on either wave
+/// width).
 pub fn has_code_rule(code: Option<CodeKey>) -> bool {
+    has_code_rule_with(code, lod_fades())
+}
+
+fn has_code_rule_with(code: Option<CodeKey>, lod: &'static [(u64, Code)]) -> bool {
     let Some((len, fnv)) = code else { return false };
     CODE.iter().any(|r| r.len == len as usize && r.fnv == fnv)
+        || lod.iter().any(|(_, r)| r.len == len as usize && r.fnv == fnv)
 }
 
 /// What is overridden for one program. The default overrides nothing.
@@ -1612,6 +1679,43 @@ mod tests {
         assert_ne!(rules_for(&bvh_xbch), NO_RULES);
         assert_ne!(rules_for(&perm_xbch), NO_RULES);
         assert_ne!(rules_for(&loop_xbch), NO_RULES);
+    }
+
+    #[test]
+    fn lod_fix_keys_only_the_three_exact_programs_on_an_opted_in_quads_host() {
+        assert!(lod_fix_asked(Some("1")));
+        assert!(lod_fix_asked(Some(" 1 ")));
+        assert!(!lod_fix_asked(Some("0")));
+        assert!(!lod_fix_asked(Some("")));
+        assert!(!lod_fix_asked(None));
+        let on = lod_fades_for(true, true);
+        assert_eq!(on.len(), 3);
+        assert!(lod_fades_for(false, true).is_empty());
+        assert!(lod_fades_for(true, false).is_empty());
+        assert!(lod_fades_for(false, false).is_empty());
+        let selected = |len, fnv| code_rules_for_key_with(len, fnv, on).count();
+        let expected = [
+            (0x6590_393e_d93f_f071, 4800usize, 0x2456_e1cd_e348_d8f1u64, 0xd4usize),
+            (0xb564_0b10_7548_3a54, 5824, 0x11d6_3dd7_2ffa_835f, 0xd4),
+            (0xd42a_2d8a_9d2c_954a, 2240, 0x9843_5f7c_a605_b139, 0x9c),
+        ];
+        for ((id, code), &(eid, elen, efnv, efrom)) in on.iter().zip(&expected) {
+            assert_eq!(*id, eid);
+            assert_eq!(code.len, elen);
+            assert_eq!(code.fnv, efnv);
+            assert_eq!(code.from, efrom);
+            assert_eq!(code.to, efrom + 5 * 4);
+            assert!(code.words.is_empty());
+            assert!(code.every_host);
+            assert_eq!(selected(code.len, code.fnv), 1);
+            assert_eq!(selected(code.len + 4, code.fnv), 0);
+            assert_eq!(selected(code.len, code.fnv ^ 1), 0);
+            assert!(has_code_rule_with(Some((code.len as u32, code.fnv)), on));
+            assert!(!has_code_rule_with(Some((code.len as u32, code.fnv)), &[]));
+        }
+        // Same mesh, alpha-clipped material: not one of the three programs.
+        assert!(!has_code_rule_with(Some((5056, 0xb889_2794_add4_ae85)), on));
+        assert!(!on.iter().any(|&(id, _)| id == 0x8a53_5182_2b1a_4929));
     }
 
     #[test]

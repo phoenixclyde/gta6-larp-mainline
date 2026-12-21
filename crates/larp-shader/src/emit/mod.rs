@@ -138,6 +138,11 @@ pub fn program_code_and_facts(c: &Container<'_>) -> (Option<CodeKey>, ProgramFac
 pub fn has_code_rule(code: Option<CodeKey>) -> bool {
     by_hash::has_code_rule(code)
 }
+
+/// Whether `hash` is one of the three programs whose LOD dither bypass `JAXE_AMD_LOD_FIX` selects.
+pub fn amd_lod_fix(hash: u64) -> bool {
+    by_hash::amd_lod_fix(hash)
+}
 pub mod sites;
 mod container;
 mod bary_gs;
