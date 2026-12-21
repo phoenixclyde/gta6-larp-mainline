@@ -109,4 +109,17 @@ impl StaticSampler {
             max_lod,
         }
     }
+
+    /// Decodes the four sampler words for a sampling instruction that
+    /// compares or not. The reduction type is `D3D12_FILTER`'s bits 7-8 (0
+    /// standard, 1 comparison, 2 minimum, 3 maximum): a comparison replaces
+    /// it, as setting 0x80 alone would turn a minimum (0x100) into a
+    /// maximum (0x180).
+    pub fn from_words_for(w: [u32; 4], compares: bool) -> Self {
+        let mut s = Self::from_words(w);
+        if compares {
+            s.filter = s.filter & !0x180 | 0x80;
+        }
+        s
+    }
 }

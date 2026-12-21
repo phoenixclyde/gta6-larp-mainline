@@ -95,3 +95,30 @@ fn the_secondary_bits_leave_every_other_field() {
     let all = StaticSampler::from_words([w0, w1, w2 | 0x3f << 14, w3]);
     assert_eq!(all.mip_lod_bias, -0.0625);
 }
+
+/// Word 2's magnification, minification and mip filters.
+fn filters(mag: u32, min: u32, mip: u32) -> u32 {
+    mag << 20 | min << 22 | mip << 26
+}
+
+#[test]
+fn a_comparison_replaces_the_reduction() {
+    // D3D12_FILTER_MIN_MAG_LINEAR_MIP_POINT (0x14), _MIN_MAG_MIP_LINEAR
+    // (0x15), D3D12_FILTER_ANISOTROPIC (0x55).
+    let kinds = [(filters(1, 1, 1), 0x14), (filters(1, 1, 2), 0x15), (filters(2, 2, 2), 0x55)];
+    // Word 0's reduction (bits 29-30): 0 filtering, 1 minimum, 2
+    // maximum; D3D12: standard 0, minimum 0x100, maximum 0x180.
+    for (reduction, plain) in [(0u32, 0x000), (1, 0x100), (2, 0x180)] {
+        for (w2, low) in kinds {
+            let words = [reduction << 29, 0, w2, 0];
+            assert_eq!(StaticSampler::from_words(words).filter, low | plain);
+            assert_eq!(StaticSampler::from_words_for(words, false).filter, low | plain);
+            // Comparison: D3D12_FILTER_COMPARISON_* (0x80 | low), whatever
+            // the reduction was.
+            assert_eq!(StaticSampler::from_words_for(words, true).filter, low | 0x80, "reduction {reduction}");
+        }
+    }
+    // The point filter compares as D3D12_FILTER_COMPARISON_MIN_MAG_MIP_POINT.
+    assert_eq!(StaticSampler::from_words_for([1 << 29, 0, 0, 0], true).filter, 0x80);
+    assert_eq!(StaticSampler::from_words_for([1 << 29, 0, 0, 0], false).filter, 0x100);
+}
