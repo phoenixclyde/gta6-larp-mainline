@@ -190,7 +190,7 @@ Items to evaluate (most are env-switch style on its larp-amd base):
 | T-159 | 跨 list 深度读布局按提交顺序和解 | 上游 `ffce0345`（#526） | P2（依赖 #414/#476/#409） | has-bug |
 | T-160 | pager 小类预算 exact-fit 修复 | 上游 `173d01ef`（#461） | P3（随 T-151 同批） | pager.rs:1847 |
 | T-161 | LARP_CUBE_ARRAYS opt-in 视修（路灯 cube array 采样） | PANDIK `d35e263899` | P3 evaluate-first，Cache FULL | lower.rs:20578 仍按 cube |
-| T-162 | first-chance 异常日志按地址限流 | PANDIK `414a238e06` | P4，Cache NONE | crash.rs:415-422 无限流 |
+| T-162 | first-chance 异常日志按址限流（每址 3 次全文后计数；`LARP_EXCEPTION_LOG_ALL=1` 恢复） | PANDIK `414a238e06` | P4 DOING（R-48 `c5ee839d`） | 已落码：crash.rs +104/-4 + manifest.rs RUNTIME_ONLY +1（本 fork 无 loader/manifest.rs）；Cache NONE；待重编（D-024） |
 
 - **R-41（2026-12-21，D-048）**：上游 `08d3ea99..21dda7b2cc` 41 提交已**全量 merge** 入 mainline（merge commit `4a0d0e6f`，0 冲突，check+定向测试绿，Cache 仅 #474 PARTIAL）。上表 T-149..T-160（及原 WATCH/SKIP 的 29 项）均随 sync 入树，待重编+单变量车（D-024）；T-161/T-162 为三方 PANDIK 候选仍待评估，不在上游 merge 内。
 
@@ -208,7 +208,7 @@ Items to evaluate (most are env-switch style on its larp-amd base):
 | T-170 | mips Change.done→PieceMasks + 单趟 cpu_mip0 | Aetos `619f7d7bc8` | P2 TODO | 未移植；+240/-20 含 2 测 |
 | T-171 | vmcalls Drop 胶水编掉 + query.rs 空闲免锁 | tequila `1ade8a5a12` | P3 TODO | 未移植 |
 | T-172 | AMD 取反分支重写 pass（LARP_AMD_BRANCHES=0 关） | LumeGX `12c21de3fa`+`021fb4cdf8` | P3 TODO evaluate-first | 未移植；Cache FULL 默认改全部 AMD 翻译 |
-| T-173 | 比较采样器 filter 0x80 替换 reduction 位 | LumeGX `45f73a8264` | P3 TODO | 本树同 bug（emit/mod.rs:2116-2118、shader_replace.rs:1653-1655） |
+| T-173 | 比较采样器 filter 以 0x80 替换 reduction 位（0x180） | LumeGX `45f73a8264` | P3 DOING（R-48 `0693273c`） | 已落码：`from_words_for`（filter & !0x180 \| 0x80）+ emit/mod.rs + shader_replace.rs + 新测；Cache FULL；待重编（D-024）+ 一车 |
 | T-174 | JAXE_AMD_LOD_FIX opt-in 3 像素程序 LOD dither→s_nop | Jaxe `0a067c250c` | P3 TODO evaluate-first | 未移植；Cache FULL（3 程序键） |
 | T-175 | 体积雾重建历史权重修正（4 程序 Code 规则） | Jaxe `c21cedbc49` | P3 TODO | 未移植；Cache FULL |
 | T-176 | Anti-Lag 2 慢调用守卫（opt-in） | Jaxe `df844438`+`b720fac0`+`23db6dfe` | P4 TODO | 未移植；Cache NONE |
