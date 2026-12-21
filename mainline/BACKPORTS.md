@@ -199,10 +199,10 @@ Items to evaluate (most are env-switch style on its larp-amd base):
 
 | T | 事项 | 来源（sha） | 判定 | 本树状态 |
 |---|---|---|---|---|
-| T-164 | 上游 shader 三件套 #550/#575/#566（#550 wave_base 已按 T-177 回退） | 上游 `c3b32ce1`/`ba7841bc`/`2f9219ce` | P1 已入树 DOING（Cache FULL） | 合并解冲突；T-177 回退 #550 wave_base |
-| T-165 | warm-manifest/env 卫生 + fork 缺口 LARP_WINDOW_AT RUNTIME_ONLY | 上游 `c0117af1`/`fbaf0650`/`1498da69` | P2 已入树 DOING | manifest RUNTIME_ONLY；1 行 fork 缺口待补 |
-| T-166 | GPU heap/VRAM 批 #527/#528/#529/#558/#404/#419 | 上游 `46c28d2d`/`94f0f1fb`/`cf6a63f2`/`5c886c0e`/`afdc891c`/`67e46a35` | P2 已入树 DOING | Cache NONE；含 d3d12ma shim |
-| T-167 | CPU/HLE 锁与延迟小项 #536/#548/#541/#552/#555/#524/#567 | 上游 | P2 已入树 DOING | Cache NONE |
+| T-164 | 上游 shader 三件套 #550/#575/#566（#550 wave_base 已按 T-177 回退） | 上游 `c3b32ce1`/`ba7841bc`/`2f9219ce` | P1 已入树 DONE(R-49 过门)（Cache FULL） | 合并解冲突；T-177 回退 #550 wave_base |
+| T-165 | warm-manifest/env 卫生 + fork 缺口 LARP_WINDOW_AT RUNTIME_ONLY | 上游 `c0117af1`/`fbaf0650`/`1498da69` | P2 已入树 DONE(R-49 过门) | manifest RUNTIME_ONLY；1 行 fork 缺口待补 |
+| T-166 | GPU heap/VRAM 批 #527/#528/#529/#558/#404/#419 | 上游 `46c28d2d`/`94f0f1fb`/`cf6a63f2`/`5c886c0e`/`afdc891c`/`67e46a35` | P2 已入树 DONE(R-49 过门) | Cache NONE；含 d3d12ma shim |
+| T-167 | CPU/HLE 锁与延迟小项 #536/#548/#541/#552/#555/#524/#567 | 上游 | P2 已入树 DONE(R-49 过门) | Cache NONE |
 | T-168 | 默认行为观察 #376 subrender 镜像权重 / #563 pool-aim reset | 上游 `c990559e`/`60c8c4b3` | P3 已入树 TODO | Cache NONE；待车观察 |
 | T-169 | watch.rs 无锁读槽（替 SPANS 全局 Mutex） | Aetos `619f7d7bc8` | P2 TODO | 未移植；+231/-6 含 5 测 |
 | T-170 | mips Change.done→PieceMasks + 单趟 cpu_mip0 | Aetos `619f7d7bc8` | P2 TODO | 未移植；+240/-20 含 2 测 |
