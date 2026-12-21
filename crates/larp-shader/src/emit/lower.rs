@@ -1930,7 +1930,6 @@ struct Lower<'a> {
     /// handed to host waves (`wave_base`), and the base made in the entry block.
     halves: Option<u32>,
     wave_base: Option<V>,
-    reservation: Option<(V, V, V)>,
     /// Vertex and mesh outputs holding 16-bit values: row, whether two per
     /// dword, and the row packed after it.
     half_outputs: &'a HashMap<u8, (bool, Option<u8>)>,
@@ -7775,7 +7774,6 @@ impl<'a> Lower<'a> {
             guard_depth: 0,
             halves,
             wave_base: None,
-            reservation: None,
             flat: None,
             mesh_alloc,
             mesh_counts: None,
@@ -8805,13 +8803,7 @@ impl<'a> Lower<'a> {
             return Err(unsupported(0, "a join made after the joins were filled"));
         }
         if LANE_PAIRS.get() {
-            debug_assert!(
-                self.halves.is_none() && self.reservation.is_none(),
-                "halves wave counter reservation cannot coexist with lane_pairs"
-            );
             self.s.pair_lanes(MEETING_MODE).map_err(|w| unsupported(0, w))?;
-        } else if let Some((ptr, old, reserve)) = self.reservation {
-            self.s.m.guard_wave_counter(ptr, old, reserve).map_err(|w| unsupported(0, w))?;
         }
         // (a console wave as two host waves that meet in a loop each lane leaves on its own:
         // [`take_loop_barriers`])
@@ -11088,7 +11080,11 @@ impl<'a> Lower<'a> {
     /// 8 x 8 groups), so each wave takes the next 32 from an LDS counter instead: thread zero
     /// zeroes it, the group meets, each wave's first lane adds 32 and the wave takes what it
     /// found. A partial host wave owns the group's final threads and does not advance the
-    /// counter.
+    /// counter. Branch-free, in the entry block, which every thread runs.
+    ///
+    /// T-177: the lane-0 reservation and the entry split of `guard_wave_counter` that #550
+    /// put here hung the AMD driver (t177-shader-test-tdr-20261221.md); the counter is left
+    /// unguarded.
     fn wave_base(&mut self) -> Option<V> {
         let slot = self.halves?;
         if let Some(v) = self.wave_base {
@@ -11099,6 +11095,8 @@ impl<'a> Lower<'a> {
         let k = self.s.m.i32(slot);
         let ptr = self.s.m.element(e, lds, k);
         let zero = self.s.m.i32(0);
+        self.s.m.store(e, ptr, zero);
+        self.group_sync(e);
         let lane = self.s.op(e, "waveGetLaneIndex", Attr::ReadOnly, i32t, 111, &[]);
         let first = self.s.m.cmp(e, pred::EQ, lane, zero);
         let k32 = self.s.m.i32(32);
@@ -11113,14 +11111,10 @@ impl<'a> Lower<'a> {
         } else {
             None
         };
-        let reserve = partial.map_or(first, |small| {
-            let no = self.s.m.bool(false);
-            self.s.m.select(e, small, no, first)
-        });
-        self.s.m.store(e, ptr, zero);
-        self.group_sync(e);
-        let old = self.s.m.atomic(e, Rmw::Add, ptr, k32);
-        self.reservation = Some((ptr, old, reserve));
+        let add = self.s.m.select(e, first, k32, zero);
+        let add = partial.map_or(add, |small| self.s.m.select(e, small, zero, add));
+        let ptr = self.s.m.element(e, lds, k);
+        let old = self.s.m.atomic(e, Rmw::Add, ptr, add);
         let base = self.s.op(e, "waveReadLaneFirst.i32", Attr::NoUnwind, i32t, 118, &[old]);
         // A partial wave owns the tail even when it reaches the allocator
         // first. Only full waves reserve ranges from the counter; otherwise
@@ -23275,7 +23269,7 @@ pub(in crate::emit) mod int_image_load_tests {
     }
 
     #[test]
-    fn wave_base_guards_reservations_and_assigns_the_partial_tail() {
+    fn wave_base_assigns_full_and_partial_waves_without_guarding_the_counter() {
         for threads in [64, 80] {
             with_compute_lower(|l| {
                 l.s.threads = Some([threads, 1, 1]);
@@ -23283,42 +23277,20 @@ pub(in crate::emit) mod int_image_load_tests {
                 l.halves = Some(0);
                 let base = l.wave_base().unwrap();
                 assert_eq!(l.wave_base(), Some(base));
-                let (ptr, old, reserve) = l.reservation.unwrap();
                 l.s.m.terminate(l.cur, super::Term::Ret);
-                l.s.m.guard_wave_counter(ptr, old, reserve).unwrap();
                 let m = &l.s.m;
                 use crate::emit::bitcode::Op;
                 let has_op = |b: usize, code: i64| m.block_body(b).iter().any(|&i| m.dx_op_code(i) == Some(code));
                 let has_atomic = |b: usize| m.block_body(b).iter().any(|&i| matches!(m.inst_op(i), Op::AtomicRmw(..)));
-                assert_eq!(has_op(0, 116), threads == 80, "partial-wave ballot must stay in entry block");
-                let Some(super::Term::CondBr(_, clear, sync)) = m.term(0) else { panic!("clear branch") };
-                assert!(m.block_body(clear).iter().any(|&i| matches!(m.inst_op(i), Op::Store(p, _) if *p == ptr)));
-                assert!(matches!(m.term(clear), Some(super::Term::Br(b)) if b == sync));
-                assert!(has_op(sync, 80), "sync barrier missing");
-                assert!(!has_op(sync, 116), "ballot moved past leader split");
-                assert!(!has_atomic(0) && !has_atomic(clear) && !has_atomic(sync));
-                let Some(super::Term::CondBr(r, take, join)) = m.term(sync) else { panic!("reserve branch") };
-                assert_eq!(r, reserve);
-                let &[atomic_id] = m.block_body(take) else { panic!("expected single atomic in take block") };
-                let Op::AtomicRmw(super::Rmw::Add, p, step) = m.inst_op(atomic_id) else { panic!("expected AtomicRmw Add") };
-                assert_eq!(*p, ptr);
-                assert_eq!(m.int_k(*step), Some((32, 32)));
-                assert!(matches!(m.term(take), Some(super::Term::Br(b)) if b == join));
-                assert!(!has_atomic(join));
-                let &[old_id] = m.block_phis(join) else { panic!("expected single phi in join block") };
-                assert_eq!(super::V::Inst(old_id), old);
-                let Op::Phi(edges) = m.inst_op(old_id) else { panic!("expected Phi") };
-                assert_eq!(edges.len(), 2);
-                assert_eq!(edges[0].1, sync);
-                assert_eq!(m.int_k(edges[0].0), Some((32, 0)));
-                assert_eq!(edges[1], (super::V::Inst(atomic_id), take));
-                let first_join = m.block_body(join)[0];
-                assert_eq!(m.dx_op_code(first_join), Some(118), "waveReadLaneFirst must follow join");
-                let Op::Call(_, args) = m.inst_op(first_join) else { panic!("expected call") };
-                assert_eq!(args.get(1).copied(), Some(old));
+                assert_eq!(m.block_count(), 1, "the entry block is never split");
+                assert!(m.block_phis(0).is_empty(), "wave_base makes no phis in the entry block");
+                assert_eq!(has_op(0, 116), threads == 80, "partial-wave ballot stays in entry block");
+                assert!(has_op(0, 80), "group barrier missing");
+                assert!(has_op(0, 118), "waveReadLaneFirst stays in entry block");
+                assert!(has_atomic(0), "counter atomic stays in entry block");
                 let text = m.listing();
                 assert_eq!(text.contains("Int(64)"), threads == 80, "{text}");
-                assert_eq!(text.matches("Select(").count(), if threads == 80 { 2 } else { 0 });
+                assert_eq!(text.matches("Select(").count(), if threads == 80 { 3 } else { 1 });
             });
         }
     }

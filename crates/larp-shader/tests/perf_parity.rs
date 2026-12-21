@@ -299,15 +299,15 @@ fn wave32_and_wave64_dxil_parity() {
     // per view and their DXIL grows; the pixel fixtures have no tabled raw
     // view and are unchanged. Regenerated with the t253 fix, not before it.
     // The two split wave64 fixtures include the conditional counter
-    // initialization and lane-zero reservation on 32-lane hosts.
+    // initialization on 32-lane hosts.
     const EXPECTED: &[(&str, usize, &str)] = &[
         ("cs_w32_loop", 2608, "cbfe74d558dc327bd4741ee6f91d80d5b6c4ef48e1deb6c0661fbfc0a70f3786"),
         ("cs_w32_skip_join", 2892, "8265415e8fff082b685a277b176c26ea7b23fabfc84c8e6cf41644154941a396"),
-        ("cs_w64_skip_join_h32", 2940, "d4d90809338ed9a33f432f1d7509907a36132f9dba59bf57718ccf9e89a48778"),
+        ("cs_w64_skip_join_h32", 2836, "2103cba17db25e1e481c0c09176fa6daa327104ae329916f7a003a1e54e55e5e"),
         ("cs_w64_skip_join_h64", 2876, "d3f8f85e94c7e2b4aec63c46eed49679fa1f35f08b922639bbf88cbf825a5ff6"),
         // (`LARP_LOOP_EXIT` / `LARP_JOIN_EDGES` on by default in the AMD package's build)
         if larp_shader::emit::WINDOWS_AMD_DEFAULTS {
-            ("cs_w64_early_out_h32", 2916, "dc459456d40649d0c9b8f435e044f77e3950d8bde278d2769988e2f66932e1bf")
+            ("cs_w64_early_out_h32", 2812, "f5aa96a0715ea07099cb94d01a2bbe61245b53bfb24a0cd7abeec1d559907cc2")
         } else {
             ("cs_w64_early_out_h32", 2916, "5371e91557a986fc3b396afe682c23b259a67e2f67c6b41fd1cf2d192b443ad1")
         },
