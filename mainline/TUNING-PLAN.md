@@ -205,7 +205,7 @@
 ### 0.3 本轮进度（脚本生成，勿手改）
 
 <!-- PROGRESS:START -->
-Last computed: **2026-12-21 20:41** (by `mainline/scripts/plan_status.py`)
+Last computed: **2026-12-21 20:47** (by `mainline/scripts/plan_status.py`)
 
 - 总事项: 177（有效 172，取消 5）
 - 状态: DONE 110 · DOING 17 · NEXT 0 · TODO 27 · BLOCKED 18 · CANCELLED 5
@@ -264,6 +264,7 @@ Last computed: **2026-12-21 20:41** (by `mainline/scripts/plan_status.py`)
 | R-20261221-05 | 2026-12-21 01:38 | 109/158 | 69.0% (加权 73.4%) | R-41 D-048 上游全量 merge 4a0d0e6f（41 提交全取，0 冲突，check rc0，定向测试全绿，fork 差量全保留）；T-151..T-160 并入转 DOING，新增 T-163 DONE；车 P2-7 01:03:54 过门 01:38 world 69.2min med 30.1 0 fault；总账 163 DONE109/DOING14/TODO16/BLOCKED19/CANCELLED5 → 69.0%/73.4% |
 | R-20261221-06 | 2026-12-21 01:42 | 109/158 | 69.0% (加权 73.1%) | R-42 依机主令优雅停车 P2-7（01:39:39 WM_CLOSE）：world 70.95min 过门、409 样本 median 30.1（过门后 33.7）、0 fault、0 ERROR/AV/TDR；user.ps1 还原 B4，car_gate pre READY 0 diff；GPU-Z 停/监控退/归档；T-148 DOING→TODO（未复发弱证据）；总账 163 DONE109/DOING13/TODO17/BLOCKED19/CANCELLED5 → 69.0%/73.1% |
 | R-20261221-07 | 2026-12-21 20:41 | 110/172 | 64.0% (加权 68.9%) | R-43 二轮 watch（上游 21dda7b2cc→ba7841bca4 +31；三方 +306）；全量 merge bbb81966（0 冲突+2 人工解，Cache FULL 3，check rc0）；新回归 T-177（p4_4_readfirstlane TDR 0x887A0006，#550 wave_base）定位→A2 修复 dc42583c（pre-#550 wave_base 恢复；lib 511/2 既知 WARP，p4_4 pass，perf_parity 1/1）；T-116 BLOCKED→TODO（LARP_NATIVE_COMPUTE_QUEUE）；新增 T-164..T-177；总账 177 DONE110/DOING17/TODO27/BLOCKED18/CANCELLED5 → 64.0%/68.9% |
+| R-20261221-08 | 2026-12-21 20:47 | 110/172 | 64.0% (加权 68.9%) | R-44 统筹重编+发车：B5 D64D77A2（36,698,112B，HEAD 3e9630bf=上游72提交+T-177 A2；Cache FULL；pre READY/post PASS）；车 P2-8 PID 19032 20:45:56 发车，watch+fps+GPU-Z 后台，冷编译中；总账 177 DONE110/DOING17/TODO27/BLOCKED18/CANCELLED5 → 64.0%/68.9% |
 <!-- HISTORY:END -->
 
 ### 0.5 总账（唯一台账，按编号）
