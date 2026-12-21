@@ -1,9 +1,9 @@
 {
-  "generated": "2026-12-20T16:35:44Z",
+  "generated": "2026-12-21T07:17:05Z",
   "repos": {
     "JaxeMaster/Jaxe": {
       "branch": "main",
-      "head": "a9d6386295b56e3d8d47cfe08fba11c58d518a90",
+      "head": "f5d13d7d46d89185abe79e8f6e307b1c75626aaa",
       "name": "JaxeMaster/Jaxe"
     },
     "LadrilloEnBici/Allan": {
@@ -13,7 +13,7 @@
     },
     "VGLALALA/vodka-rdna": {
       "branch": "main",
-      "head": "bcc6cc1b38b45ac727ff074632a1eade11641b05",
+      "head": "d1d41b3c473be35acbacfb80e9831b65f4d375f6",
       "name": "VGLALALA/vodka-rdna"
     },
     "VictoryX-dev/Revive": {
@@ -28,7 +28,7 @@
     },
     "apxllxz/Aetos": {
       "branch": "main",
-      "head": "afc0881be6ca9e06ce85476c6e0e734d60facab4",
+      "head": "619f7d7bc8a196cb1490b9d77deaa99bba97afc1",
       "name": "apxllxz/Aetos"
     },
     "fabionfsc/sixseven": {
@@ -38,17 +38,17 @@
     },
     "gabztoo/LumeGX-RDNA1": {
       "branch": "main",
-      "head": "99732c053d0c77e6cbf28aa3eec155f3c5df7f81",
+      "head": "05128a6d5e04fbdf0e97a225106c1be503ae6f57",
       "name": "gabztoo/LumeGX-RDNA1"
     },
     "larp-more-better/larp-more-better": {
       "branch": "main",
-      "head": "2f3d9c9ab3c6af724f3d23e44dde966cf5559955",
+      "head": "b72e757d06fc753f4b14d074ceba1b18c1233a79",
       "name": "larp-more-better/larp-more-better"
     },
     "recompdev/tequila": {
       "branch": "main",
-      "head": "5ec53af67f166917ccd16bb06745c76b878afcf6",
+      "head": "b24b3df8021749b280ef3bd9b062e6afbb37877d",
       "name": "recompdev/tequila"
     },
     "sanzaru-js/BedLarp": {
