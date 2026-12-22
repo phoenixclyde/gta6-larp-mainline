@@ -95,6 +95,8 @@ use crate::host::HostList;
 // D3D12_BARRIER_SYNC bits.
 pub(crate) const SYNC_NONE: u32 = 0;
 pub(crate) const SYNC_ALL: u32 = 0x1;
+const SYNC_VERTEX_SHADING: u32 = 0x8;
+const SYNC_PIXEL_SHADING: u32 = 0x10;
 const SYNC_DEPTH_STENCIL: u32 = 0x20;
 const SYNC_COMPUTE_SHADING: u32 = 0x80;
 pub(crate) const SYNC_COPY: u32 = 0x200;
@@ -1779,6 +1781,72 @@ pub(crate) fn window_fence_enabled() -> bool {
         tracing::info!(on, "distant window mask: barrier before its indirect draws (LARP_WINDOW_BARRIER)");
         on
     })
+}
+
+/// The mesh and pixel programs of the title's cable mesh pair (Jaxe `e758b81ca2`,
+/// #351, GPL-3.0; adapted from BoogieWoogie23's `skuza-oss/vodka#3683`,
+/// `68947162af2a`).
+const CABLE_MESH: &str = "38ad582f523fd7cf";
+const CABLE_PIXEL: &str = "d42a2d8a9d2c954a";
+
+/// Whether `LARP_CABLE_BARRIER` asks for [`cable_wait`]'s global barrier: `1`,
+/// `on`, `true` or `yes` (case and surrounding whitespace ignored) enable;
+/// unset, empty or any other value leave it off. Opt-in: Jaxe marks the barrier
+/// experimental and says it may lower FPS.
+fn cable_barrier_asked(value: Option<&str>) -> bool {
+    value.is_some_and(|v| {
+        let v = v.trim();
+        ["1", "on", "true", "yes"].iter().any(|on| v.eq_ignore_ascii_case(on))
+    })
+}
+
+/// Whether [`cable_wait`]'s switch is on (`LARP_CABLE_BARRIER`), read once.
+/// Off unless asked. Adapted from Jaxe `e758b81ca2` (GPL-3.0).
+#[cold]
+pub(crate) fn cable_barrier_enabled() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = cable_barrier_asked(std::env::var("LARP_CABLE_BARRIER").ok().as_deref());
+        tracing::info!(on, "cable mesh pair: global barrier before its draws (LARP_CABLE_BARRIER)");
+        on
+    })
+}
+
+/// The barrier a draw with program hashes `programs` gets from [`cable_wait`]:
+/// only when `enabled` and the draw's programs are exactly the cable mesh and
+/// pixel programs (either order, and no third). A barrier between mesh calls
+/// cannot separate records inside a single `ExecuteIndirect`, so this one is
+/// recorded ahead of the draw. Adapted from Jaxe `e758b81ca2` (GPL-3.0).
+fn cable_barrier<'a>(enabled: bool, mut programs: impl Iterator<Item = &'a str>) -> Option<Global> {
+    if !enabled {
+        return None;
+    }
+    match (programs.next()?, programs.next()?, programs.next()) {
+        (CABLE_MESH, CABLE_PIXEL, None) | (CABLE_PIXEL, CABLE_MESH, None) => {}
+        _ => return None,
+    }
+    let stages = SYNC_VERTEX_SHADING | SYNC_PIXEL_SHADING;
+    Some(Global { sync: [stages; 2], access: [ACCESS_UNORDERED_ACCESS; 2] })
+}
+
+/// Ahead of a draw whose programs are exactly the cable mesh and pixel pair
+/// (`LARP_CABLE_BARRIER`): records one global barrier from vertex and pixel
+/// shading unordered access to the same, so earlier vertex and pixel
+/// unordered-access work is done before the draw's. Returns whether it recorded
+/// one. Adapted from Jaxe `e758b81ca2` (GPL-3.0; BoogieWoogie23's
+/// `skuza-oss/vodka#3683`, `68947162af2a`).
+pub(crate) fn cable_wait<'a>(list: &HostList, programs: impl Iterator<Item = &'a str>) -> bool {
+    let Some(order) = cable_barrier(cable_barrier_enabled(), programs) else {
+        return false;
+    };
+    flush(list);
+    list.noted_barrier();
+    #[cfg(feature = "diagnostics")]
+    list.note_op(|| format!("wait (ours, before the cable mesh pair's draw): global {}", order.text()));
+    record(&list.list7, &[order], &[]);
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| tracing::info!("LARP_CABLE_BARRIER: ordered the cable mesh pair's draw on the GPU"));
+    true
 }
 
 /// The title's compute program that sums the auto-exposure histograms: 15 groups adding
@@ -5232,5 +5300,38 @@ mod tests {
         assert!(order.orders_indirect() && order.global_takes());
         assert_eq!(order.sync, [SYNC_COMPUTE_SHADING, SYNC_EXECUTE_INDIRECT | SYNC_ALL_SHADING]);
         assert_eq!(order.access, [ACCESS_UNORDERED_ACCESS, ACCESS_INDIRECT_ARGUMENT | ACCESS_SHADER_RESOURCE]);
+    }
+
+    #[test]
+    fn cable_barrier_orders_both_shading_stages_only_when_requested() {
+        const CABLE: [&str; 2] = [CABLE_MESH, CABLE_PIXEL];
+        assert_eq!(cable_barrier(false, CABLE.into_iter()), None);
+        for other in [
+            [CABLE[0], "1111111111111111"],
+            ["1111111111111111", CABLE[1]],
+            ["1111111111111111", "2222222222222222"],
+        ] {
+            assert_eq!(cable_barrier(true, other.into_iter()), None);
+        }
+        // One program alone, or the pair with a third, is not the cable pair.
+        assert_eq!(cable_barrier(true, [CABLE[0]].into_iter()), None);
+        assert_eq!(cable_barrier(true, [CABLE[0], CABLE[1], "1111111111111111"].into_iter()), None);
+        for programs in [CABLE, [CABLE[1], CABLE[0]]] {
+            let order = cable_barrier(true, programs.into_iter()).expect("missing cable draw barrier");
+            assert_eq!(order.sync, [SYNC_VERTEX_SHADING | SYNC_PIXEL_SHADING; 2]);
+            assert_eq!(order.access, [ACCESS_UNORDERED_ACCESS; 2]);
+            assert!(order.global_takes() && order.known());
+            assert!(!order.orders_indirect());
+        }
+    }
+
+    #[test]
+    fn cable_barrier_switch_words_are_opt_in() {
+        for on in ["1", "on", " ON ", "true", "Yes"] {
+            assert!(cable_barrier_asked(Some(on)), "{on:?}");
+        }
+        for off in [None, Some(""), Some("0"), Some("off"), Some("false"), Some("no"), Some("2"), Some("cable")] {
+            assert!(!cable_barrier_asked(off), "{off:?}");
+        }
     }
 }

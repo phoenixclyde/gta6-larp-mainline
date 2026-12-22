@@ -290,6 +290,9 @@ const RUNTIME_ONLY: &[&str] = &[
     // `window_fence_enabled`): ordering only; no pipeline's description or
     // translation follows from it.
     "LARP_WINDOW_BARRIER",
+    // The barrier ahead of the cable mesh pair's draw (`barriers` `cable_wait`):
+    // ordering only; no pipeline's description or translation follows from it.
+    "LARP_CABLE_BARRIER",
     // Whether the driver's sleep runs before a game tick (`reflex`
     // `sleep_enabled`): when the CPU starts a frame, read nowhere else.
     "LARP_REFLEX_SLEEP",
@@ -1548,6 +1551,8 @@ mod tests {
             ("LARP_HAIR_TABLES", "1"),
             ("LARP_WINDOW_BARRIER", "0"),
             ("LARP_WINDOW_BARRIER", "1"),
+            ("LARP_CABLE_BARRIER", "0"),
+            ("LARP_CABLE_BARRIER", "1"),
             ("LARP_TRACY_FINE", "1"),
             ("LARP_TRACY_WAIT", "10"),
             ("LARP_ZONE_TRACE", "frames.jsonl"),
@@ -1632,6 +1637,7 @@ mod tests {
             "LARP_TEX_CONSOLIDATE_2",
             "LARP_HAIR_TABLES_2",
             "LARP_WINDOW_BARRIER_2",
+            "LARP_CABLE_BARRIER_2",
             "LARP_ALIAS_HEAP_MAX_MB_2",
             "LARP_SAFE_MODE",
         ] {
@@ -1762,6 +1768,7 @@ mod tests {
             ("LARP_TEX_CONSOLIDATE", "1"),
             ("LARP_HAIR_TABLES", "1"),
             ("LARP_WINDOW_BARRIER", "1"),
+            ("LARP_CABLE_BARRIER", "1"),
             ("LARP_ALIAS_HEAP_MAX_MB", "512"),
             ("LARP_ALIAS_HEAP_MAX_MB", "0"),
             ("LARP_SWEEP_SETTLE", "1"),
@@ -2003,6 +2010,8 @@ mod tests {
         assert!(!affects_blobs(OsStr::new("LARP_HAIR_TABLES")));
         assert!(RUNTIME_ONLY.contains(&"LARP_WINDOW_BARRIER"));
         assert!(!affects_blobs(OsStr::new("LARP_WINDOW_BARRIER")));
+        assert!(RUNTIME_ONLY.contains(&"LARP_CABLE_BARRIER"));
+        assert!(!affects_blobs(OsStr::new("LARP_CABLE_BARRIER")));
         assert!(RUNTIME_ONLY.contains(&"LARP_ALIAS_HEAP_MAX_MB"));
         assert!(!affects_blobs(OsStr::new("LARP_ALIAS_HEAP_MAX_MB")));
         let inputs = larp_shader::SWITCHES.iter().copied().chain(["LARP_SHADER_REPLACE", "LARP_PIPELINE_BLOBS"]);

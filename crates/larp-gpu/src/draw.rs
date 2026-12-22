@@ -5571,6 +5571,12 @@ impl State {
             (&self.target_handles, self.depth_handle).hash(&mut key);
             crate::barriers::drawn(list, key.finish());
         }
+        // Shared by direct mesh dispatches (`dispatch_mesh`) and indirect mesh
+        // executions (`execute_indirect`): the cable mesh pair's global barrier
+        // ahead of its draw, only while `LARP_CABLE_BARRIER` asks for it.
+        if mesh {
+            crate::barriers::cable_wait(list, p.stages.iter().map(|s| s.shader.hash.as_str()));
+        }
         Prepare::Ready
     }
 
