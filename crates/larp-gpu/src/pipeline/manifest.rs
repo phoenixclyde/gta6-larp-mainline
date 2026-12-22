@@ -275,6 +275,10 @@ const RUNTIME_ONLY: &[&str] = &[
     // the wait before Present; no pipeline's description or translation
     // follows from it.
     "LARP_FRAME_PACING",
+    // Near-empty texture heap consolidation (`mips` `compact`): which heap
+    // a host texture lives in; no pipeline's description or translation
+    // follows from it.
+    "LARP_TEX_CONSOLIDATE",
     // Whether the driver's sleep runs before a game tick (`reflex`
     // `sleep_enabled`): when the CPU starts a frame, read nowhere else.
     "LARP_REFLEX_SLEEP",
@@ -1527,6 +1531,8 @@ mod tests {
             ("LARP_DIAG_CHECKS", "1"),
             ("LARP_FRAME_PACING", "0"),
             ("LARP_FRAME_PACING", "1"),
+            ("LARP_TEX_CONSOLIDATE", "0"),
+            ("LARP_TEX_CONSOLIDATE", "1"),
             ("LARP_TRACY_FINE", "1"),
             ("LARP_TRACY_WAIT", "10"),
             ("LARP_ZONE_TRACE", "frames.jsonl"),
@@ -1606,6 +1612,7 @@ mod tests {
             "LARP_SKIP_INTRO_2",
             "LARP_VRAM_RESERVE_2",
             "LARP_FRAME_PACING_2",
+            "LARP_TEX_CONSOLIDATE_2",
             "LARP_SAFE_MODE",
         ] {
             let mut changed = base.clone();
@@ -1732,6 +1739,7 @@ mod tests {
             ("LARP_SWAP_BUFFERS", "3"),
             ("LARP_EVEN_PACING", "1"),
             ("LARP_FRAME_PACING", "1"),
+            ("LARP_TEX_CONSOLIDATE", "1"),
             ("LARP_SWEEP_SETTLE", "1"),
             ("LARP_INLINE_SMALL_COPIES", "1"),
             ("LARP_UMA_SINGLE_COPY", "1"),
@@ -1965,6 +1973,8 @@ mod tests {
         assert!(!affects_blobs(OsStr::new("LARP_RECORD_PEER_SKIP")));
         assert!(RUNTIME_ONLY.contains(&"LARP_FRAME_PACING"));
         assert!(!affects_blobs(OsStr::new("LARP_FRAME_PACING")));
+        assert!(RUNTIME_ONLY.contains(&"LARP_TEX_CONSOLIDATE"));
+        assert!(!affects_blobs(OsStr::new("LARP_TEX_CONSOLIDATE")));
         let inputs = larp_shader::SWITCHES.iter().copied().chain(["LARP_SHADER_REPLACE", "LARP_PIPELINE_BLOBS"]);
         for input in inputs {
             assert!(affects_blobs(OsStr::new(input)), "{input} is left out of the identity");
@@ -2050,6 +2060,18 @@ mod tests {
             let mut tuned = base.clone();
             tuned.env.extend(blob_env([(OsString::from("LARP_FRAME_PACING"), OsString::from(val))].into_iter()));
             let entries = decode(&bytes, &tuned.identity()).expect("LARP_FRAME_PACING invalidated the manifest");
+            assert_eq!(entries.get(&name(1)), Some(&([4u8; SCOPE], name(2))));
+        }
+    }
+
+    #[test]
+    fn tex_consolidate_switch_preserves_the_warm_manifest() {
+        let base = parts();
+        let bytes = encode(&base.identity(), vec![(name(1), [4u8; SCOPE], name(2))]);
+        for val in ["0", "1", "on", "true"] {
+            let mut tuned = base.clone();
+            tuned.env.extend(blob_env([(OsString::from("LARP_TEX_CONSOLIDATE"), OsString::from(val))].into_iter()));
+            let entries = decode(&bytes, &tuned.identity()).expect("LARP_TEX_CONSOLIDATE invalidated the manifest");
             assert_eq!(entries.get(&name(1)), Some(&([4u8; SCOPE], name(2))));
         }
     }

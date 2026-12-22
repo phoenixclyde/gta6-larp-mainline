@@ -474,6 +474,9 @@ pub(crate) struct Hosted {
     /// it: the shader-read state ([`SHADER_READ`]); with a copy source too
     /// for a loaded handle's texture ([`Hosted::for_loaded`]).
     rest: D3D12_RESOURCE_STATES,
+    /// The heap its texture lies in, where its textures may move
+    /// (`crate::texheap::heap_of`); else 0. Adapted from Darner bfa34126db (GPL-3.0).
+    heap: AtomicU64,
     /// The host views made of it (their words), each with the number of
     /// the last submission started when it was made ([`view_age`]).
     viewed: Mutex<Vec<([u32; 10], ViewNote)>>,
@@ -648,6 +651,7 @@ impl Hosted {
             left: AtomicBool::new(false),
             entries: Default::default(),
             rest: SHADER_READ,
+            heap: AtomicU64::new(0),
             viewed: Mutex::new(Vec::new()),
             first_view: OnceLock::new(),
             #[cfg(feature = "diagnostics")]
@@ -720,6 +724,65 @@ impl Hosted {
     /// The state each drain leaves it in ([`Hosted::rest`]).
     pub(crate) fn rest(&self) -> D3D12_RESOURCE_STATES {
         self.rest
+    }
+
+    /// The heap its texture lies in, where textures may move (`crate::texheap::heap_of`); else 0.
+    /// Adapted from Darner bfa34126db (GPL-3.0).
+    pub(crate) fn heap(&self) -> u64 {
+        self.heap.load(Relaxed)
+    }
+
+    /// Its copies are behind every list: what is in it is on the card for any copy out of it, and
+    /// no copy into it waits. Adapted from Darner bfa34126db (GPL-3.0).
+    pub(crate) fn copies_settled(&self) -> bool {
+        self.copied_before_any_reader() && self.queued.load(Relaxed) == 0
+    }
+
+    /// This one's successor in `texture` (`bytes` on the card, in the copy-destination state,
+    /// `crate::texheap::relocate`): the same description and resting state, made already, never
+    /// drained. `crate::mips` `compact` copies every level into it. Adapted from Darner bfa34126db
+    /// (GPL-3.0).
+    pub(crate) fn moved(&self, texture: ID3D12Resource, bytes: u64) -> Arc<Hosted> {
+        let heap = crate::texheap::heap_of(&texture);
+        let placement = crate::texheap::Placement::of(&texture);
+        self.count_made(bytes, None);
+        let moved = Hosted {
+            desc: self.desc,
+            title: self.title,
+            made: OnceLock::from(Some((texture, bytes))),
+            making: HostedMaking::default(),
+            ahead: OnceLock::new(),
+            kind: self.kind,
+            ready: AtomicBool::new(false),
+            sent: AtomicU64::new(0),
+            placement: OnceLock::new(),
+            #[cfg(test)]
+            on_drop: None,
+            queued: Default::default(),
+            left: AtomicBool::new(false),
+            entries: Default::default(),
+            rest: self.rest,
+            heap: AtomicU64::new(heap),
+            viewed: Mutex::new(Vec::new()),
+            first_view: OnceLock::new(),
+            #[cfg(feature = "diagnostics")]
+            present: std::sync::atomic::AtomicU32::new(self.present.load(Relaxed)),
+        };
+        if let Some(placement) = placement {
+            let _ = moved.placement.set(placement);
+        }
+        Arc::new(moved)
+    }
+
+    /// One never made, in `heap`; `settled`: its copies are behind every list. For the tests of
+    /// `crate::mips` `compact`. Adapted from Darner bfa34126db (GPL-3.0).
+    #[cfg(test)]
+    pub(crate) fn for_test(heap: u64, settled: bool) -> Arc<Hosted> {
+        let hosted = Hosted::described(D3D12_RESOURCE_DESC::default(), [0; 14], MIP_HANDLE);
+        hosted.heap.store(heap, Relaxed);
+        hosted.ready.store(settled, Relaxed);
+        hosted.sent.store(u64::from(settled), Relaxed);
+        Arc::new(hosted)
     }
 
     /// The host's description of it.
@@ -801,6 +864,9 @@ impl Hosted {
             None
         };
         self.count_made(bytes, maker);
+        if self.kind == MIP_HANDLE {
+            self.heap.store(crate::texheap::heap_of(&texture), Relaxed);
+        }
         let _ = self.made.set(Some((texture, bytes)));
         self.made
             .get()

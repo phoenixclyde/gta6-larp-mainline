@@ -43,3 +43,7 @@ Leaving bytes remain allocated until Free. No resource is relocated.
 ## Keeping empty blocks is a switch
 
 `Allocator::LarpSetKeepEmptyBlocks` (per allocator, off by default; `larp_d3d12ma_set_keep_empty` in `shim.cpp`) turns the behaviour above on. The layer turns it on for an Intel adapter only. Off, `BlockVector::Free` is upstream's: at most one completely empty block, the others deleted as they empty or when the budget is exceeded.
+
+## Texture consolidation queries
+
+For `larp_gpu::mips::compact` (adapted from Darner `bfa34126db`, GPL-3.0; LarpCity pull request 5691 as Vodka has it): `Pool::LarpCompactList` lists the blocks a moved texture may leave (at most `most` thousandths full, not draining, not empty, not wholly retiring) as `[heap, taken]` pairs, with the free bytes of the other blocks it may go into; `Pool::LarpHeapOf` gives one block's occupied bytes and whether a moved texture may be placed in it. `shim.cpp` adds `larp_d3d12ma_heap_of`, `larp_d3d12ma_compact_sparse` and `larp_d3d12ma_relocate` over them; no block is created for a relocation (`ALLOCATION_FLAG_NEVER_ALLOCATE`).

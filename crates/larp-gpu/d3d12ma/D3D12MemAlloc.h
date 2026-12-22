@@ -1048,6 +1048,14 @@ public:
     void LarpState(UINT64* revision, UINT64* pending, UINT64* draining, UINT64* blocks, UINT64* taken);
     BOOL LarpSparse(UINT64 revision, UINT64 most, UINT64* pairs, UINT64 capacity, UINT64* count);
     BOOL LarpDrain(UINT64 heap, UINT64 taken);
+    // larp: for texture consolidation (`larp_gpu::mips::compact`): the blocks that hold at most
+    // `most` thousandths of their size and a moved texture may leave, as [heap, taken] pairs (least
+    // occupied first is the caller's sort), and the free bytes of the other blocks a moved texture
+    // may go into. Adapted from Darner bfa34126db (GPL-3.0).
+    BOOL LarpCompactList(UINT64 most, UINT64* pairs, UINT64 capacity, UINT64* count, UINT64* free);
+    // larp: the block with heap id `heap`, if the pool holds one: its occupied bytes, and whether a
+    // moved texture may be placed in it (not draining, not empty, not wholly retiring).
+    BOOL LarpHeapOf(UINT64 heap, UINT64* taken, BOOL* usable);
 
     /** \brief larp: when (`GetTickCount64()`, ms) the block that has been completely empty the
     longest became empty. FALSE if the pool holds no empty block. */

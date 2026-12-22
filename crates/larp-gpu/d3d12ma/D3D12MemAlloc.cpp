@@ -5858,6 +5858,9 @@ public:
     void LarpState(UINT64* revision, UINT64* pending, UINT64* draining, UINT64* blocks, UINT64* taken);
     bool LarpSparse(UINT64 revision, UINT64 most, UINT64* pairs, UINT64 capacity, UINT64* count);
     bool LarpDrain(UINT64 heap, UINT64 taken);
+    // larp: texture consolidation (`larp_gpu::mips::compact`; adapted from Darner bfa34126db, GPL-3.0).
+    bool LarpCompactList(UINT64 most, UINT64* pairs, UINT64 capacity, UINT64* count, UINT64* free);
+    bool LarpHeapOf(UINT64 heap, UINT64* taken, BOOL* usable);
     void LarpLeaving(Allocation* piece);
     void LarpReturned(Allocation* piece, NormalBlock* block);
     // larp: when the block that has been empty the longest became empty, false if there is none.
@@ -9034,6 +9037,59 @@ bool BlockVector::LarpDrain(UINT64 heap, UINT64 taken)
     return false;
 }
 
+// larp: the blocks of the pool a moved texture may leave: not draining, not empty, taken * 1000 <=
+// size * most and not wholly retiring; least occupied first is the caller's sort. The free bytes of
+// the other blocks a moved texture may go into (not draining, not wholly retiring). For
+// `larp_gpu::mips::compact`, adapted from Darner bfa34126db (GPL-3.0).
+bool BlockVector::LarpCompactList(UINT64 most, UINT64* pairs, UINT64 capacity, UINT64* count, UINT64* free)
+{
+    MutexLockRead lock(m_Mutex, m_hAllocator->UseMutex());
+    *count = 0;
+    *free = 0;
+    for (size_t i = 0; i < m_Blocks.size(); ++i)
+    {
+        NormalBlock* block = m_Blocks[i];
+        if (block->m_LarpDraining) continue;
+        const UINT64 size = block->GetSize();
+        const UINT64 taken = size - block->m_pMetadata->GetSumFreeSize();
+        if (taken == 0) continue;
+        const bool whollyRetiring = block->m_LarpRetiring >= taken;
+        if (!whollyRetiring && taken * 1000 <= size * most)
+        {
+            if (*count < capacity)
+            {
+                pairs[2 * *count] = reinterpret_cast<UINT64>(block->GetHeap());
+                pairs[2 * *count + 1] = taken;
+            }
+            ++*count;
+        }
+        else if (!whollyRetiring)
+        {
+            *free += size - taken;
+        }
+    }
+    if (*count > capacity) *count = capacity;
+    return true;
+}
+
+bool BlockVector::LarpHeapOf(UINT64 heap, UINT64* taken, BOOL* usable)
+{
+    MutexLockRead lock(m_Mutex, m_hAllocator->UseMutex());
+    *taken = 0;
+    *usable = FALSE;
+    for (size_t i = 0; i < m_Blocks.size(); ++i)
+    {
+        NormalBlock* block = m_Blocks[i];
+        if (reinterpret_cast<UINT64>(block->GetHeap()) != heap) continue;
+        const UINT64 size = block->GetSize();
+        const UINT64 used = size - block->m_pMetadata->GetSumFreeSize();
+        *taken = used;
+        *usable = used != 0 && !block->m_LarpDraining && block->m_LarpRetiring < used;
+        return true;
+    }
+    return false;
+}
+
 size_t BlockVector::GetEmptyBlockCount()
 {
     MutexLockRead lock(m_Mutex, m_hAllocator->UseMutex());
@@ -10433,6 +10489,16 @@ BOOL Pool::LarpSparse(UINT64 revision, UINT64 most, UINT64* pairs, UINT64 capaci
 BOOL Pool::LarpDrain(UINT64 heap, UINT64 taken)
 {
     return m_Pimpl->GetBlockVector()->LarpDrain(heap, taken);
+}
+
+BOOL Pool::LarpCompactList(UINT64 most, UINT64* pairs, UINT64 capacity, UINT64* count, UINT64* free)
+{
+    return m_Pimpl->GetBlockVector()->LarpCompactList(most, pairs, capacity, count, free);
+}
+
+BOOL Pool::LarpHeapOf(UINT64 heap, UINT64* taken, BOOL* usable)
+{
+    return m_Pimpl->GetBlockVector()->LarpHeapOf(heap, taken, usable);
 }
 
 size_t Pool::GetEmptyBlockCount()

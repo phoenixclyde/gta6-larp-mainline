@@ -2069,7 +2069,11 @@ const DRIVER_REFUSED: usize = 12;
 /// Texture-heap growth requests refused by the card budget, and their bytes.
 const TEXHEAP_GROWTH_REFUSED: usize = 13;
 const TEXHEAP_GROWTH_REFUSED_BYTES: usize = 14;
-const COUNTS: usize = 15;
+/// Textures moved out of nearly empty heaps (`crate::mips` `compact`), and their bytes. Adapted
+/// from Darner bfa34126db (GPL-3.0).
+pub(crate) const MOVED: usize = 15;
+pub(crate) const MOVED_BYTES: usize = 16;
+const COUNTS: usize = 17;
 
 /// A failed attempt, separate from a skipped candidate or a cache hit.
 #[derive(Clone, Copy)]
@@ -2244,7 +2248,8 @@ fn since_line(c: &[u64; COUNTS]) -> String {
         "since the last line: {} of {} looks over the target, {} kept textures dropped for it ({} MB) and {} for the \
          kept side's ceiling ({} MB), {} textures placed in a heap made past the target, {} given a heap of their own; \
          of {} streamed textures placed {} on 4 KiB, {} MB less than at 64 KiB; {} heap drains rejected, \
-         {} host texture requests refused; {} texture-heap growth requests refused ({} MB requested)",
+         {} host texture requests refused; {} texture-heap growth requests refused ({} MB requested); \
+         {} moved out of nearly empty heaps ({} MB)",
         c[LOOKS_OVER],
         c[LOOKS],
         c[KEPT_DROPPED],
@@ -2260,6 +2265,8 @@ fn since_line(c: &[u64; COUNTS]) -> String {
         c[DRIVER_REFUSED],
         c[TEXHEAP_GROWTH_REFUSED],
         mb(c[TEXHEAP_GROWTH_REFUSED_BYTES]),
+        c[MOVED],
+        mb(c[MOVED_BYTES]),
     )
 }
 
@@ -2310,7 +2317,7 @@ mod tests {
         assert_eq!((s.local.system, s.local.budget, s.local.used), (12 * GB, 8 * GB, 6 * GB));
         assert_eq!((s.non_local_budget, s.non_local_used), (10 * GB, 9 * GB));
         assert_eq!(s.local.target(), 7936 * MB);
-        let counts = [17, 4, 5, 6 * MB, 7, 8, 19, 10, 11 * MB, 12, 13 * MB, 14, 15, 16, 17 * MB];
+        let counts = [17, 4, 5, 6 * MB, 7, 8, 19, 10, 11 * MB, 12, 13 * MB, 14, 15, 16, 17 * MB, 18, 19 * MB];
         assert_eq!(
             format_budget_line(s, "cache 0", "; heaps", counts, [3, 1, 2, 0, 0]),
             "; the card's budget: target 7936 of a budget of 8192 (--card-budget), the use under it by 1792; \
@@ -2318,7 +2325,8 @@ mod tests {
              4 of 17 looks over the target, 5 kept textures dropped for it (6 MB) and 12 for the kept side's \
              ceiling (13 MB), 7 textures placed in a heap made past the target, 8 given a heap of their own; \
              of 19 streamed textures placed 10 on 4 KiB, 11 MB less than at 64 KiB; 14 heap drains rejected, \
-             15 host texture requests refused; 16 texture-heap growth requests refused (17 MB requested); staging placed: 3 card-mapped, \
+             15 host texture requests refused; 16 texture-heap growth requests refused (17 MB requested); \
+             18 moved out of nearly empty heaps (19 MB); staging placed: 3 card-mapped, \
              1 upload fallback, 2 upload over-budget; non-local memory: 9216 MB in use of 10240 MB"
         );
     }

@@ -1,7 +1,8 @@
 //! Environment-variable feature flags for GPU CPU-overhead optimizations.
 //! Most flags default ON (`<FLAG>=0` or `<FLAG>=off` disables them for A/B
 //! testing without rebuilding); `LARP_OPT_DRAW_BIND`, `LARP_OPT_RECORD_PRIORITY`,
-//! and `LARP_UPLOAD_SINGLEFLIGHT` are opt-in and default OFF.
+//! `LARP_UPLOAD_SINGLEFLIGHT` and `LARP_TEX_CONSOLIDATE` are opt-in and
+//! default OFF.
 
 use std::sync::OnceLock;
 
@@ -108,6 +109,25 @@ pub(crate) fn opt_draw_bind() -> bool {
 /// or an unrecognized value (with a warning) keeps it off.
 fn opt_draw_bind_value(value: Option<&std::ffi::OsStr>) -> bool {
     larp_core::switch::asked_in("LARP_OPT_DRAW_BIND", value).unwrap_or(false)
+}
+
+/// Whether near-empty texture heaps are consolidated while the card's use is over its target
+/// (`crate::mips` `compact`, `crate::texheap` `relocate`): `LARP_TEX_CONSOLIDATE=1`/`on`/`true`/`yes`
+/// enables it, anything else or unset keeps it off. Opt-in, default OFF, so an A/B run is one
+/// variable. Adapted from Darner bfa34126db (GPL-3.0), whose `DARNER_COMPACT_TEXTURES` defaulted ON.
+#[inline]
+pub(crate) fn consolidate_textures() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = consolidate_textures_value(std::env::var_os("LARP_TEX_CONSOLIDATE").as_deref());
+        tracing::info!(on, "perf: near-empty texture heap consolidation (LARP_TEX_CONSOLIDATE)");
+        on
+    })
+}
+
+/// Parses `LARP_TEX_CONSOLIDATE`: an on word enables, anything else (or unset) keeps it off.
+fn consolidate_textures_value(value: Option<&std::ffi::OsStr>) -> bool {
+    larp_core::switch::asked_in("LARP_TEX_CONSOLIDATE", value).unwrap_or(false)
 }
 
 /// `LARP_OPT_RECORD_PRIORITY` (opt-in, unlike the flags above): 1 (`1` or
@@ -230,6 +250,33 @@ mod tests {
         ] {
             assert_eq!(
                 upload_singleflight_value(value.map(OsStr::new)),
+                expected,
+                "{value:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn consolidate_textures_is_opt_in_and_defaults_off() {
+        use super::consolidate_textures_value;
+
+        for (value, expected) in [
+            (None, false),
+            (Some(""), false),
+            (Some("0"), false),
+            (Some("off"), false),
+            (Some("false"), false),
+            (Some("no"), false),
+            (Some("2"), false),
+            (Some("garbage"), false),
+            (Some("1"), true),
+            (Some(" on "), true),
+            (Some("on"), true),
+            (Some("TRUE"), true),
+            (Some("yes"), true),
+        ] {
+            assert_eq!(
+                consolidate_textures_value(value.map(OsStr::new)),
                 expected,
                 "{value:?}"
             );

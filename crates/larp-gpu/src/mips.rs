@@ -704,6 +704,9 @@ struct Mips {
     /// By the address of their bytes.
     buffers: BTreeMap<usize, Buffer>,
     store: Store,
+    /// When [`compact`] looks again, and how many textures it would move first found no room.
+    /// Adapted from Darner bfa34126db (GPL-3.0).
+    compaction: Compaction,
 }
 
 static MIPS: Mutex<Option<Mips>> = Mutex::new(None);
@@ -2256,6 +2259,11 @@ trait StoreTexture: Clone {
     fn unmade(&self) -> bool;
     fn bytes(&self) -> Option<u64>;
     fn placement(&self) -> Option<&crate::texheap::Placement>;
+    /// The heap its texture lies in, where textures may move; 0 where unknown. Adapted from Darner
+    /// bfa34126db (GPL-3.0).
+    fn heap(&self) -> u64 {
+        0
+    }
 
     fn leaving(&self) -> bool {
         self.placement().is_some_and(crate::texheap::Placement::leaving)
@@ -2277,6 +2285,10 @@ impl StoreTexture for Arc<Hosted> {
 
     fn placement(&self) -> Option<&crate::texheap::Placement> {
         self.as_ref().placement()
+    }
+
+    fn heap(&self) -> u64 {
+        self.as_ref().heap()
     }
 }
 
@@ -2736,6 +2748,29 @@ impl<T: StoreTexture> Store<T> {
 
     fn drop_kept(&mut self, frame: u64, since: u64, why: crate::cardmem::KeptDrop) -> Option<u64> {
         let name = self.kept.remove(&since)?;
+        self.dropped_why(frame, name, Some(why))
+    }
+
+    /// The kept textures that lie in `heaps` leave the store (counted as for the card's target: it
+    /// is the sparse heaps' last textures this frees the heaps of). Adapted from Darner bfa34126db
+    /// (GPL-3.0).
+    fn drop_from(&mut self, frame: u64, heaps: &[u64]) {
+        let there: Vec<u64> = self
+            .kept
+            .iter()
+            .filter(|(_, name)| self.by_name.get(name).is_some_and(|s| heaps.contains(&s.hosted.heap())))
+            .map(|(&since, _)| since)
+            .collect();
+        for since in there {
+            if let Some(name) = self.kept.remove(&since) {
+                self.dropped_why(frame, name, Some(crate::cardmem::KeptDrop::Target));
+            }
+        }
+    }
+
+    /// `name`'s texture, out of [`Store::kept`] already, leaves the store (counted): its bytes.
+    /// Adapted from Darner bfa34126db (GPL-3.0).
+    fn dropped_why(&mut self, frame: u64, name: Name, why: Option<crate::cardmem::KeptDrop>) -> Option<u64> {
         let s = self.remove_entry(name)?;
         self.kept_bytes = self.kept_bytes.saturating_sub(s.bytes);
         if !s.hosted.leaving() {
@@ -2743,7 +2778,9 @@ impl<T: StoreTexture> Store<T> {
         }
         add(DROPPED, 1);
         add(DROPPED_BYTES, s.bytes);
-        crate::cardmem::kept_dropped(why, s.bytes);
+        if let Some(why) = why {
+            crate::cardmem::kept_dropped(why, s.bytes);
+        }
         self.deferred.push(s.hosted);
         Some(s.bytes)
     }
@@ -3013,12 +3050,12 @@ mod kept_cap_tests {
                 self.locks += 1;
                 Self::FRAME
             };
-            let trim = |store: &mut Store| {
+            let trim = |mips: &mut Mips| {
                 let budget = || {
                     self.figures_queries += 1;
                     (figures, cap, self.card_look)
                 };
-                store.trim_with(Self::FRAME, budget, || 0, || Some([0, 0]), |s, _| drop_bytes(s, Self::FRAME, bytes));
+                mips.store.trim_with(Self::FRAME, budget, || 0, || Some([0, 0]), |s, _| drop_bytes(s, Self::FRAME, bytes));
             };
             super::submission_with(&self.trimmed, Self::FRAME, || self.card_look, sample, |sample| {
                 super::trim_store_for_submission(&self.mips, &self.trimmed, sample, recheck, || self.card_look, trim);
@@ -3392,13 +3429,13 @@ mod kept_cap_tests {
         let mips = super::Mutex::new(None);
         let trimmed = super::SubmissionTrim::default();
         let mut checks = 0;
-        super::trim_store_for_submission(&mips, &trimmed, None, || 7, || 0, |store| {
-            store.looked = Some(7);
+        super::trim_store_for_submission(&mips, &trimmed, None, || 7, || 0, |mips| {
+            mips.store.looked = Some(7);
             checks += 1;
         });
-        super::trim_store_for_submission(&mips, &trimmed, Some(Some(HEALTHY)), || 7, || 0, |store| {
-            assert_eq!(store.looked, None);
-            assert_eq!(store.headroom.map(|m| m.avail_ram), Some(8 * GIB));
+        super::trim_store_for_submission(&mips, &trimmed, Some(Some(HEALTHY)), || 7, || 0, |mips| {
+            assert_eq!(mips.store.looked, None);
+            assert_eq!(mips.store.headroom.map(|m| m.avail_ram), Some(8 * GIB));
             checks += 1;
         });
         assert_eq!(checks, 2);
@@ -3694,7 +3731,8 @@ mod kept_drop_tests {
             let unlocked = lock.upgrade().is_some_and(|mips| mips.try_lock().is_ok());
             let _ = send.send(unlocked);
         });
-        super::trim_store_for_submission(&mips, &Default::default(), None, || 0, || 0, |store| {
+        super::trim_store_for_submission(&mips, &Default::default(), None, || 0, || 0, |mips| {
+            let store = &mut mips.store;
             let name = Name { path: 0, index: 1, first: 0 };
             store.kept.insert(1, name);
             store.kept_bytes = MB;
@@ -3843,7 +3881,14 @@ static SUBMISSION_TRIMMED: SubmissionTrim = SubmissionTrim {
 pub(crate) fn submission() {
     let card_look = || crate::cardmem::room().0;
     submission_with(&SUBMISSION_TRIMMED, crate::frame::current(), card_look, sample_headroom, |sample| {
-        trim_store_for_submission(&MIPS, &SUBMISSION_TRIMMED, sample, crate::frame::current, card_look, Store::trim);
+        trim_store_for_submission(&MIPS, &SUBMISSION_TRIMMED, sample, crate::frame::current, card_look, |m| {
+            m.store.trim();
+            // Near-empty heap consolidation, opt-in (`LARP_TEX_CONSOLIDATE=1`). Adapted from Darner
+            // bfa34126db (GPL-3.0).
+            if crate::perf_flags::consolidate_textures() {
+                compact(m);
+            }
+        });
     });
 }
 
@@ -3867,7 +3912,7 @@ fn trim_store_for_submission(
     sample: Option<Option<MemoryHeadroom>>,
     frame: impl FnOnce() -> u64,
     card_look: impl FnOnce() -> u64,
-    trim: impl FnOnce(&mut Store),
+    trim: impl FnOnce(&mut Mips),
 ) {
     let guard = {
         let _wait = larp_tracy::zone_fine!("mips: acquire store for submission");
@@ -3888,14 +3933,220 @@ fn trim_store_for_submission(
         let previous = trimmed.frame.load(Relaxed);
         if previous < checked || sample.is_some() || card_changed {
             let _zone = larp_tracy::zone_fine!("mips: trim retained textures for submission");
-            trim(store);
+            trim(mips);
             // The budget query itself can refresh the card. Remember precisely
             // the look it returned, never a later one published during the trim.
-            trimmed.card_look.store(store.card_look, Relaxed);
+            trimmed.card_look.store(mips.store.card_look, Relaxed);
             trimmed.frame.store(previous.max(checked), Relaxed);
         }
     });
 }
+
+// ---------------------------------------------------------------------------
+// Nearly empty heaps (adapted from Darner bfa34126db, GPL-3.0; LarpCity pull request 5691 as
+// Vodka has it; the pass here is Darner's small one of its own, opt-in by `LARP_TEX_CONSOLIDATE=1`).
+//
+// A heap of the host textures' pools goes back to the system only when it is empty
+// (`crate::texheap`), and a few long-lived textures keep one of 64 MB: minutes after a load a
+// quarter of the heaps held 1 to 19 MB. So while the card's use is past its target and there is
+// that much to gain, the textures of the heaps that hold least go to free space of fuller heaps, a
+// few at a time: kept ones leave the store, shown ones are copied on the card into a texture
+// placed there, which every handle showing them shows from then on by the same exchange as a
+// change's texture ([`exchange`]). The copies are queued on the submission's thread right before
+// its drain takes them (`Host::mips_send`), so no list runs between the two. A slot keeps the old
+// texture until the lists that may read it have finished.
+//
+// Moved is a texture whose copies are behind every list (`Hosted::copies_settled`), with no change
+// of its handles open, whose every user is a handle that shows it; a loaded handle's only with no
+// resource object (that has the texture itself) and its upload gone.
+
+/// How full a heap may be, in thousandths, for its textures to be moved, and how many such heaps a
+/// pass looks at.
+const SPARSE_MILLI: u64 = 300;
+const SPARSE_HEAPS: usize = 32;
+/// The free space, in heaps, under which nothing is moved.
+const SLACK_HEAPS: u64 = 3;
+/// The most textures, bytes and time of a pass, and the refusals that end it.
+const MOVE_TEXTURES: usize = 16;
+const MOVE_BYTES: u64 = 16 << 20;
+const MOVE_TIME: std::time::Duration = std::time::Duration::from_millis(1);
+const MOVE_REFUSED: usize = 4;
+/// Frames between passes that move something, and after one that did not.
+const PASS_FRAMES: u64 = 4;
+const IDLE_FRAMES: u64 = 120;
+
+/// When [`compact`] looks again, and how many of the textures it would move first found no room (it
+/// starts behind them, so that they do not keep the others from their turn).
+#[derive(Default)]
+struct Compaction {
+    next: u64,
+    behind: usize,
+}
+
+/// A texture to move: the place of its heap among the sparse, its store's name, the handles showing
+/// it.
+struct Moving {
+    rank: usize,
+    hosted: Arc<Hosted>,
+    name: Option<Name>,
+    handles: Vec<u64>,
+}
+
+/// The subresources of a texture of `desc` with one plane; none for one of several planes or
+/// samples.
+fn plain_subresources(desc: &D3D12_RESOURCE_DESC) -> Option<u32> {
+    use windows::Win32::Graphics::Dxgi::Common::{
+        DXGI_FORMAT, DXGI_FORMAT_420_OPAQUE, DXGI_FORMAT_D24_UNORM_S8_UINT, DXGI_FORMAT_D32_FLOAT_S8X24_UINT,
+        DXGI_FORMAT_NV11, DXGI_FORMAT_NV12, DXGI_FORMAT_P010, DXGI_FORMAT_P016, DXGI_FORMAT_R24G8_TYPELESS,
+        DXGI_FORMAT_R24_UNORM_X8_TYPELESS, DXGI_FORMAT_R32G8X24_TYPELESS, DXGI_FORMAT_R32_FLOAT_X8X24_TYPELESS,
+        DXGI_FORMAT_X24_TYPELESS_G8_UINT, DXGI_FORMAT_X32_TYPELESS_G8X24_UINT,
+    };
+    const PLANES: [DXGI_FORMAT; 13] = [
+        DXGI_FORMAT_R32G8X24_TYPELESS,
+        DXGI_FORMAT_D32_FLOAT_S8X24_UINT,
+        DXGI_FORMAT_R32_FLOAT_X8X24_TYPELESS,
+        DXGI_FORMAT_X32_TYPELESS_G8X24_UINT,
+        DXGI_FORMAT_R24G8_TYPELESS,
+        DXGI_FORMAT_D24_UNORM_S8_UINT,
+        DXGI_FORMAT_R24_UNORM_X8_TYPELESS,
+        DXGI_FORMAT_X24_TYPELESS_G8_UINT,
+        DXGI_FORMAT_NV12,
+        DXGI_FORMAT_P010,
+        DXGI_FORMAT_P016,
+        DXGI_FORMAT_420_OPAQUE,
+        DXGI_FORMAT_NV11,
+    ];
+    if PLANES.contains(&desc.Format) || desc.SampleDesc.Count != 1 {
+        return None;
+    }
+    let slices =
+        if desc.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE3D { 1 } else { u32::from(desc.DepthOrArraySize) };
+    Some(u32::from(desc.MipLevels) * slices)
+}
+
+/// Whether nothing but its showing holds the texture `hosted` that `r` shows.
+fn movable(r: &Record, hosted: &Hosted) -> bool {
+    r.changes.is_empty()
+        && hosted.copies_settled()
+        && r.loaded.as_ref().is_none_or(|l| l.objects == 0 && l.unsent.is_none() && l.sent && l.moved_from.is_none())
+}
+
+/// The textures of the heaps `sparse` that can move, by their heap's place there.
+fn movables(m: &Mips, sparse: &[u64]) -> Vec<Moving> {
+    let mut by: HashMap<*const Hosted, Option<Moving>> = HashMap::new();
+    for (index, slot) in m.slots.iter().enumerate() {
+        let Some(r) = slot.record.as_ref() else { continue };
+        let Some((_, _, hosted)) = r.shown.as_ref() else { continue };
+        let heap = hosted.heap();
+        if heap == 0 {
+            continue;
+        }
+        let Some(rank) = sparse.iter().position(|&h| h == heap) else { continue };
+        let entry = by.entry(Arc::as_ptr(hosted)).or_insert_with(|| {
+            Some(Moving { rank, hosted: hosted.clone(), name: r.shown_name, handles: Vec::new() })
+        });
+        match entry {
+            Some(g) if movable(r, hosted) && g.name == r.shown_name => {
+                g.handles.push(handle_of(index as u32, slot.generation))
+            }
+            _ => *entry = None,
+        }
+    }
+    let mut all: Vec<Moving> = by
+        .into_values()
+        .flatten()
+        .filter(|g| match g.name {
+            // An open change that took it from the store is a user too.
+            Some(name) => m
+                .store
+                .by_name
+                .get(&name)
+                .is_some_and(|s| Arc::ptr_eq(&s.hosted, &g.hosted) && s.users as usize == g.handles.len()),
+            None => g.handles.len() == 1,
+        })
+        .collect();
+    all.sort_unstable_by_key(|g| (g.rank, g.handles.first().copied().unwrap_or(0)));
+    all
+}
+
+/// One pass (the comment above); once every few frames, under the handles' lock, on the thread whose
+/// submission takes the queued copies next.
+fn compact(m: &mut Mips) {
+    let frame = crate::frame::current();
+    if frame < m.compaction.next {
+        return;
+    }
+    m.compaction.next = frame + PASS_FRAMES;
+    if !crate::cardmem::figures().is_some_and(|f| f.used > f.target()) {
+        return;
+    }
+    let Some([heaps, taken]) = crate::texheap::bytes() else { return };
+    m.compaction.next = frame + IDLE_FRAMES;
+    if heaps.saturating_sub(taken) < SLACK_HEAPS * crate::texheap::block() {
+        return;
+    }
+    let Some((sparse, room)) = crate::texheap::compact_sparse(SPARSE_MILLI, SPARSE_HEAPS) else { return };
+    let Some(host) = crate::host::host().filter(|_| room > 0 && !sparse.is_empty()) else { return };
+    let _zone = larp_tracy::zone!("mips: textures out of nearly empty heaps");
+    m.store.drop_from(frame, &sparse);
+    let mut order = movables(m, &sparse);
+    if order.is_empty() {
+        return;
+    }
+    let start = m.compaction.behind % order.len();
+    order.rotate_left(start);
+    let began = std::time::Instant::now();
+    let (mut moved, mut count_refused) = (0usize, 0usize);
+    let mut bytes = 0u64;
+    for g in &order {
+        if moved >= MOVE_TEXTURES || bytes >= MOVE_BYTES || count_refused >= MOVE_REFUSED || began.elapsed() >= MOVE_TIME
+        {
+            break;
+        }
+        let Some((old, count)) = g.hosted.made().zip(plain_subresources(g.hosted.desc())) else { continue };
+        let Some((texture, size)) = crate::texheap::relocate(host, old) else {
+            count_refused += 1;
+            continue;
+        };
+        show_moved(m, g, g.hosted.moved(texture, size), count, exchange);
+        moved += 1;
+        bytes += size;
+    }
+    m.compaction.behind = if count_refused > 0 { start + count_refused } else { 0 };
+    if moved > 0 {
+        m.compaction.next = frame + PASS_FRAMES;
+        crate::cardmem::add(crate::cardmem::MOVED, moved as u64);
+        crate::cardmem::add(crate::cardmem::MOVED_BYTES, bytes);
+    }
+}
+
+/// Every handle showing `g`'s texture shows `new` from now on, after one copy of all `count`
+/// subresources; the store has `new` in its place. `show` is [`exchange`].
+fn show_moved(
+    m: &mut Mips,
+    g: &Moving,
+    new: Arc<Hosted>,
+    count: u32,
+    mut show: impl FnMut(u64, &Record, u32, Arc<Shape>, Arc<Hosted>, Vec<Op>),
+) {
+    let subresources = CopySubresources((0..count).map(|i| (i, i)).collect());
+    let mut ops = vec![Op::Copy { from: g.hosted.clone(), into: new.clone(), subresources }];
+    for &handle in &g.handles {
+        let Ok(r) = record_in(&mut m.slots, handle) else { continue };
+        let Some((first, shape, old)) = r.shown.take() else { continue };
+        show(handle, r, first, shape.clone(), new.clone(), std::mem::take(&mut ops));
+        r.shown = Some((first, shape, new.clone()));
+        if let Some(l) = r.loaded.as_mut() {
+            l.moved_from = Some(old);
+        }
+    }
+    if let Some(s) = g.name.and_then(|name| m.store.by_name.get_mut(&name)) {
+        s.hosted = new;
+    }
+}
+
+#[cfg(test)]
+mod compact_tests;
 
 #[test]
 fn mip_submissions_in_the_same_title_frame_skip_rechecking_the_store() {
@@ -3927,9 +4178,9 @@ fn concurrent_mip_submissions_recheck_under_the_store_lock() {
                 wait.wait();
                 let current = || frame.load(Relaxed);
                 let look = || card_look.load(Relaxed);
-                trim_store_for_submission(&mips, &trimmed, None, current, look, |store| {
+                trim_store_for_submission(&mips, &trimmed, None, current, look, |m| {
                     // The first budget query publishes its own new reading.
-                    store.card_look = card_look.fetch_add(1, Relaxed) + 1;
+                    m.store.card_look = card_look.fetch_add(1, Relaxed) + 1;
                     checks.fetch_add(1, Relaxed);
                 });
             });
@@ -4217,6 +4468,9 @@ struct Loading {
     /// upload and exchange (its texture is in its resting state from then).
     unsent: Option<Unsent>,
     sent: bool,
+    /// The texture it was moved from ([`compact`]) while the drain has not sent the copy: what a
+    /// reader reads until then (`level_image`). Adapted from Darner bfa34126db (GPL-3.0).
+    moved_from: Option<Arc<Hosted>>,
 }
 
 impl Loading {
@@ -4322,6 +4576,7 @@ pub fn hand_out_loaded(l: &Loaded) -> u64 {
             object_epoch: 0,
             unsent: None,
             sent: false,
+            moved_from: None,
         })),
     };
     let mut ops = Vec::new();
@@ -4677,6 +4932,7 @@ pub(crate) fn sent(handle: u64) {
             && let Some(l) = r.loaded.as_mut()
         {
             l.unsent = None;
+            l.moved_from = None;
             l.sent = true;
         }
     });
@@ -4734,7 +4990,7 @@ pub fn level_image(handle: u64, level: u32) -> Option<CpuImage> {
                 }
                 Some(Got::Upload(u.buffer.clone(), u.base, u._pin.clone(), plan))
             }
-            None if l.sent => Some(Got::Card(hosted, plan)),
+            None if l.sent => Some(Got::Card(l.moved_from.clone().unwrap_or(hosted), plan)),
             None => {
                 premise(NOT_READ, || format!("level {level} of loaded handle {handle:#x} asked for: it had no upload memory"));
                 None
@@ -5726,6 +5982,7 @@ mod upload_image_tests {
                 object_epoch: 0,
                 unsent: None,
                 sent: false,
+                moved_from: None,
             })),
         };
         with_mips(|m| insert(m, record))

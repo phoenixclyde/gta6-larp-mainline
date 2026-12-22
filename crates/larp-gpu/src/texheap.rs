@@ -46,6 +46,14 @@
 //! it. A piece holds what the texture before it held: the levels a
 //! placement shows are uploaded before they are read
 //! (`crate::texevents`).
+//!
+//! A heap goes back to the system only when it is empty, and a few
+//! long-lived textures keep one. For `crate::mips` `compact` (opt-in,
+//! `LARP_TEX_CONSOLIDATE=1`), [`heap_of`] names the heap a texture lies in
+//! where textures may move, [`compact_sparse`] lists the heaps that hold
+//! least with the room of the fuller ones, and [`relocate`] places a texture
+//! again in the free space of a fuller heap of its pool, with no heap made.
+//! Adapted from Darner `bfa34126db` (GPL-3.0).
 
 use std::ffi::c_void;
 use std::sync::OnceLock;
@@ -96,6 +104,24 @@ unsafe extern "C" {
         pairs: *mut u64, capacity: u64, count: *mut u64,
     ) -> i32;
     fn larp_d3d12ma_drain(heaps: *mut c_void, pool: u32, heap: u64, taken: u64) -> i32;
+    // Texture consolidation (`crate::mips` `compact`), adapted from Darner bfa34126db (GPL-3.0).
+    fn larp_d3d12ma_heap_of(heaps: *mut c_void, texture: *mut c_void) -> u64;
+    fn larp_d3d12ma_compact_sparse(
+        heaps: *mut c_void,
+        most: u64,
+        sparse: *mut u64,
+        cap: u64,
+        count: *mut u64,
+        free: *mut u64,
+    );
+    fn larp_d3d12ma_relocate(
+        heaps: *mut c_void,
+        device: *mut c_void,
+        old: *mut c_void,
+        state: i32,
+        texture: *mut *mut c_void,
+        bytes: *mut u64,
+    ) -> HRESULT;
 }
 
 /// The size of a heap of the pools' on a card of 10 GiB or more: textures of
@@ -540,6 +566,55 @@ pub(crate) fn texture(
     crate::made::at("texture placed in a heap", bytes);
     // SAFETY: a reference the call gave us.
     Some(unsafe { ID3D12Resource::from_raw(texture) })
+}
+
+/// The heap a texture made by [`texture`] lies in, where its textures may move ([`relocate`]); 0 for
+/// a heap of its own or one whose textures may not move. Adapted from Darner bfa34126db (GPL-3.0).
+pub(crate) fn heap_of(texture: &ID3D12Resource) -> u64 {
+    let Some(allocator) = ALLOCATOR.get() else { return 0 };
+    // SAFETY: a live texture and the run's allocator; its private data is read, no more.
+    unsafe { larp_d3d12ma_heap_of(allocator.0, texture.as_raw()) }
+}
+
+/// The heaps of the pools whose textures may move that hold at most `most_milli` thousandths of
+/// their size, least occupied first (at most `cap`), and the free bytes of the other heaps of those
+/// pools; `None` before the first texture. Adapted from Darner bfa34126db (GPL-3.0).
+pub(crate) fn compact_sparse(most_milli: u64, cap: usize) -> Option<(Vec<u64>, u64)> {
+    let allocator = ALLOCATOR.get()?;
+    let mut heaps = vec![0u64; cap];
+    let (mut count, mut free) = (0u64, 0u64);
+    // SAFETY: the allocator is live for the run; `heaps` has room for `cap`.
+    unsafe {
+        larp_d3d12ma_compact_sparse(allocator.0, most_milli, heaps.as_mut_ptr(), cap as u64, &mut count, &mut free)
+    };
+    heaps.truncate(count.min(cap as u64) as usize);
+    Some((heaps, free))
+}
+
+/// A texture like `old`, in the copy-destination state, in the free space of a heap that holds more
+/// than `old`'s, and its bytes: no heap is made for it. `None`: no such room. `old` is left as it is:
+/// the caller copies it and lets it go, and its heap goes with its last texture. Adapted from Darner
+/// bfa34126db (GPL-3.0).
+pub(crate) fn relocate(host: &crate::host::Host, old: &ID3D12Resource) -> Option<(ID3D12Resource, u64)> {
+    use windows::Win32::Graphics::Direct3D12::D3D12_RESOURCE_STATE_COPY_DEST;
+    let allocator = ALLOCATOR.get()?;
+    let (mut texture, mut bytes) = (std::ptr::null_mut(), 0u64);
+    // SAFETY: the allocator, the device and `old` are live; the out pointers are ours.
+    let made = unsafe {
+        larp_d3d12ma_relocate(
+            allocator.0,
+            host.device.as_raw(),
+            old.as_raw(),
+            D3D12_RESOURCE_STATE_COPY_DEST.0,
+            &mut texture,
+            &mut bytes,
+        )
+    };
+    if made.is_err() || texture.is_null() {
+        return None;
+    }
+    // SAFETY: a reference the call gave us.
+    Some((unsafe { ID3D12Resource::from_raw(texture) }, bytes))
 }
 
 /// Whether the title's texture objects that would be committed are placed
