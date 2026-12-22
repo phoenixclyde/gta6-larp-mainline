@@ -962,6 +962,70 @@ pub fn world_table_clear(blake3_hex: &str, base: usize, image_size: usize, skip:
     }
 }
 
+/// Whether `LARP_RECORD_PEER_GUARD=1` asks for the record peer update's
+/// diagnostic hook. Only `1` opts in.
+pub fn record_peer_guard_enabled(value: Option<&std::ffi::OsStr>) -> bool {
+    value == Some(std::ffi::OsStr::new("1"))
+}
+
+/// Whether `LARP_RECORD_PEER_SKIP=1` asks the record peer handler to skip a
+/// corrupt peer pointer (installed by `LARP_RECORD_PEER_GUARD=1`). Only `1`
+/// opts in.
+pub fn record_peer_skip_enabled(value: Option<&std::ffi::OsStr>) -> bool {
+    value == Some(std::ffi::OsStr::new("1"))
+}
+
+/// Diagnoses, and when `skip` is asked for skips past, a corrupt peer
+/// pointer in the title's record update, in the image at `base`
+/// (`larp_game::hooks::RecordPeer`). The handler is placed only when the
+/// image's bytes at the branch, the faulting sequence and the null-peer
+/// join are as expected; every other exception goes on to the search as it
+/// would, including the crash report for this one when skipping is off or
+/// used up. Call before the title runs.
+pub fn record_peer_guard(blake3_hex: &str, base: usize, image_size: usize, skip: bool) {
+    const WITHOUT: &str = "a corrupt record peer faults the title's record update (title+0x26284d5)";
+    let Some(t) = larp_game::hooks::hooks(blake3_hex).and_then(|h| h.record_peer.as_ref()) else {
+        tracing::debug!("hook: none for this build (record peer): {WITHOUT}");
+        return;
+    };
+    let guard = larp_loader::record_peer_guard::RecordPeer {
+        base,
+        image_size,
+        site_branch: base + t.site_branch,
+        site_read: base + t.site_read,
+        site_lock: base + t.site_lock,
+        site_write: base + t.site_write,
+        skip_to: base + t.skip_to,
+        skip,
+        expected_branch: t.expected_branch,
+        expected_read: t.expected_read,
+        expected_skip: t.expected_skip,
+    };
+    // SAFETY: `base` is the mapped title image of `image_size` bytes matching `blake3_hex`;
+    // `install` checks all three sites' bytes inside the image before registering anything.
+    use larp_loader::record_peer_guard::Install;
+    match unsafe { larp_loader::record_peer_guard::install(guard) } {
+        Install::Done => tracing::info!(
+            site_branch = format_args!("{:#x}", t.site_branch),
+            site_read = format_args!("{:#x}", t.site_read),
+            site_lock = format_args!("{:#x}", t.site_lock),
+            site_write = format_args!("{:#x}", t.site_write),
+            skip_to = format_args!("{:#x}", t.skip_to),
+            skip,
+            "hook: record peer guard placed (title+0x26284d5)"
+        ),
+        Install::AlreadyInstalled => tracing::debug!("hook: record peer guard already in place"),
+        Install::RegistrationFailed => tracing::warn!(
+            "hook: record peer at title+{:#x} not placed: the system did not register the exception handler; {WITHOUT}",
+            t.site_read
+        ),
+        Install::ImageMismatch(mismatch) => tracing::warn!(
+            "hook: record peer at title+{:#x} not placed: image byte check failed: {mismatch}; {WITHOUT}",
+            t.site_read
+        ),
+    }
+}
+
 #[cfg(test)]
 mod world_table_clear_tests {
     use super::{RETAIL_BUILD, table_clear_guard_enabled, world_table_guard_enabled};
@@ -1036,6 +1100,106 @@ mod world_table_clear_tests {
             )
             .is_err()
         );
+    }
+}
+
+#[cfg(test)]
+mod record_peer_guard_tests {
+    use super::{RETAIL_BUILD, record_peer_guard_enabled, record_peer_skip_enabled};
+
+    #[test]
+    fn requires_explicit_opt_in() {
+        for enabled in [
+            record_peer_guard_enabled as fn(Option<&std::ffi::OsStr>) -> bool,
+            record_peer_skip_enabled,
+        ] {
+            assert!(!enabled(None));
+            for value in ["", "0", "true", " 1", "2", "yes"] {
+                assert!(!enabled(Some(value.as_ref())), "{value:?}");
+            }
+            assert!(enabled(Some("1".as_ref())));
+        }
+    }
+
+    fn record_peer() -> larp_game::hooks::RecordPeer {
+        larp_game::hooks::hooks(RETAIL_BUILD)
+            .and_then(|h| h.record_peer)
+            .expect("the build's entry")
+    }
+
+    #[test]
+    fn retail_record_peer_names_the_reported_sites_and_bytes() {
+        let t = record_peer();
+        assert_eq!(t.site_branch, 0x262_84AC);
+        assert_eq!(t.site_read, 0x262_84D5);
+        assert_eq!(t.site_lock, 0x262_84E2);
+        assert_eq!(t.site_write, 0x262_850A);
+        assert_eq!(t.skip_to, 0x262_8513);
+        assert_eq!(
+            t.expected_branch,
+            &[
+                0x4C, 0x8B, 0x86, 0x80, 0x00, 0x00, 0x00, 0x4D, 0x85, 0xC0, 0x74, 0x5B, 0x48, 0xB8, 0x00, 0x00, 0x00,
+                0x00, 0x1E, 0x00, 0x00, 0x00, 0x48, 0x23, 0x47, 0x08, 0x48, 0xB9, 0x00, 0x00, 0x00, 0x00, 0x0C, 0x00,
+                0x00, 0x00, 0x48, 0x39, 0xC8, 0x74, 0x3E,
+            ]
+        );
+        assert_eq!(t.expected_branch.len(), 41);
+        assert_eq!(
+            t.expected_read,
+            &[
+                0x41, 0x8A, 0x88, 0x91, 0x00, 0x00, 0x00, 0x38, 0xD1, 0x73, 0x11, 0x89, 0xC8, 0xF0, 0x41, 0x0F, 0xB0,
+                0x90, 0x91, 0x00, 0x00, 0x00, 0x38, 0xC1, 0x89, 0xC1, 0x75, 0xEB,
+            ]
+        );
+        assert_eq!(t.expected_read.len(), 28);
+        assert_eq!(t.site_lock, t.site_read + 0xD, "the cmpxchg follows the read's setup");
+        assert_eq!(
+            t.expected_skip,
+            &[0x8A, 0x86, 0x94, 0x00, 0x00, 0x00, 0x45, 0x84, 0xDB, 0x74, 0x08, 0x24, 0x7F, 0x88]
+        );
+        assert_eq!(t.expected_skip.len(), 14);
+    }
+
+    #[test]
+    fn the_record_peer_bytes_accept_an_image_built_from_the_table_and_reject_a_changed_byte() {
+        let t = record_peer();
+        let mut image = vec![0u8; t.skip_to + t.expected_skip.len()];
+        image[t.site_branch..t.site_branch + t.expected_branch.len()].copy_from_slice(t.expected_branch);
+        image[t.site_read..t.site_read + t.expected_read.len()].copy_from_slice(t.expected_read);
+        image[t.skip_to..t.skip_to + t.expected_skip.len()].copy_from_slice(t.expected_skip);
+        assert_eq!(
+            larp_loader::record_peer_guard::check_sites(
+                &image,
+                t.site_branch,
+                t.expected_branch,
+                t.site_read,
+                t.expected_read,
+                t.skip_to,
+                t.expected_skip
+            ),
+            Ok(())
+        );
+        for (at, name) in [
+            (t.site_branch + 13, "branch"),
+            (t.site_read + 20, "read"),
+            (t.skip_to + 13, "skip"),
+        ] {
+            let mut changed = image.clone();
+            changed[at] ^= 0x01;
+            assert!(
+                larp_loader::record_peer_guard::check_sites(
+                    &changed,
+                    t.site_branch,
+                    t.expected_branch,
+                    t.site_read,
+                    t.expected_read,
+                    t.skip_to,
+                    t.expected_skip
+                )
+                .is_err(),
+                "{name}"
+            );
+        }
     }
 }
 

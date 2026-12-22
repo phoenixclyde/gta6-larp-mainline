@@ -113,17 +113,14 @@ impl std::fmt::Display for SiteMismatch {
     }
 }
 
-/// Checks the expected bytes at both sites in `image`, in order (read then
-/// write). Offsets are positions in `image`; out-of-bounds ranges and any
-/// differing byte fail closed.
-pub fn check_sites(
+/// Checks the expected bytes at named sites in `image`, in order. Offsets
+/// are positions in `image`; out-of-bounds ranges and any differing byte
+/// fail closed.
+pub(crate) fn check_named_sites(
     image: &[u8],
-    site_read: usize,
-    expected_read: &[u8],
-    site_write: usize,
-    expected_write: &[u8],
+    sites: &[(&'static str, usize, &[u8])],
 ) -> Result<(), SiteMismatch> {
-    for (site, offset, expected) in [("read", site_read, expected_read), ("write", site_write, expected_write)] {
+    for &(site, offset, expected) in sites {
         let Some(end) = offset.checked_add(expected.len()) else {
             return Err(SiteMismatch::OutOfBounds { site, offset, need: expected.len(), have: image.len() });
         };
@@ -138,6 +135,22 @@ pub fn check_sites(
         }
     }
     Ok(())
+}
+
+/// Checks the expected bytes at both sites in `image`, in order (read then
+/// write). Offsets are positions in `image`; out-of-bounds ranges and any
+/// differing byte fail closed.
+pub fn check_sites(
+    image: &[u8],
+    site_read: usize,
+    expected_read: &[u8],
+    site_write: usize,
+    expected_write: &[u8],
+) -> Result<(), SiteMismatch> {
+    check_named_sites(
+        image,
+        &[("read", site_read, expected_read), ("write", site_write, expected_write)],
+    )
 }
 
 /// [`check_sites`] over the mapped image, using `guard.base` and
@@ -196,7 +209,7 @@ unsafe fn check_mapped(guard: &TableClear) -> Result<(), SiteMismatch> {
 
 /// Whether `[addr, addr + len)` is committed and readable, page by page with
 /// `VirtualQuery`, without touching the memory itself.
-fn readable_range(addr: u64, len: usize) -> bool {
+pub(crate) fn readable_range(addr: u64, len: usize) -> bool {
     let Some(end) = addr.checked_add(len as u64) else {
         return false;
     };
@@ -247,12 +260,12 @@ fn readable_range(addr: u64, len: usize) -> bool {
     true
 }
 
-fn add(addr: u64, offset: usize) -> Option<u64> {
+pub(crate) fn add(addr: u64, offset: usize) -> Option<u64> {
     addr.checked_add(u64::try_from(offset).ok()?)
 }
 
 /// Reads a qword at `addr` only after confirming the range is readable.
-fn read_qword(addr: u64) -> Option<u64> {
+pub(crate) fn read_qword(addr: u64) -> Option<u64> {
     if addr < MIN_VALID_ADDRESS || !readable_range(addr, std::mem::size_of::<u64>()) {
         return None;
     }
@@ -262,7 +275,7 @@ fn read_qword(addr: u64) -> Option<u64> {
 }
 
 /// Reads a dword at `addr` only after confirming the range is readable.
-fn read_u32(addr: u64) -> Option<u32> {
+pub(crate) fn read_u32(addr: u64) -> Option<u32> {
     if addr < MIN_VALID_ADDRESS || !readable_range(addr, std::mem::size_of::<u32>()) {
         return None;
     }

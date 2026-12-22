@@ -1450,6 +1450,9 @@ pub struct Hooks {
     /// The title's world table clear, which faults on a corrupt bucket
     /// (issue #2568, `apps/larp` `hooks.rs` `world_table_clear`).
     pub world_table_clear: Option<WorldTableClear>,
+    /// The title's record peer update, which faults on a corrupt peer
+    /// pointer (`apps/larp` `hooks.rs` `record_peer_guard`).
+    pub record_peer: Option<RecordPeer>,
     /// Offsets in the image of `mov r8d, 10h` (`41 B8 10 00 00 00`), the
     /// alignment each function that uploads a constant buffer passes to
     /// the transient pool's allocator for it: the deferred uploads
@@ -2339,6 +2342,30 @@ const HOOKS: &[Hooks] = &[Hooks {
             rip_relative: &[],
         },
     }),
+    record_peer: Some(RecordPeer {
+        site_branch: 0x262_84AC,
+        site_read: 0x262_84D5,
+        site_lock: 0x262_84E2,
+        site_write: 0x262_850A,
+        skip_to: 0x262_8513,
+        // mov r8, [rsi+80h]; test r8, r8; je +5Bh; movabs rax, 1E00000000h;
+        // and rax, [rdi+8]; movabs rcx, 0C00000000h; cmp rax, rcx; je +3Eh
+        expected_branch: &[
+            0x4C, 0x8B, 0x86, 0x80, 0x00, 0x00, 0x00, 0x4D, 0x85, 0xC0, 0x74, 0x5B, 0x48, 0xB8, 0x00, 0x00, 0x00, 0x00,
+            0x1E, 0x00, 0x00, 0x00, 0x48, 0x23, 0x47, 0x08, 0x48, 0xB9, 0x00, 0x00, 0x00, 0x00, 0x0C, 0x00, 0x00, 0x00,
+            0x48, 0x39, 0xC8, 0x74, 0x3E,
+        ],
+        // mov cl, [r8+91h]; cmp cl, dl; jae +11h; mov eax, ecx;
+        // lock cmpxchg [r8+91h], dl; cmp cl, al; mov ecx, eax; jne -15h
+        expected_read: &[
+            0x41, 0x8A, 0x88, 0x91, 0x00, 0x00, 0x00, 0x38, 0xD1, 0x73, 0x11, 0x89, 0xC8, 0xF0, 0x41, 0x0F, 0xB0, 0x90,
+            0x91, 0x00, 0x00, 0x00, 0x38, 0xC1, 0x89, 0xC1, 0x75, 0xEB,
+        ],
+        // mov al, [rsi+94h]; test r11b, r11b; je +8; and al, 7Fh; mov [rsi+94h], al
+        expected_skip: &[
+            0x8A, 0x86, 0x94, 0x00, 0x00, 0x00, 0x45, 0x84, 0xDB, 0x74, 0x08, 0x24, 0x7F, 0x88,
+        ],
+    }),
 }];
 
 /// Byte offsets of fields inside the title's view-state object.
@@ -2479,6 +2506,40 @@ pub struct WorldTableClear {
     /// The clear function's entry (`+0x55ae100`), omitted from the crash
     /// sites' checks and verified by the installer for context.
     pub clear_entry: Function,
+}
+
+/// The title's record peer update (crash at `title+0x26284d5`), which
+/// updates a record from the job table at `image+0x9429810` (`0x20` bytes
+/// an entry, 2040 entries, the token at entry `+0x10`). The record's
+/// `+0x80` is a nullable pointer to a peer control block: `+0x26284ac`
+/// loads it and branches to `+0x2628513` when zero, `+0x26284d5` reads
+/// `[r8+0x91]`, `+0x26284e2` raises it with `lock cmpxchg`, and
+/// `+0x262850a` clears bit 5 of `[r8+0x94]` with `lock and`. Observed
+/// crashes read `r8+0x91` with `r8` a power of two (`0x8000`,
+/// `0x80000000`, `0x800000000`). The handler
+/// (`larp_loader::record_peer_guard`) logs the record, token and job-table
+/// entry, and with `LARP_RECORD_PEER_SKIP=1` resumes at `skip_to` for at
+/// most four skips a process.
+#[derive(Debug, Clone, Copy)]
+pub struct RecordPeer {
+    /// Offset in the image of the peer load and null/token branch
+    /// (`mov r8, [rsi+0x80]`).
+    pub site_branch: usize,
+    /// Offset in the image of the peer byte read (`mov cl, [r8+0x91]`).
+    pub site_read: usize,
+    /// Offset in the image of the locked compare-exchange on `[r8+0x91]`.
+    pub site_lock: usize,
+    /// Offset in the image of the locked bit clear on `[r8+0x94]`.
+    pub site_write: usize,
+    /// Offset in the image of the null-peer branch target (`mov al,
+    /// [rsi+0x94]`), where a skipped update resumes.
+    pub skip_to: usize,
+    /// The bytes at `site_branch`, compared before the handler is registered.
+    pub expected_branch: &'static [u8],
+    /// The bytes at `site_read`, compared too.
+    pub expected_read: &'static [u8],
+    /// The bytes at `skip_to`, compared too.
+    pub expected_skip: &'static [u8],
 }
 
 /// The hooks of the build with this BLAKE3 hash, if we have any for it.

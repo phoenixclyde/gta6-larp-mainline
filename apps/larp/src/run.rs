@@ -302,6 +302,10 @@ pub fn run(
         let skip = crate::hooks::table_clear_guard_enabled(std::env::var_os("LARP_TABLE_CLEAR_GUARD").as_deref());
         crate::hooks::world_table_clear(&hash, image.base(), image.info().size_of_image as usize, skip);
     }
+    if crate::hooks::record_peer_guard_enabled(std::env::var_os("LARP_RECORD_PEER_GUARD").as_deref()) {
+        let skip = crate::hooks::record_peer_skip_enabled(std::env::var_os("LARP_RECORD_PEER_SKIP").as_deref());
+        crate::hooks::record_peer_guard(&hash, image.base(), image.info().size_of_image as usize, skip);
+    }
     crate::pieces::install(&hash, image.base()).map_err(anyhow::Error::msg)?;
     crate::hooks::stream_pager(&hash, image.base(), stream_budget.map(|mb| mb << 20)).map_err(anyhow::Error::msg)?;
     crate::mips::install(&hash, image.base()).map_err(anyhow::Error::msg)?;

@@ -58,6 +58,7 @@ pub mod prepare;
 pub mod ps5_rumble;
 mod after;
 pub mod callhook;
+pub mod record_peer_guard;
 mod relocate;
 mod replay;
 pub mod resolve;
