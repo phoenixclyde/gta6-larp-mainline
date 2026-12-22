@@ -10,16 +10,21 @@
 //! the clock to presentation if a title paces by them.
 #![allow(clippy::not_unsafe_ptr_arg_deref)]
 
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use crate::object::{HRESULT, S_FALSE, S_OK, This};
 
+mod framepace;
+
 /// What a wait returns when its time is up first.
 const TIMEOUT: HRESULT = S_FALSE;
 /// The frame-origin event: the one that starts frames and makes tokens.
 const ORIGIN: u32 = 0;
+/// Only this event is the blocking flip before Present. Later kinds
+/// share its clock slot but must never feed the adaptive controller.
+const FLIP: u32 = 2;
 /// Make the frame's token even if the wait times out (the title starts the
 /// frame early).
 const TOKEN_ON_TIMEOUT: u32 = 2;
@@ -118,6 +123,9 @@ struct Clock {
     pacing: Pacing,
     /// The tick number at `start` (ticks go on across interval changes).
     first: u64,
+    /// Adaptive blocking-flip controller (`LARP_FRAME_PACING`); a change of
+    /// the interval drops it so its history starts afresh.
+    pacer: Option<Arc<Mutex<framepace::Pacer>>>,
 }
 
 static CLOCK: Mutex<Option<Clock>> = Mutex::new(None);
@@ -140,6 +148,41 @@ fn even_pacing() -> bool {
 
 fn clock() -> std::sync::MutexGuard<'static, Option<Clock>> {
     CLOCK.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// The adaptive flip controller of the clock now, made on first use.
+fn flip_pacer() -> Option<Arc<Mutex<framepace::Pacer>>> {
+    let mut clock = clock();
+    let c = clock.as_mut()?;
+    Some(Arc::clone(c.pacer.get_or_insert_with(Default::default)))
+}
+
+/// Drop the controller (a flip still waiting on it keeps its own `Arc` and
+/// cannot publish its release into the next one).
+fn drop_flip_pacer() {
+    if let Some(c) = clock().as_mut() {
+        c.pacer = None;
+    }
+}
+
+/// Frame generation (whichever backend: a generation asked for, frames being
+/// generated, or Streamline's) owns presentation pacing; the flip controller
+/// must not hold frames while it runs.
+fn frame_generation_active() -> bool {
+    crate::dlssfg::asked_count() != 0 || crate::dlssfg::generated_each() != 0 || crate::slfg::live()
+}
+
+/// Only a blocking flip wait that can still reach its tick may sample the
+/// pacer (a poll, a wait that would time out, or any other kind never does).
+fn flip_samples_pacer(
+    kind: u32,
+    enabled: bool,
+    generating: bool,
+    poll: bool,
+    wait: Duration,
+    limit: Duration,
+) -> bool {
+    kind == FLIP && enabled && !generating && !poll && wait <= limit
 }
 
 /// The title's frame-rate cap as its settings last had it, in frames a
@@ -198,6 +241,11 @@ pub fn set_cap(fps: u32) {
 
 /// A new interval starts from now, after the last tick handed out.
 fn restart(c: &mut Clock, pacing: Pacing) {
+    // Keep what the pacer learned when the interval is asked for anew; a
+    // different interval starts from unheld frames.
+    if c.pacing.interval != pacing.interval {
+        c.pacer = None;
+    }
     c.first = LAST.iter().map(|t| t.load(Ordering::Relaxed)).max().unwrap_or(0);
     c.start = Instant::now();
     c.pacing = pacing;
@@ -234,6 +282,7 @@ pub(crate) extern "system" fn set_interval(
         start: Instant::now(),
         pacing,
         first: 0,
+        pacer: None,
     });
     restart(c, pacing);
     S_OK
@@ -279,6 +328,7 @@ fn next_tick(kind: u32) -> (u64, Duration, Pacing) {
         start: Instant::now(),
         pacing: current_pacing(),
         first: 0,
+        pacer: None,
     });
     let elapsed = c.start.elapsed().as_nanos();
     let interval_ns = c.pacing.interval.as_nanos().max(1);
@@ -334,6 +384,39 @@ pub(crate) extern "system" fn wait(
         tick -= 1;
         wait = Duration::ZERO;
     }
+    // Adaptive blocking-flip pacing (`LARP_FRAME_PACING=1`): let the pacer
+    // hold a successful flip up to the interval it learned, never past the
+    // caller's time-out. Polls, time-outs and other kinds never sample it,
+    // and it is dropped while frame generation owns the presentation. The
+    // lock on the pacer is held across the sleep and released afterwards.
+    let pacer = if kind == FLIP {
+        let enabled = framepace::enabled();
+        let generating = frame_generation_active();
+        if !enabled || generating {
+            drop_flip_pacer();
+            None
+        } else if flip_samples_pacer(kind, enabled, generating, pacing.is_poll(limit), wait, limit) {
+            flip_pacer()
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+    let mut sample = None;
+    if let Some(owned) = pacer.as_ref()
+        && let Ok(mut guard) = owned.try_lock()
+    {
+        let now = Instant::now();
+        let interval_us = pacing.interval.as_micros().min(u128::from(u32::MAX)) as u32;
+        if let Some(hold) = guard.arrived(now, interval_us) {
+            // Ours is an absolute grid with no flip rebase: while the
+            // pacer holds, its anchor plus interval is the deadline,
+            // capped by the caller's time-out.
+            wait = hold.min(limit);
+        }
+        sample = Some(guard);
+    }
     let plan = pacing.split_wait(wait, limit);
     let slept = plan.slept_us();
     crate::framewaits::slept(slept);
@@ -352,6 +435,11 @@ pub(crate) extern "system" fn wait(
         }
         S_OK
     };
+    if hr == S_OK
+        && let Some(mut pacer) = sample
+    {
+        pacer.released(Instant::now());
+    }
     #[cfg(feature = "diagnostics")]
     {
         use crate::copystat::{C, add};
@@ -531,5 +619,49 @@ mod tests {
     fn even_deadline_without_a_previous_frame_starts_now() {
         let now = Instant::now();
         assert_eq!(even_deadline(None, now, SIXTIETH), (Duration::ZERO, now));
+    }
+
+    #[test]
+    fn only_an_enabled_blocking_flip_wait_that_can_succeed_samples_the_pacer() {
+        let wait = Duration::from_millis(5);
+        let limit = Duration::from_millis(10);
+        assert!(flip_samples_pacer(FLIP, true, false, false, wait, limit));
+        // On the deadline itself is still a wait that succeeds.
+        assert!(flip_samples_pacer(FLIP, true, false, false, limit, limit));
+        for (kind, enabled, generating, poll, wait, limit) in [
+            (ORIGIN, true, false, false, wait, limit),
+            (1, true, false, false, wait, limit),
+            (3, true, false, false, wait, limit),
+            (FLIP, false, false, false, wait, limit),
+            (FLIP, true, true, false, wait, limit),
+            (FLIP, true, false, true, wait, limit),
+            (FLIP, true, false, false, limit + Duration::from_millis(1), limit),
+        ] {
+            assert!(
+                !flip_samples_pacer(kind, enabled, generating, poll, wait, limit),
+                "{kind} {enabled} {generating} {poll} {wait:?} {limit:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn only_a_new_interval_discards_the_flip_pacer() {
+        let ms = Duration::from_millis;
+        let pacing = Pacing { interval: ms(10), margin: Duration::ZERO };
+        let mut c = Clock {
+            start: Instant::now(),
+            pacing,
+            first: 0,
+            pacer: Some(Arc::new(Mutex::new(framepace::Pacer::default()))),
+        };
+        // Asking for the same interval again (and only the margin changes)
+        // keeps what the pacer learned.
+        restart(&mut c, Pacing { margin: ms(2), ..pacing });
+        assert!(c.pacer.is_some());
+        assert_eq!(c.pacing.margin, ms(2));
+        // Another interval starts from unheld frames.
+        restart(&mut c, Pacing { interval: ms(12), margin: Duration::ZERO });
+        assert!(c.pacer.is_none());
+        assert_eq!(c.pacing.interval, ms(12));
     }
 }
