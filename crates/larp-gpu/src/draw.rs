@@ -9742,6 +9742,15 @@ impl State {
         } else {
             None
         };
+        // The distant window mask is written by compute earlier on this queue:
+        // its indirect draw reads both its arguments and its inputs, so order
+        // those writes before the argument refresh and the draw.
+        if needs_window_mask_wait(
+            p.stages.iter().map(|s| (s.shader.stage, s.shader.hash.as_str())),
+            crate::barriers::window_fence_enabled,
+        ) {
+            crate::barriers::wait(list, crate::barriers::Wait::WindowMask);
+        }
         #[cfg(feature = "diagnostics")]
         let exempt = program.filter(|_| parts.is_none()).map(crate::indirect::bounded);
         let (bounded, at) = {
@@ -9921,6 +9930,19 @@ fn order_compute_output(list: &HostList, pipeline: &HostPipeline) {
         static FIRST: std::sync::Once = std::sync::Once::new();
         FIRST.call_once(|| tracing::info!("window visibility: ordered the culling dispatch's writes on the GPU"));
     }
+}
+
+/// The distant window mask's indirect draw reads both arguments and instances
+/// written by the culling dispatch: consult the switch only for this program.
+/// Adapted from Jaxe `dd7de50` and VictoryX-dev/Revive `629f4dd08f` (#345,
+/// after skuza-oss/vodka `ae22008` / #4360, GPL-3.0-or-later).
+#[inline]
+fn needs_window_mask_wait<'a>(
+    mut stages: impl Iterator<Item = (&'a str, &'a str)>,
+    enabled: impl FnOnce() -> bool,
+) -> bool {
+    const WINDOW_MASK_PIXEL: &str = "a09dcf112c9345a7"; // PS_DistantWindowEmissivesDeferred
+    stages.any(|(stage, hash)| stage == "pixel" && hash == WINDOW_MASK_PIXEL) && enabled()
 }
 
 /// A direct dispatch's groups cut to D3D12's limit of 65,535 per dimension:
@@ -11049,6 +11071,27 @@ mod tests {
     use super::*;
 
     const GBUFFER: [u32; 2] = [1600, 904];
+
+    #[test]
+    fn window_mask_wait_is_only_for_the_distant_window_pixel_shader() {
+        for geometry in ["vertex", "mesh"] {
+            let stages = [(geometry, "1111111111111111"), ("pixel", "a09dcf112c9345a7")];
+            assert!(needs_window_mask_wait(stages.into_iter(), || true));
+            assert!(!needs_window_mask_wait(stages.into_iter(), || false));
+        }
+        let others: [&[(&str, &str)]; 5] = [
+            &[],
+            &[("compute", "a1f6cdf8874960a9")],
+            &[("compute", "a09dcf112c9345a7")],
+            &[("mesh", "a09dcf112c9345a7"), ("pixel", "0000000000000000")],
+            &[("vertex", "1111111111111111"), ("pixel", "a09dcf112c9345a6")],
+        ];
+        for stages in others {
+            assert!(!needs_window_mask_wait(stages.iter().copied(), || {
+                panic!("unexpected window switch check for {stages:?}")
+            }));
+        }
+    }
 
     #[test]
     fn direct_dispatches_are_cut_to_the_group_limit() {

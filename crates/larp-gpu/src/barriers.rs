@@ -1623,6 +1623,12 @@ pub(crate) enum Wait {
     ClampAfter,
     /// The window visibility list and draw arguments must be visible to later work on this queue.
     WindowVisibility,
+    /// Before the distant windows' indirect draw (`a09dcf112c9345a7`): the
+    /// culling write's results must be visible to both the argument fetch and
+    /// the draw's shader reads. Adapted from Jaxe `dd7de50` and
+    /// VictoryX-dev/Revive `629f4dd08f` (#345, after skuza-oss/vodka `ae22008`
+    /// / #4360, GPL-3.0-or-later).
+    WindowMask,
     /// Before a copy on the card (`crate::list` `copy_owned`, the texture
     /// and buffer copies of memory the GPU owns).
     CopyBefore,
@@ -1650,6 +1656,8 @@ impl Wait {
     /// The global barrier it is: from the accesses that may have written
     /// what follows reads, to the access that follows.
     /// - After the clamp: its compute writes before; the fetch after.
+    /// - Before the distant windows' indirect draw: the culling writes before;
+    ///   the indirect argument fetch and the draw's shader reads after.
     /// - Before a copy: earlier accesses, including copies and uploads
     ///   recorded outside this helper; the copy after, named by its sync.
     /// - Between the two copies through a list buffer: the first copy's
@@ -1678,6 +1686,10 @@ impl Wait {
                 sync: [SYNC_COMPUTE_SHADING, SYNC_ALL],
                 access: [ACCESS_UNORDERED_ACCESS, ACCESS_COMMON],
             },
+            Wait::WindowMask => Global {
+                sync: [SYNC_COMPUTE_SHADING, SYNC_EXECUTE_INDIRECT | SYNC_ALL_SHADING],
+                access: [ACCESS_UNORDERED_ACCESS, ACCESS_INDIRECT_ARGUMENT | ACCESS_SHADER_RESOURCE],
+            },
             Wait::CopyBefore => Global { sync: [SYNC_ALL, SYNC_COPY], access: [ACCESS_COMMON, ACCESS_COMMON] },
             Wait::CopyBetween => Global { sync: [SYNC_COPY, SYNC_COPY], access: [ACCESS_COPY_SOURCE, ACCESS_COPY_DEST] },
             Wait::CopyAfter => Global { sync: [SYNC_COPY, SYNC_ALL], access: [ACCESS_COPY_SOURCE | ACCESS_COPY_DEST, ACCESS_COMMON] },
@@ -1699,6 +1711,7 @@ impl Wait {
         match self {
             Wait::ClampAfter => "after a clamp",
             Wait::WindowVisibility => "after the window visibility dispatch",
+            Wait::WindowMask => "before a distant window draw",
             Wait::CopyBefore => "before a copy on the card",
             Wait::CopyBetween => "between the copies through a list buffer",
             Wait::CopyAfter => "after a copy on the card",
@@ -1713,6 +1726,7 @@ impl Wait {
         match self {
             Wait::ClampAfter => stats::SITE_CLAMP_AFTER,
             Wait::WindowVisibility => stats::SITE_WINDOW_VISIBILITY,
+            Wait::WindowMask => stats::SITE_WINDOW_MASK,
             Wait::CopyBefore => stats::SITE_COPY_BEFORE,
             Wait::CopyBetween => stats::SITE_COPY_BETWEEN,
             Wait::CopyAfter => stats::SITE_COPY_AFTER,
@@ -1746,6 +1760,25 @@ pub(crate) fn wait(list: &HostList, wait: Wait) {
     #[cfg(feature = "diagnostics")]
     crate::passes::by(wait.site());
     record(&list.list7, &[wait.global()], &[]);
+}
+
+/// Whether the distant window mask's indirect draw gets [`Wait::WindowMask`]
+/// ahead of it: on unless `LARP_WINDOW_BARRIER` is `0`/`off`/`false`/`no` (case
+/// and surrounding whitespace ignored). Adapted from Jaxe's `JAXE_WINDOW_BARRIER`
+/// (`dd7de50`) and VictoryX-dev/Revive's `VICTORYX_WINDOW_FENCE` (`629f4dd08f`,
+/// #345; GPL-3.0-or-later). Read only for pixel program `a09dcf112c9345a7`.
+#[cold]
+pub(crate) fn window_fence_enabled() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        let value = std::env::var("LARP_WINDOW_BARRIER").ok();
+        let on = !value
+            .as_deref()
+            .map(str::trim)
+            .is_some_and(|v| ["0", "off", "false", "no"].iter().any(|off| v.eq_ignore_ascii_case(off)));
+        tracing::info!(on, "distant window mask: barrier before its indirect draws (LARP_WINDOW_BARRIER)");
+        on
+    })
 }
 
 /// The title's compute program that sums the auto-exposure histograms: 15 groups adding
@@ -3184,7 +3217,8 @@ pub(crate) mod stats {
     pub(crate) const SITE_RT_AFTER: usize = 38;
     const READS_ELIDED: usize = 39;
     const SPLIT_BEGINS_KEPT: usize = 40;
-    const COUNTERS: usize = 41;
+    pub(crate) const SITE_WINDOW_MASK: usize = 41;
+    const COUNTERS: usize = 42;
 
     static COUNT: [AtomicU64; COUNTERS] = [const { AtomicU64::new(0) }; COUNTERS];
     /// Entries by their four values (all read, kept or not).
@@ -3425,7 +3459,7 @@ pub(crate) mod stats {
              {:.1} after copies on the card, {:.1} before and {:.1} after copies of ray-tracing structures, {:.1} \
              before and {:.1} after ray-tracing batches, {:.1} \
              before the dump's copies, {:.1} for pipeline syncs, {:.1} after a clamp, {:.1} after window \
-             visibility; {:.1} of these between \
+             visibility, {:.1} before distant window draws; {:.1} of these between \
              two draws of one target set in a host list (an upper bound on the render passes they end); pipeline \
              syncs seen: {:.1} 0x420, {:.1} 0x418",
             c[SITE_TITLE],
@@ -3440,6 +3474,7 @@ pub(crate) mod stats {
             c[SITE_SYNC],
             c[SITE_CLAMP_AFTER],
             c[SITE_WINDOW_VISIBILITY],
+            c[SITE_WINDOW_MASK],
             c[BETWEEN_DRAWS],
             c[SYNC_420],
             c[SYNC_418],
@@ -5189,5 +5224,13 @@ mod tests {
         assert_eq!(order.sync, [SYNC_COMPUTE_SHADING, SYNC_ALL]);
         assert_eq!(order.access, [ACCESS_UNORDERED_ACCESS, ACCESS_COMMON]);
         assert!(Wait::after_compute("577248728544d74b").is_none());
+    }
+
+    #[test]
+    fn window_mask_wait_covers_indirect_and_shader_reads() {
+        let order = Wait::WindowMask.global();
+        assert!(order.orders_indirect() && order.global_takes());
+        assert_eq!(order.sync, [SYNC_COMPUTE_SHADING, SYNC_EXECUTE_INDIRECT | SYNC_ALL_SHADING]);
+        assert_eq!(order.access, [ACCESS_UNORDERED_ACCESS, ACCESS_INDIRECT_ARGUMENT | ACCESS_SHADER_RESOURCE]);
     }
 }
