@@ -23655,6 +23655,8 @@ pub(in crate::emit) mod int_image_load_tests {
 
     #[test]
     fn a_pixel_helper_lane_leaves_a_wave_minimum_waterfall() {
+        // upstream test assumes loop_exit off; fork WINDOWS_AMD_DEFAULTS=true enables it by default on AMD Windows (T-183/#436)
+        let _loop_exit = super::super::LoopExitForTest::set(false);
         let words = waterfall_min();
         let ps = minimum_flow(HwStage::Ps, &words);
         let helper = ps.helper.expect("pixel helper predicate");
@@ -23696,6 +23698,8 @@ pub(in crate::emit) mod int_image_load_tests {
 
     #[test]
     fn a_wave_minimum_used_as_data_after_the_waterfall_keeps_its_wave_result() {
+        // upstream test assumes loop_exit off; fork WINDOWS_AMD_DEFAULTS=true enables it by default on AMD Windows (T-183/#436)
+        let _loop_exit = super::super::LoopExitForTest::set(false);
         check_quad_minimum(waterfall_min());
     }
 

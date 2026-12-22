@@ -281,6 +281,28 @@ thread_local! {
     static LOOP_EXIT_FOR_TEST: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
 }
 
+/// For tests: pins [`loop_exit`] on this thread to a value while it lives, then puts the
+/// thread's earlier value back. Thread-local, so tests run in parallel do not see it.
+#[cfg(test)]
+pub(in crate::emit) struct LoopExitForTest(Option<bool>);
+
+#[cfg(test)]
+impl LoopExitForTest {
+    pub(in crate::emit) fn set(on: bool) -> Self {
+        Self(LOOP_EXIT_FOR_TEST.replace(Some(on)))
+    }
+}
+
+#[cfg(test)]
+impl Drop for LoopExitForTest {
+    fn drop(&mut self) {
+        match self.0 {
+            Some(was) => LOOP_EXIT_FOR_TEST.set(Some(was)),
+            None => LOOP_EXIT_FOR_TEST.set(None),
+        }
+    }
+}
+
 /// `LARP_JOIN_EDGES`: empty edge blocks are left out of the module
 /// ([`bitcode::Module::skip_empty_edges`]), so that a loop whose exits all lead to one join
 /// has one exit block, as DXC's code has, not one empty block per exit, which the AMD

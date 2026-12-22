@@ -2704,6 +2704,8 @@ pub(super) mod gpu {
     /// program as lane pairs instead, so the group is one host wave and makes no LDS meeting.
     #[test]
     fn group_memory_in_a_loop_each_lane_leaves_on_its_own_takes_lane_pairs() {
+        // upstream test assumes loop_exit off; fork WINDOWS_AMD_DEFAULTS=true enables it by default on AMD Windows (T-183/#436)
+        let _loop_exit = super::super::LoopExitForTest::set(false);
         let was = lower::TEST_HOST_WAVE32.replace(Some(true));
         lower::take_loop_barriers();
         let split = slot_ring(false);
@@ -2780,6 +2782,8 @@ pub(super) mod gpu {
     /// barrier. `emit` takes the program as lane pairs instead.
     #[test]
     fn a_lane_count_in_a_loop_each_lane_leaves_on_its_own_takes_lane_pairs() {
+        // upstream test assumes loop_exit off; fork WINDOWS_AMD_DEFAULTS=true enables it by default on AMD Windows (T-183/#436)
+        let _loop_exit = super::super::LoopExitForTest::set(false);
         let body = rank_loop();
         let threads = [64, 1, 1];
         let was = lower::TEST_HOST_WAVE32.replace(Some(true));
@@ -2834,6 +2838,8 @@ pub(super) mod gpu {
     /// building programs `emit` refuses for each reason.
     #[test]
     fn a_loop_barrier_form_whose_lane_pairs_are_refused_is_refused() {
+        // upstream test assumes loop_exit off; fork WINDOWS_AMD_DEFAULTS=true enables it by default on AMD Windows (T-183/#436)
+        let _loop_exit = super::super::LoopExitForTest::set(false);
         const OTHER_MEMORY: &str = "lane pairs: a write to memory other than the thread group's";
         const PER_LANE_DESCRIPTOR: &str =
             "a per-lane descriptor written where some lanes may keep the old one";
@@ -2935,6 +2941,8 @@ pub(super) mod gpu {
     /// lane pairs instead.
     #[test]
     fn a_barrier_in_a_loop_each_lane_leaves_on_its_own_takes_lane_pairs() {
+        // upstream test assumes loop_exit off; fork WINDOWS_AMD_DEFAULTS=true enables it by default on AMD Windows (T-183/#436)
+        let _loop_exit = super::super::LoopExitForTest::set(false);
         let mut body = vec![
             0xBE8E_047E, // s_mov_b64 s[14:15], exec
             0xBE8C_047E, // s_mov_b64 s[12:13], exec
