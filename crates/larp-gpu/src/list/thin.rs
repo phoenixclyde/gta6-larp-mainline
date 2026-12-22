@@ -175,7 +175,11 @@ impl Front {
 
     /// Begins a recording, with `pipeline` bound.
     pub(super) fn begin(&mut self, kind: u32, pipeline: This) {
+        let needs_words = self.closed && self.words.capacity() == 0;
         self.leave();
+        if needs_words {
+            self.words = take_words();
+        }
         let recording = Arc::new(Recording::new(kind));
         self.classify_whole = native_compute(kind);
         self.recording = Some(recording);
@@ -210,7 +214,8 @@ impl Front {
         }
         self.words.push(op | (args.len() as u64) << 16);
         self.words.extend_from_slice(args);
-        if self.words.len() >= chunk() {
+        // Close performs the final handoff after marking the front closed.
+        if self.words.len() >= chunk() && op != CLOSE {
             self.hand_over();
         }
     }
@@ -276,8 +281,12 @@ impl Front {
             recording.keep_up(self.words.len());
         }
         self.classify_whole = false;
-        let fresh = held(&WORDS).take().unwrap_or_else(|| Vec::with_capacity(chunk() + 256));
-        let words = std::mem::replace(&mut self.words, fresh);
+        let words = if self.closed {
+            // No writer can append until Begin opens the next recording.
+            std::mem::take(&mut self.words)
+        } else {
+            std::mem::replace(&mut self.words, take_words())
+        };
         if !self.retained.refs.is_empty() {
             held(&recording.retained).append(&mut self.retained.refs);
         }
@@ -345,6 +354,10 @@ impl Pool {
             self.streams.push(s);
         }
     }
+}
+
+fn take_words() -> Vec<u64> {
+    held(&WORDS).take().unwrap_or_else(|| Vec::with_capacity(chunk() + 256))
 }
 
 fn give_back(streams: Vec<Vec<u64>>) {
@@ -2199,6 +2212,41 @@ mod pool_tests {
     use super::*;
 
     #[test]
+    fn closing_thin_front_does_not_keep_a_replacement_buffer() {
+        let mut front = Front::default();
+        front.begin(0, std::ptr::null());
+        let recording = front.recording.clone().expect("begin created a recording");
+        // Keep the worker away; inspect the exact stream queued for it.
+        held(&recording.inner).scheduled = true;
+        front.close();
+        assert_eq!(held(&recording.inner).chunks[0].as_slice(), &[RESET | (1 << 16), 0, CLOSE]);
+        assert_eq!(front.words.capacity(), 0, "a closed front cannot record into a spare");
+        front.begin(0, std::ptr::null());
+        assert_eq!(front.words.as_slice(), &[RESET | (1 << 16), 0]);
+    }
+
+    #[test]
+    fn closing_thin_front_at_exact_chunk_does_not_take_a_replacement_buffer() {
+        let mut front = Front::default();
+        front.begin(0, std::ptr::null());
+        let recording = front.recording.clone().expect("begin created a recording");
+        held(&recording.inner).scheduled = true;
+
+        while front.words.len() + 3 < chunk() {
+            front.put(Plain::COPY_RESOURCE as u64, &[0, 0]);
+        }
+        assert_eq!(front.words.len(), chunk() - 1);
+        let mut expected = front.words.clone();
+        expected.push(CLOSE);
+
+        front.close();
+        assert_eq!(front.words.capacity(), 0);
+        let inner = held(&recording.inner);
+        assert_eq!(inner.chunks.len(), 1);
+        assert_eq!(inner.chunks[0], expected);
+    }
+
+    #[test]
     fn the_pool_keeps_at_most_its_bytes() {
         let mut pool = Pool::new();
         // 1,024 streams grown to the most a stream may be kept at: 48 MiB
@@ -2614,11 +2662,7 @@ mod let_go_tests {
             front
         });
 
-        let deadline = std::time::Instant::now() + Duration::from_secs(30);
-        while held(&recording.inner).queued == 0 {
-            assert!(std::time::Instant::now() < deadline, "the deferred prefix is handed over");
-            std::thread::yield_now();
-        }
+        wait_until_queued(&recording, "the deferred prefix is handed over");
         {
             let inner = held(&recording.inner);
             assert_eq!(inner.queued, prefix);
@@ -2768,6 +2812,17 @@ mod let_go_tests {
         assert!(gone.upgrade().is_none(), "barrier overflow recording is dropped");
     }
 
+    /// Waits until `recording` has words queued, for at most 30 s, then
+    /// panics with `what`. The lock is taken only for each look, never
+    /// held across the yield.
+    fn wait_until_queued(recording: &Recording, what: &str) {
+        let deadline = std::time::Instant::now() + Duration::from_secs(30);
+        while held(&recording.inner).queued == 0 {
+            assert!(std::time::Instant::now() < deadline, "{what}");
+            std::thread::yield_now();
+        }
+    }
+
     fn check_large_call(deferred: bool) {
         let _pausing = held(&PAUSING);
         const GROUPS: usize = 4;
@@ -2795,8 +2850,11 @@ mod let_go_tests {
             })
         };
         let first_op = |r: &Recording| held(&r.inner).chunks.front().map(|c| c[0] & 0xffff);
-        assert!(done.recv_timeout(Duration::from_millis(300)).is_err(), "the big call waits");
         let prefix = if deferred { BACKLOG - 3 } else { 3 };
+        // The prefix is handed over before the big call waits, but a loaded
+        // runner (Wine) may not have got that far in the 300 ms below.
+        wait_until_queued(&recording, "the prefix is handed over");
+        assert!(done.recv_timeout(Duration::from_millis(300)).is_err(), "the big call waits");
         assert_eq!(held(&recording.inner).queued, prefix, "and is not copied yet");
         assert_eq!(first_op(&recording), Some(Plain::COPY_RESOURCE as u64));
         // The first chunk is taken and held in translation: none waits.
@@ -2806,11 +2864,7 @@ mod let_go_tests {
             std::thread::spawn(move || recording.run())
         };
         inside_rx.recv_timeout(Duration::from_secs(30)).expect("the worker takes the first chunk");
-        let deadline = std::time::Instant::now() + Duration::from_secs(30);
-        while held(&recording.inner).queued == 0 {
-            assert!(std::time::Instant::now() < deadline, "the big call is copied once there is room");
-            std::thread::yield_now();
-        }
+        wait_until_queued(&recording, "the big call is copied once there is room");
         assert_eq!(held(&recording.inner).queued, need, "it alone waits");
         assert_eq!(first_op(&recording), Some(BARRIER_GROUPS));
         assert!(done.recv_timeout(Duration::from_millis(300)).is_err(), "writing down waits for it too");

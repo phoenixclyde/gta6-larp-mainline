@@ -49,6 +49,9 @@ mod askwhy;
 mod texheap;
 mod barriers;
 mod byteviews;
+/// A hardware/capability report for `larp gpu-report`: adapter, D3D12 tiers,
+/// Agility SDK runtime and upscaler library files.
+pub mod capabilities;
 mod pix;
 mod made;
 mod heaps;
@@ -141,6 +144,7 @@ pub mod reflex;
 pub mod regions;
 mod residency;
 pub mod resource;
+mod ring;
 pub mod root;
 pub mod rootsize;
 pub mod rr;
@@ -150,6 +154,7 @@ mod sessionwatch;
 pub mod shader_cache;
 pub mod shader_replace;
 pub mod sharpen;
+pub mod stabilise;
 mod memory;
 mod memdiag;
 mod shadow;
@@ -193,6 +198,12 @@ pub use output_mode::{set_default_present_cap, set_output_sizes, set_present_siz
 pub use hostmem::title_wc_heap;
 pub use drivercache::shutdown as shutdown_driver_cache_trim;
 pub use titleviews::title_memory_view;
+
+/// Starts the periodic memory diagnostics worker before title/present threads begin.
+/// Returns false if the worker could not be created.
+pub fn start_memory_diagnostics() -> bool {
+    memdiag::start()
+}
 
 #[doc(hidden)]
 pub fn manifest_pipeline_sources() -> &'static [(&'static str, &'static str)] {

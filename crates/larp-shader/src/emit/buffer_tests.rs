@@ -17,6 +17,12 @@
 // feeds the translator's cache key (`crate::sources`).
 larp_core::agility_for_tests!();
 
+// The checked instruction encoder lives with the shared test support
+// (`tests/support/`), outside `src/`: declared here, in a module only
+// tests compile, it never enters the translator's cache key.
+#[path = "../../tests/support/gfx10_encoder.rs"]
+mod test_encoder;
+
 /// `(Q, r)`: `Q = floor(a * 2^32 / d)` as the translation computes it in
 /// 32 bits, `d = 2^w - 1`, and the remainder of `a * (2^32 mod d)` by `d`.
 fn quotient(a: u32, w: u32) -> (u32, u32) {
@@ -207,6 +213,75 @@ fn unsupported_backends_skip_but_capable_backend_failures_do_not() {
         Err("warp: validation failed".to_owned()),
         "a failure on the second backend must not be hidden by the first passing"
     );
+}
+
+/// How a wait on a fence for one submission ended.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum FenceWait {
+    /// The fence reached its value: the submission's resources may be read and released.
+    Done,
+    /// The device was removed: it no longer uses the resources, which may be released but
+    /// hold nothing to read.
+    Removed,
+    /// Neither, in the time allowed: the GPU may still use the resources, so they are kept.
+    TimedOut,
+}
+
+/// Polls a fence until it reaches `target`, the device is removed, or `timed_out` says to
+/// stop. `poll` returns the fence's completed value and whether the device reports its
+/// removal. A removed device's fence reads `u64::MAX` (D3D12 `GetCompletedValue`), so that
+/// value counts as removal, never as done; `target` is below it.
+pub(super) fn wait_fence(
+    target: u64,
+    mut poll: impl FnMut() -> (u64, bool),
+    mut timed_out: impl FnMut() -> bool,
+) -> FenceWait {
+    debug_assert!(target < u64::MAX, "u64::MAX is the removed device's value");
+    loop {
+        let (completed, removed) = poll();
+        if removed || completed == u64::MAX {
+            return FenceWait::Removed;
+        }
+        if completed >= target {
+            return FenceWait::Done;
+        }
+        if timed_out() {
+            return FenceWait::TimedOut;
+        }
+        std::thread::yield_now();
+    }
+}
+
+/// A wait over the scripted polls `seen`, timing out once they run out.
+fn wait_over(seen: &[(u64, bool)]) -> FenceWait {
+    let mut polls = seen.iter().copied();
+    let mut left = seen.len();
+    wait_fence(
+        1,
+        || polls.next().expect("polled past the script"),
+        || {
+            left -= 1;
+            left == 0
+        },
+    )
+}
+
+/// Only a fence seen reaching its value allows readback: a fence still short of it when time
+/// runs out, and a removed device's `u64::MAX`, do not.
+#[test]
+fn a_fence_wait_reads_back_only_once_the_fence_is_reached() {
+    use FenceWait::{Done, Removed, TimedOut};
+    let cases: [(&[(u64, bool)], FenceWait, &str); 6] = [
+        (&[(0, false), (0, false)], TimedOut, "0, then time runs out"),
+        (&[(u64::MAX, false)], Removed, "u64::MAX is removal"),
+        (&[(0, false), (1, false)], Done, "0, then 1"),
+        (&[(0, false), (2, false)], Done, "past the value"),
+        (&[(0, false), (1, true)], Removed, "removal wins over 1"),
+        (&[(0, false), (0, true)], Removed, "removal before 1"),
+    ];
+    for (seen, want, why) in cases {
+        assert_eq!(wait_over(seen), want, "{why}");
+    }
 }
 
 /// Every code of every width from 2 to 16 gives the nearest float by the
@@ -648,6 +723,10 @@ pub(super) mod gpu {
         }
     }
 
+    /// Held by the loop-exit GPU tests (`loop_exit_tests.rs`) while they dispatch: two of
+    /// them at once on WARP have hung or crashed the test process in cool_fox's runs.
+    pub(in crate::emit) static ONE_AT_A_TIME: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
     /// Serializes tests that temporarily modify global `VIEW_LIMIT` / `TITLE_LIMIT`
     /// against concurrent shader-lowering tests in this module.
     static VIEW_LIMIT_LOCK: std::sync::RwLock<()> = std::sync::RwLock::new(());
@@ -683,7 +762,7 @@ pub(super) mod gpu {
         }
     }
 
-    fn buffer(device: &ID3D12Device, bytes: u64, heap: D3D12_HEAP_TYPE, state: D3D12_RESOURCE_STATES) -> ID3D12Resource {
+    pub(in crate::emit) fn buffer(device: &ID3D12Device, bytes: u64, heap: D3D12_HEAP_TYPE, state: D3D12_RESOURCE_STATES) -> ID3D12Resource {
         let props = D3D12_HEAP_PROPERTIES { Type: heap, ..Default::default() };
         let desc = D3D12_RESOURCE_DESC {
             Dimension: D3D12_RESOURCE_DIMENSION_BUFFER,
@@ -707,7 +786,7 @@ pub(super) mod gpu {
         r.expect("a buffer")
     }
 
-    fn transition(r: &ID3D12Resource, from: D3D12_RESOURCE_STATES, to: D3D12_RESOURCE_STATES) -> D3D12_RESOURCE_BARRIER {
+    pub(in crate::emit) fn transition(r: &ID3D12Resource, from: D3D12_RESOURCE_STATES, to: D3D12_RESOURCE_STATES) -> D3D12_RESOURCE_BARRIER {
         D3D12_RESOURCE_BARRIER {
             Type: D3D12_RESOURCE_BARRIER_TYPE_TRANSITION,
             Flags: D3D12_RESOURCE_BARRIER_FLAG_NONE,
@@ -720,6 +799,58 @@ pub(super) mod gpu {
                     StateAfter: to,
                 }),
             },
+        }
+    }
+
+    /// Runs the closed `list` on `queue` and waits for it to finish. `keep` holds a reference
+    /// to every object the list uses (allocator, heaps, resources, the list, queue and fence); they
+    /// are released once the fence shows the list finished or the device is removed, and
+    /// leaked on any other path (a failed signal, a timeout), where the GPU may still use
+    /// them. `Ok` only when the list finished, so its results may be read.
+    pub(in crate::emit) fn execute_and_wait(
+        device: &ID3D12Device,
+        queue: &ID3D12CommandQueue,
+        list: &ID3D12GraphicsCommandList,
+        keep: Vec<windows::core::IUnknown>,
+    ) -> Result<(), String> {
+        let e = |e: windows::core::Error| e.to_string();
+        // SAFETY: D3D12 calls on live objects. Nothing runs on the GPU before
+        // ExecuteCommandLists, so an early return before it drops nothing in flight; after
+        // it, `keep` is dropped only on `Done` or `Removed`, and forgotten otherwise.
+        unsafe {
+            let fence: ID3D12Fence = device.CreateFence(0, D3D12_FENCE_FLAG_NONE).map_err(e)?;
+            let mut keep = keep;
+            keep.push(fence.cast::<windows::core::IUnknown>().map_err(e)?);
+            let lists = [Some(list.cast::<ID3D12CommandList>().map_err(e)?)];
+            queue.ExecuteCommandLists(&lists);
+            if let Err(err) = queue.Signal(&fence, 1) {
+                std::mem::forget(keep);
+                return Err(format!(
+                    "signal failed ({err}); the submission's objects are leaked"
+                ));
+            }
+            let start = std::time::Instant::now();
+            let ended = super::wait_fence(
+                1,
+                || {
+                    (
+                        fence.GetCompletedValue(),
+                        device.GetDeviceRemovedReason().is_err(),
+                    )
+                },
+                || start.elapsed() > std::time::Duration::from_secs(60),
+            );
+            match ended {
+                super::FenceWait::Done => Ok(()),
+                super::FenceWait::Removed => Err(format!(
+                    "device removed: {:?}",
+                    device.GetDeviceRemovedReason()
+                )),
+                super::FenceWait::TimedOut => {
+                    std::mem::forget(keep);
+                    Err("the list did not finish in 60 s; its objects are leaked".to_owned())
+                }
+            }
         }
     }
 
@@ -1438,6 +1569,7 @@ pub(super) mod gpu {
 
     mod host_float_tests {
         use super::*;
+        use crate::emit::buffer_tests::test_encoder::{Src, Vgpr, vop2 as build_vop2};
 
         struct ResetFloatBits(Option<u32>);
         impl Drop for ResetFloatBits {
@@ -1514,7 +1646,7 @@ pub(super) mod gpu {
         #[test]
         fn bitmask_isolates_each_fast_path_in_emitted_dxil() {
             // 1. FMax/FMin: only bit 0 changes emitted DXIL.
-            let max_body = [vop2(0x10, 0, 2, vgpr(1))];
+            let max_body = [build_vop2(0x10, Vgpr(0), Src::Vgpr(1), Vgpr(2)).unwrap()];
             let dxil_0 = with_float_bits(0, || build_valu_cs(&max_body).dxil);
             let dxil_1 = with_float_bits(1, || build_valu_cs(&max_body).dxil);
             let dxil_2 = with_float_bits(2, || build_valu_cs(&max_body).dxil);
@@ -1524,7 +1656,7 @@ pub(super) mod gpu {
             assert_eq!(dxil_0, dxil_4, "bit 2 must not affect v_max_f32 lowering");
 
             // 2. legacy_mul (dynamic): bit 1 only optimizes constant factors; two dynamic operands stay unchanged.
-            let mul_body = [vop2(0x07, 0, 2, vgpr(1))];
+            let mul_body = [build_vop2(0x07, Vgpr(0), Src::Vgpr(1), Vgpr(2)).unwrap()];
             let m0 = with_float_bits(0, || build_valu_cs(&mul_body).dxil);
             let m1 = with_float_bits(1, || build_valu_cs(&mul_body).dxil);
             let m2 = with_float_bits(2, || build_valu_cs(&mul_body).dxil);
@@ -1536,7 +1668,7 @@ pub(super) mod gpu {
             // 3. legacy_mul with inline normal constant vs subnormal literal:
             // normal constant skips its own zero check; subnormal literal must NOT.
             let sub_const_body = [vop2(0x07, 0, 1, 0xFF), 0x0000_0001];
-            let norm_const_body = [vop2(0x07, 0, 1, 244)]; // 2.0 inline float
+            let norm_const_body = [build_vop2(0x07, Vgpr(0), Src::Const(244), Vgpr(1)).unwrap()]; // 2.0 inline float
             let sub_dxil = with_float_bits(2, || build_valu_cs(&sub_const_body).dxil);
             let norm_base = with_float_bits(0, || build_valu_cs(&norm_const_body).dxil);
             let norm_dxil = with_float_bits(2, || build_valu_cs(&norm_const_body).dxil);
@@ -1585,7 +1717,7 @@ pub(super) mod gpu {
                 }
             }
             for (op, name) in [(0x10u32, "v_max_f32"), (0x0F, "v_min_f32")] {
-                let body = [vop2(op, 0, 2, vgpr(1))];
+                let body = [build_vop2(op, Vgpr(0), Src::Vgpr(1), Vgpr(2)).unwrap()];
                 let base = eval_shader(0, &body, &cases);
                 let fast = eval_shader(1, &body, &cases);
                 for ((label_b, b_res), (label_f, f_res)) in base.iter().zip(fast.iter()) {
@@ -1664,7 +1796,7 @@ pub(super) mod gpu {
                     pair_cases.push([a, b, 0, 0]);
                 }
             }
-            let dyn_body = [vop2(0x07, 0, 2, vgpr(1))];
+            let dyn_body = [build_vop2(0x07, Vgpr(0), Src::Vgpr(1), Vgpr(2)).unwrap()];
             let base = eval_shader(0, &dyn_body, &pair_cases);
             let fast = eval_shader(2, &dyn_body, &pair_cases);
             for ((label_b, b_res), (label_f, f_res)) in base.iter().zip(fast.iter()) {
@@ -2059,9 +2191,9 @@ pub(super) mod gpu {
         fn all_bitmask_combinations_match_baseline_on_combined_shader() {
             // Exercises v_max_f32, v_min_f32, v_mul_legacy_f32, and med3(x, -1.0, 1.0) together.
             let body = [
-                vop2(0x10, 5, 2, vgpr(1)), // v5 = max(v1, v2)
-                vop2(0x0F, 6, 2, vgpr(1)), // v6 = min(v1, v2)
-                vop2(0x07, 7, 6, vgpr(5)), // v7 = legacy_mul(v5, v6)
+                build_vop2(0x10, Vgpr(5), Src::Vgpr(1), Vgpr(2)).unwrap(), // v5 = max(v1, v2)
+                build_vop2(0x0F, Vgpr(6), Src::Vgpr(1), Vgpr(2)).unwrap(), // v6 = min(v1, v2)
+                build_vop2(0x07, Vgpr(7), Src::Vgpr(5), Vgpr(6)).unwrap(), // v7 = legacy_mul(v5, v6)
                 vop3_med3(0, vgpr(7), 243, 242)[0], // v0 = med3(v7, -1.0, 1.0)
                 vop3_med3(0, vgpr(7), 243, 242)[1],
             ];
@@ -2101,7 +2233,7 @@ pub(super) mod gpu {
             assert_eq!(crate::emit::lower::resolve_host_float_bits(0b111, true), 0b111);
             assert_eq!(crate::emit::lower::resolve_host_float_bits(0b101, true), 0b101);
 
-            let max_body = [vop2(0x10, 0, 2, vgpr(1))];
+            let max_body = [build_vop2(0x10, Vgpr(0), Src::Vgpr(1), Vgpr(2)).unwrap()];
             let prev_wave = crate::emit::lower::TEST_HOST_WAVE32.replace(Some(true));
             let base_w32 = with_float_bits(0, || build_valu_cs(&max_body).dxil);
             let non_nv_w32 = with_float_bits(

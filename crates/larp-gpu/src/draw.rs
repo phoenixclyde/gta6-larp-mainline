@@ -24,6 +24,7 @@ use windows::core::Interface;
 use crate::host::HostList;
 use crate::object::This;
 use crate::pipeline::host::HostPipeline;
+use crate::shadow::joined;
 use crate::tablefill::Described;
 
 /// A root argument as the title set it.
@@ -992,6 +993,16 @@ impl Drop for State {
     }
 }
 
+fn retained_vec_payload_bytes<T>(values: &Vec<T>) -> usize {
+    values.capacity().saturating_mul(std::mem::size_of::<T>())
+}
+
+fn retained_map_payload_bytes<K, V>(values: &crate::host::FastMap<K, V>) -> usize {
+    values
+        .capacity()
+        .saturating_mul(std::mem::size_of::<(K, V)>())
+}
+
 fn resolve_root_uav_slot<S: Clone, K: Eq + std::hash::Hash>(
     cache: &mut crate::host::FastMap<K, (u32, Option<S>, bool)>,
     key: K,
@@ -1279,6 +1290,18 @@ impl Built {
         reuse_built_vec(&mut self.before);
         reuse_built_vec(&mut self.before_bytes);
         reuse_built_vec(&mut self.found);
+    }
+
+    fn estimated_payload_bytes(&self) -> usize {
+        retained_vec_payload_bytes(&self.entries)
+            .saturating_add(retained_vec_payload_bytes(&self.owing))
+            .saturating_add(retained_vec_payload_bytes(&self.at))
+            .saturating_add(retained_vec_payload_bytes(&self.words))
+            .saturating_add(retained_vec_payload_bytes(&self.bytes))
+            .saturating_add(retained_vec_payload_bytes(&self.records))
+            .saturating_add(retained_vec_payload_bytes(&self.before))
+            .saturating_add(retained_vec_payload_bytes(&self.before_bytes))
+            .saturating_add(retained_vec_payload_bytes(&self.found))
     }
 }
 
@@ -2422,13 +2445,22 @@ impl<T> Default for Picks<T> {
     }
 }
 
+/// Until a second distinct view arrives the cached bounds are the only
+/// endpoints. Keep their multiplicity without allocating two trees.
+enum SpanCounts {
+    Same(u32),
+    Distinct {
+        starts: std::collections::BTreeMap<u64, u32>,
+        ends: std::collections::BTreeMap<u64, u32>,
+    },
+}
+
 /// The views of [`Picks`]' slots that read one host copy: where they begin
 /// and end in title memory, each with the number of views there. The span
 /// they cover is from the lowest beginning to the highest end.
 struct Span<T = crate::shadow::Shadow> {
     shadow: std::sync::Arc<T>,
-    from: std::collections::BTreeMap<u64, u32>,
-    to: std::collections::BTreeMap<u64, u32>,
+    counts: SpanCounts,
     min_from: u64,
     max_to: u64,
 }
@@ -2439,26 +2471,49 @@ impl<T> Span<T> {
     }
 
     fn add(&mut self, from: u64, to: u64) {
-        *self.from.entry(from).or_default() += 1;
-        *self.to.entry(to).or_default() += 1;
+        let same = (from, to) == self.covers();
+        if let SpanCounts::Same(n) = &mut self.counts {
+            if same {
+                *n += 1;
+                return;
+            }
+            self.counts = SpanCounts::Distinct {
+                starts: [(self.min_from, *n)].into(),
+                ends: [(self.max_to, *n)].into(),
+            };
+        }
+        if let SpanCounts::Distinct { starts, ends } = &mut self.counts {
+            *starts.entry(from).or_default() += 1;
+            *ends.entry(to).or_default() += 1;
+        }
         self.min_from = self.min_from.min(from);
         self.max_to = self.max_to.max(to);
     }
 
-    /// The other ends are looked up only when the outermost goes.
-    fn remove(&mut self, from: u64, to: u64) {
-        if Self::uncount(&mut self.from, from)
+    /// Whether the last view left. Only look up a new bound when the
+    /// outermost goes. Keep promoted trees until the span leaves the map.
+    fn remove(&mut self, from: u64, to: u64) -> bool {
+        let (starts, ends) = match &mut self.counts {
+            SpanCounts::Same(n) => {
+                debug_assert_eq!((self.min_from, self.max_to), (from, to));
+                *n -= 1;
+                return *n == 0;
+            }
+            SpanCounts::Distinct { starts, ends } => (starts, ends),
+        };
+        if Self::uncount(starts, from)
             && from == self.min_from
-            && let Some((&next, _)) = self.from.first_key_value()
+            && let Some((&next, _)) = starts.first_key_value()
         {
             self.min_from = next;
         }
-        if Self::uncount(&mut self.to, to)
+        if Self::uncount(ends, to)
             && to == self.max_to
-            && let Some((&next, _)) = self.to.last_key_value()
+            && let Some((&next, _)) = ends.last_key_value()
         {
             self.max_to = next;
         }
+        starts.is_empty()
     }
 
     /// One view fewer has an end at `at`; whether none has now.
@@ -2490,8 +2545,7 @@ fn join_span<T>(spans: &mut Spans<T>, (shadow, from, to): &(std::sync::Arc<T>, u
         Entry::Vacant(none) => {
             none.insert(Span {
                 shadow: shadow.clone(),
-                from: [(*from, 1)].into(),
-                to: [(*to, 1)].into(),
+                counts: SpanCounts::Same(1),
                 min_from: *from,
                 max_to: *to,
             });
@@ -2505,8 +2559,7 @@ fn leave_span<T>(spans: &mut Spans<T>, (shadow, from, to): &(std::sync::Arc<T>, 
     let key = std::sync::Arc::as_ptr(shadow) as usize;
     let Some(span) = spans.get_mut(&key) else { return false };
     let before = span.covers();
-    span.remove(*from, *to);
-    if span.from.is_empty() {
+    if span.remove(*from, *to) {
         spans.remove(&key);
         return true;
     }
@@ -3724,9 +3777,16 @@ impl<T> Picks<T> {
     /// changed its outer endpoints.
     fn published_spans(&mut self) -> std::sync::Arc<[(std::sync::Arc<T>, u64, u64)]> {
         let snapshot = self.published.get_or_insert_with(|| {
-            let built: Vec<_> =
-                self.spans.values().map(|span| (span.shadow.clone(), span.min_from, span.max_to)).collect();
-            std::sync::Arc::from(built)
+            // A range gives Arc's collector a trusted length, so it can fill
+            // the slice directly under HEAP_PICKS. Collecting map values
+            // directly still stages through a Vec on the pinned toolchain.
+            let mut spans = self.spans.values();
+            (0..spans.len())
+                .map(|_| {
+                    let span = spans.next().expect("exact number of spans in the borrowed map");
+                    (span.shadow.clone(), span.min_from, span.max_to)
+                })
+                .collect()
         });
         snapshot.clone()
     }
@@ -3747,23 +3807,6 @@ impl<T> Picks<T> {
             _ => None,
         }
     }
-}
-
-/// `ranges` in order, those that meet joined.
-fn joined(mut ranges: Vec<(u64, u64)>) -> Vec<(u64, u64)> {
-    ranges.sort_unstable();
-    let mut write = 0;
-    for read in 0..ranges.len() {
-        let (start, end) = ranges[read];
-        if write > 0 && start <= ranges[write - 1].1 {
-            ranges[write - 1].1 = ranges[write - 1].1.max(end);
-        } else {
-            ranges[write] = (start, end);
-            write += 1;
-        }
-    }
-    ranges.truncate(write);
-    ranges
 }
 
 #[cfg(test)]
@@ -3791,7 +3834,7 @@ mod joined_in_place_tests {
 
     #[test]
     fn joins_empty_ranges_without_allocating() {
-        let ranges = Vec::new();
+        let ranges = Vec::<(u64, u64)>::new();
         let joined = joined(ranges);
         assert!(joined.is_empty());
     }
@@ -4407,6 +4450,157 @@ impl State {
     pub(crate) fn clear_for_recycle(&mut self) {
         self.clear();
         self.recycled_clean = true;
+    }
+
+    /// Approximate retained heap payload for the idle-state memory budget.
+    /// HashMap control tables and allocator metadata are intentionally excluded.
+    pub(crate) fn estimated_payload_bytes(&self) -> usize {
+        let State {
+            hud_radar_group: _,
+            pending_gbuffer: _,
+            pipeline: _,
+            heaps: _,
+            graphics,
+            compute,
+            vertex: _,
+            index: _,
+            targets,
+            depth: _,
+            targets_key: _,
+            depth_state: _,
+            targets_noted: _,
+            topology: _,
+            topology_set: _,
+            target_handles,
+            depth_handle: _,
+            targets_set: _,
+            target_views,
+            depth_view: _,
+            viewports,
+            viewports_set: _,
+            scissors,
+            scissors_set: _,
+            hud_scissors,
+            blend: _,
+            stencil: _,
+            depth_bounds: _,
+            quad_mask: _,
+            quad_classed: _,
+            quad_bits: _,
+            #[cfg(feature = "diagnostics")]
+            quad_unused: _,
+            #[cfg(feature = "diagnostics")]
+            views,
+            host_pipeline: _,
+            host_rests: _,
+            host_roots: _,
+            sent,
+            host_heaps: _,
+            heap_tables: _,
+            dynamic,
+            held,
+            live: _,
+            seen,
+            root_uav_slots,
+            table_slots,
+            persistent,
+            built_pool,
+            lent,
+            singles,
+            list_views,
+            tables_gone: _,
+            upload_blocks,
+            part: _,
+            scratch,
+            cursor: _,
+            memo,
+            input_vertex: _,
+            input_index: _,
+            input_copies,
+            recycled_clean: _,
+            const_at_cache,
+            const_at_cache_misses: _,
+        } = self;
+
+        let mut bytes = std::mem::size_of::<Self>()
+            .saturating_add(retained_vec_payload_bytes(graphics))
+            .saturating_add(retained_vec_payload_bytes(compute))
+            .saturating_add(retained_vec_payload_bytes(targets))
+            .saturating_add(retained_vec_payload_bytes(target_handles))
+            .saturating_add(retained_vec_payload_bytes(target_views))
+            .saturating_add(retained_vec_payload_bytes(viewports))
+            .saturating_add(retained_vec_payload_bytes(scissors))
+            .saturating_add(retained_vec_payload_bytes(hud_scissors))
+            .saturating_add(retained_vec_payload_bytes(dynamic))
+            .saturating_add(retained_vec_payload_bytes(held))
+            .saturating_add(retained_vec_payload_bytes(&sent.had[0]))
+            .saturating_add(retained_vec_payload_bytes(&sent.had[1]))
+            .saturating_add(retained_map_payload_bytes(root_uav_slots))
+            .saturating_add(retained_vec_payload_bytes(&table_slots[0]))
+            .saturating_add(retained_vec_payload_bytes(&table_slots[1]))
+            .saturating_add(retained_map_payload_bytes(persistent))
+            .saturating_add(retained_vec_payload_bytes(built_pool))
+            .saturating_add(retained_vec_payload_bytes(&singles.1))
+            .saturating_add(retained_map_payload_bytes(list_views))
+            .saturating_add(retained_map_payload_bytes(const_at_cache))
+            .saturating_add(retained_vec_payload_bytes(upload_blocks))
+            .saturating_add(retained_vec_payload_bytes(&scratch.values))
+            .saturating_add(retained_vec_payload_bytes(&scratch.made))
+            .saturating_add(retained_vec_payload_bytes(&scratch.addresses))
+            .saturating_add(retained_vec_payload_bytes(&scratch.constants))
+            .saturating_add(retained_vec_payload_bytes(&scratch.rtvs))
+            .saturating_add(retained_vec_payload_bytes(&scratch.words))
+            .saturating_add(retained_vec_payload_bytes(&scratch.starts))
+            .saturating_add(retained_vec_payload_bytes(&scratch.selected))
+            .saturating_add(retained_vec_payload_bytes(&scratch.viewed))
+            .saturating_add(retained_vec_payload_bytes(&scratch.twins))
+            .saturating_add(retained_vec_payload_bytes(&scratch.kinds))
+            .saturating_add(retained_vec_payload_bytes(&memo.slots))
+            .saturating_add(retained_vec_payload_bytes(input_copies));
+
+        for bits in [
+            &seen.named,
+            &seen.read,
+            &seen.write,
+            &seen.texture,
+            &seen.owned_read,
+            &seen.owned_write,
+            &seen.object_read,
+        ] {
+            bytes = bytes
+                .saturating_add(retained_vec_payload_bytes(&bits.words))
+                .saturating_add(retained_vec_payload_bytes(&bits.set));
+        }
+
+        for slot in table_slots.iter().flatten() {
+            bytes = bytes.saturating_add(
+                std::mem::size_of::<Built>().saturating_add(slot.built.estimated_payload_bytes()),
+            );
+        }
+        for built in persistent.values() {
+            bytes = bytes.saturating_add(
+                std::mem::size_of::<Built>().saturating_add(built.estimated_payload_bytes()),
+            );
+        }
+        for built in built_pool {
+            bytes = bytes.saturating_add(
+                std::mem::size_of::<Built>().saturating_add(built.estimated_payload_bytes()),
+            );
+        }
+        if let Some(built) = lent {
+            bytes = bytes.saturating_add(
+                std::mem::size_of::<Built>().saturating_add(built.estimated_payload_bytes()),
+            );
+        }
+
+        #[cfg(feature = "diagnostics")]
+        {
+            bytes = bytes
+                .saturating_add(retained_vec_payload_bytes(&views.bound))
+                .saturating_add(retained_vec_payload_bytes(&views.keys));
+        }
+
+        bytes
     }
 
     /// What dropping it and taking `State::default()` did, keeping the
@@ -6672,7 +6866,7 @@ impl State {
             crate::list::note_dispatch_x(all(asked), all([x, y, z]));
         }
         let groups = [x, y, z];
-        let ([x, y, z], cut) = clamp_direct_dispatch(groups, group_base(p).is_some());
+        let ([x, y, z], cut) = clamp_direct_dispatch(groups, p.group_base.is_some());
         if cut {
             once!(
                 asked = format_args!("{}x{}x{}", groups[0], groups[1], groups[2]),
@@ -6691,7 +6885,7 @@ impl State {
         list.note_program(|| self.program_text("dispatch"));
         #[cfg(feature = "diagnostics")]
         let recorded = self.record_before(list, true, || format!("dispatch {x}x{y}x{z}"));
-        match group_base(p) {
+        match p.group_base {
             Some((param, dword)) if x > crate::indirect::PART => {
                 // More than the host runs in one dimension: in parts.
                 // SAFETY: an open list with everything set; the parameter
@@ -8927,13 +9121,20 @@ impl State {
         Some(index)
     }
 
+    #[inline]
+    fn reset_singles(&mut self, heap_key: usize) {
+        if self.singles.0 != heap_key {
+            self.singles.0 = heap_key;
+            // The indices belong to the old heap; the Vec storage does not.
+            self.singles.1.clear();
+        }
+    }
+
     /// A single dynamic slot of the view heap `heap_key`
     /// for this list, taken [`SINGLES_AT_ONCE`] at a time and held with the
     /// list's other dynamic slots until its submission has run.
     fn single(&mut self, heap_key: usize, host: &crate::descriptor::host::HostHeap) -> Option<u32> {
-        if self.singles.0 != heap_key {
-            self.singles = (heap_key, Vec::new());
-        }
+        self.reset_singles(heap_key);
         if let Some(index) = self.singles.1.pop() {
             return Some(index);
         }
@@ -9526,7 +9727,7 @@ impl State {
         // which may have more groups than the host runs in one dimension:
         // in parts if its program's record can pass that, else as made.
         let based = if kind == DISPATCH && max == 1 && count.is_none() {
-            group_base(p)
+            p.group_base
         } else {
             None
         };
@@ -9660,6 +9861,31 @@ impl State {
         }
         if kind == DISPATCH {
             order_compute_output(list, p);
+            if max == 1
+                && count.is_none()
+                && parts.is_none()
+                && crate::rr::active()
+                && list.rr.is_graphics()
+                && p.stages
+                    .first()
+                    .is_some_and(|s| s.shader.hash == crate::rr::hit::SPATIAL_FILTER_HASH)
+                && let [Root::Table(scene), Root::Table(refl), ..] =
+                    self.roots_ref(true).as_slice()
+                && *scene != 0
+                && *refl != 0
+                && let Some(depth_slot) = scene.checked_add(752 * 4)
+                && let Some(hit_slot) = refl.checked_add(16 * 4)
+                && let Some(owners_slot) = refl.checked_add(32 * 4)
+                && let Some(View::Shader(depth, _)) = crate::descriptor::view(depth_slot)
+                && let Some(View::Shader(hit, _)) = crate::descriptor::view(hit_slot)
+                && let Some(View::Shader(owners, _)) = crate::descriptor::view(owners_slot)
+            {
+                let frame = crate::frame::current();
+                if let Some(route) = crate::rr::hit::note(list, hit, owners, depth, frame) {
+                    list.rr.note_hit(route);
+                    self.after_foreign(list);
+                }
+            }
         }
         #[cfg(feature = "diagnostics")]
         crate::passrec::after(list, recorded);
@@ -9785,25 +10011,6 @@ fn split_report(frames: f64) {
         over as f64 / frames,
         if over == 0 { "none".to_owned() } else { format!("{tag:08x}") },
     );
-}
-
-/// Where a compute pipeline's program takes the number of its first thread
-/// group (`larp_shader::emit::USER_GROUP_BASE`): the root parameter of
-/// its user data and the dword in it.
-fn group_base(p: &crate::pipeline::host::HostPipeline) -> Option<(u32, u32)> {
-    let stage = p.stages.first().filter(|_| p.compute)?;
-    group_base_in(stage.user_data, &stage.translated().host)
-}
-
-/// [`group_base`] of a compute stage whose user data are the root constants at
-/// `user_data` (`(parameter, dwords)`) and whose translation is `host`: the
-/// parameter, and the dword the translation reads the group base from (its
-/// place: the console layout's, or the dense one's).
-fn group_base_in(user_data: Option<(u32, u32)>, host: &larp_shader::emit::HostShader) -> Option<(u32, u32)> {
-    let (param, _) = user_data?;
-    let base = RootType::Other(larp_shader::emit::USER_GROUP_BASE);
-    let word = host.user_data.iter().find(|u| u.root == base)?;
-    Some((param, word.index))
 }
 
 /// The word at `entry` of the list a bind built for the table at root
@@ -10993,6 +11200,29 @@ mod tests {
     }
 
     #[test]
+    fn changing_single_heap_clears_indices_and_reuses_capacity() {
+        let mut state = State::default();
+        let free = usize::try_from(SINGLES_AT_ONCE - 1).unwrap();
+        state.singles.1.reserve_exact(free);
+        state.singles.1.extend(0..SINGLES_AT_ONCE - 1);
+        let capacity = state.singles.1.capacity();
+
+        state.reset_singles(1);
+        assert_eq!(state.singles.0, 1);
+        assert!(state.singles.1.is_empty());
+        assert_eq!(state.singles.1.capacity(), capacity);
+
+        state.singles.1.extend(0..SINGLES_AT_ONCE - 1);
+        assert_eq!(state.singles.1.capacity(), capacity);
+        state.reset_singles(1);
+        assert_eq!(state.singles.1.len(), free, "the same heap keeps its free slots");
+
+        state.reset_singles(2);
+        assert!(state.singles.1.is_empty(), "a different heap must not reuse old indices");
+        assert_eq!(state.singles.1.capacity(), capacity);
+    }
+
+    #[test]
     #[ignore = "requires native D3D12, LARP_BYTE_VIEWS=0 and its own process"]
     fn refused_constants_keep_the_draw_and_reuse_the_null_slot() {
         let Some(host) = crate::host::host() else {
@@ -11956,6 +12186,100 @@ mod tests {
     }
 
     #[test]
+    fn estimated_payload_bytes_counts_state_and_nested_container_capacities() {
+        let mut state = State::default();
+        state.scratch.values.reserve_exact(128);
+        state.scratch.viewed.reserve_exact(4);
+        state.scratch.twins.reserve_exact(4);
+        state.scratch.kinds.reserve_exact(4);
+        state.hud_scissors.reserve_exact(16);
+        state.seen.named.words.reserve_exact(64);
+        state.root_uav_slots.reserve(8);
+        state.const_at_cache.reserve(32);
+
+        let mut built = Built::default();
+        built.entries.reserve_exact(128);
+        let nested_bytes = std::mem::size_of::<Built>() + built.estimated_payload_bytes();
+        state.table_slots[0].push(SlotTable {
+            built: Box::new(built),
+            ..Default::default()
+        });
+
+        let expected = std::mem::size_of::<State>()
+            + retained_vec_payload_bytes(&state.scratch.values)
+            + retained_vec_payload_bytes(&state.scratch.viewed)
+            + retained_vec_payload_bytes(&state.scratch.twins)
+            + retained_vec_payload_bytes(&state.scratch.kinds)
+            + retained_vec_payload_bytes(&state.hud_scissors)
+            + retained_vec_payload_bytes(&state.seen.named.words)
+            + retained_map_payload_bytes(&state.root_uav_slots)
+            + retained_map_payload_bytes(&state.const_at_cache)
+            + retained_vec_payload_bytes(&state.table_slots[0])
+            + nested_bytes;
+        assert_eq!(state.estimated_payload_bytes(), expected);
+    }
+
+    #[test]
+    fn estimated_payload_bytes_counts_persistent_built_allocations() {
+        let mut state = State::default();
+        let mut built = Built::default();
+        built.entries.reserve_exact(256);
+        built.words.reserve_exact(512);
+        let built_bytes = std::mem::size_of::<Built>() + built.estimated_payload_bytes();
+        state.persistent.insert(7, Box::new(built));
+
+        let expected = std::mem::size_of::<State>()
+            + retained_map_payload_bytes(&state.persistent)
+            + built_bytes;
+        assert_eq!(state.estimated_payload_bytes(), expected);
+    }
+
+    #[cfg(feature = "diagnostics")]
+    #[test]
+    fn estimated_payload_bytes_counts_diagnostics_capacity() {
+        let mut state = State::default();
+        state.views.bound.reserve_exact(8);
+        state.views.keys.reserve_exact(8);
+
+        let expected = std::mem::size_of::<State>()
+            + retained_vec_payload_bytes(&state.views.bound)
+            + retained_vec_payload_bytes(&state.views.keys);
+        assert_eq!(state.estimated_payload_bytes(), expected);
+    }
+
+    #[test]
+    #[ignore = "microbenchmark: measures retained payload estimation cost in release"]
+    fn estimated_payload_bytes_cost() {
+        let mut state = State::default();
+        state.scratch.values.reserve_exact(1024);
+        state.scratch.made.reserve_exact(512);
+        state.hud_scissors.reserve_exact(64);
+        state.seen.named.words.reserve_exact(128);
+        for i in 0..8 {
+            let mut built = Built::default();
+            built.entries.reserve_exact(256);
+            built.words.reserve_exact(512);
+            state.table_slots[i & 1].push(SlotTable {
+                built: Box::new(built),
+                ..Default::default()
+            });
+        }
+        const ITERATIONS: usize = 100_000;
+        let start = std::time::Instant::now();
+        let mut sink = 0usize;
+        for _ in 0..ITERATIONS {
+            sink = sink.wrapping_add(std::hint::black_box(&state).estimated_payload_bytes());
+        }
+        let elapsed = start.elapsed();
+        std::hint::black_box(sink);
+        eprintln!(
+            "estimated_payload_bytes: {:.1} ns/state ({ITERATIONS} iterations in {:?})",
+            elapsed.as_secs_f64() * 1e9 / ITERATIONS as f64,
+            elapsed
+        );
+    }
+
+    #[test]
     #[ignore = "microbenchmark: compares State::clear + reset vs clear_for_recycle + reset in release"]
     fn bench_recycled_clean_reset() {
         use std::hint::black_box;
@@ -12082,6 +12406,51 @@ mod picks_tests {
             }
         }
         by_id.into_iter().map(|(id, (f, t))| (id, f, t)).collect()
+    }
+
+    #[test]
+    fn published_spans_rebuild_keeps_map_order_after_removals() {
+        let mut picks = Picks::<u32>::default();
+        assert!(picks.published_spans().is_empty());
+        for i in 0..128 {
+            picks.update(i, Some(Picked {
+                window: false, copy: Some((Arc::new(i), 4, 12)), watch: (4, 12), entry: None,
+            }));
+        }
+        let before = picks.published_spans();
+        for i in (0..128).step_by(2) {
+            picks.update(i, None);
+        }
+        let after = picks.published_spans();
+        assert_eq!(before.len(), 128);
+        assert_eq!(after.len(), 64);
+        for ((copy, from, to), span) in after.iter().zip(picks.spans.values()) {
+            assert!(Arc::ptr_eq(copy, &span.shadow));
+            assert_eq!((*from, *to), (span.min_from, span.max_to));
+        }
+    }
+
+    /// cargo test --release -p larp-gpu --lib published_spans_rebuild_cost -- --ignored --nocapture
+    #[test]
+    #[ignore = "manual release benchmark"]
+    fn published_spans_rebuild_cost() {
+        let mut picks = Picks::<u32>::default();
+        for i in 0..6400 {
+            super::join_span(&mut picks.spans, &(Arc::new(i), 4, 12));
+        }
+        let mut times = Vec::new();
+        for _ in 0..16 {
+            let start = std::time::Instant::now();
+            for _ in 0..16 {
+                picks.published = None;
+                std::hint::black_box(picks.published_spans());
+            }
+            times.push(start.elapsed().as_nanos() / 16);
+        }
+        assert_eq!(picks.published_spans().len(), 6400);
+        times.remove(0);
+        times.sort_unstable();
+        eprintln!("6400 spans ns min/median/max {} {} {}", times[0], times[7], times[14]);
     }
 
     #[test]
@@ -12570,7 +12939,13 @@ mod picks_tests {
         let spans = picks
             .spans
             .values()
-            .map(|span| (*span.shadow, (ends(&span.from), ends(&span.to), span.min_from, span.max_to)))
+            .map(|span| {
+                let (from, to) = match &span.counts {
+                    super::SpanCounts::Same(n) => (vec![(span.min_from, *n)], vec![(span.max_to, *n)]),
+                    super::SpanCounts::Distinct { starts, ends: last } => (ends(starts), ends(last)),
+                };
+                (*span.shadow, (from, to, span.min_from, span.max_to))
+            })
             .collect();
         (picks.by_entry.iter().copied().collect(), watches, spans, picks.views)
     }
@@ -12605,6 +12980,55 @@ mod picks_tests {
             })
             .collect();
         (by_entry, watches, spans, views)
+    }
+
+    #[test]
+    fn span_counts_keep_duplicates_when_one_endpoint_changes() {
+        use super::{SpanCounts, Spans, join_span, leave_span};
+
+        let mut spans = Spans::default();
+        let view = (Arc::new(1u32), 8, 24);
+        let key = Arc::as_ptr(&view.0) as usize;
+        assert!(join_span(&mut spans, &view));
+        assert!(!join_span(&mut spans, &view));
+        assert!(matches!(spans[&key].counts, SpanCounts::Same(2)));
+        let inner = (view.0.clone(), 12, 24);
+        assert!(!join_span(&mut spans, &inner));
+        assert!(!leave_span(&mut spans, &view));
+        assert_eq!(spans[&key].covers(), (8, 24));
+        assert!(leave_span(&mut spans, &view));
+        assert_eq!(spans[&key].covers(), (12, 24));
+        assert!(leave_span(&mut spans, &inner));
+        assert!(spans.is_empty());
+        assert!(join_span(&mut spans, &inner));
+        assert!(leave_span(&mut spans, &inner));
+        assert!(spans.is_empty());
+    }
+
+    // cargo test --release -p larp-gpu --lib span_counts_cost -- --ignored --nocapture
+    #[test]
+    #[ignore]
+    fn span_counts_cost() {
+        let owners = (0..6400u32).map(Arc::new).collect::<Vec<_>>();
+        for (views, repeat) in [(1, false), (4, true), (2, false), (12, false)] {
+            let mut times = Vec::with_capacity(15);
+            for pass in 0..16 {
+                let start = std::time::Instant::now();
+                let mut spans = super::Spans::with_capacity_and_hasher(owners.len(), Default::default());
+                for i in 0..views {
+                    let from = if repeat { 0 } else { i };
+                    for owner in &owners {
+                        super::join_span(&mut spans, &(owner.clone(), from, from + 64));
+                    }
+                }
+                drop(std::hint::black_box(spans));
+                if pass != 0 {
+                    times.push(start.elapsed());
+                }
+            }
+            times.sort_unstable();
+            eprintln!("{views} views repeat={repeat} min/median/max {:?} {:?} {:?}", times[0], times[7], times[14]);
+        }
     }
 
     #[test]
@@ -12736,7 +13160,13 @@ mod picks_tests {
             let rebuilt: Vec<(Arc<u32>, u64, u64)> = picks
                 .spans
                 .values()
-                .filter_map(|span| Some((span.shadow.clone(), *span.from.keys().next()?, *span.to.keys().next_back()?)))
+                .filter_map(|span| {
+                    let (from, to) = match &span.counts {
+                        super::SpanCounts::Same(_) => span.covers(),
+                        super::SpanCounts::Distinct { starts, ends } => (*starts.keys().next()?, *ends.keys().next_back()?),
+                    };
+                    Some((span.shadow.clone(), from, to))
+                })
                 .collect();
             std::hint::black_box(&rebuilt);
         }
@@ -13146,14 +13576,17 @@ mod dense_user_data_tests {
         // root constant at user data 6.
         let base = RootType::Other(USER_GROUP_BASE);
         let console = compute(vec![user(6, RootType::Constants, 0, 6), user(12, base, 0, 0)]);
-        assert_eq!(super::group_base_in(Some((2, console.user_data_dwords())), &console), Some((2, 12)));
+        assert_eq!(crate::pipeline::host::group_base_in(Some((2, console.user_data_dwords())), &console), Some((2, 12)));
         let dense = compute(vec![user(1, RootType::Constants, 0, 6), user(0, base, 0, 0)]);
         assert_eq!(dense.user_data_dwords(), 4);
-        assert_eq!(super::group_base_in(Some((2, 4)), &dense), Some((2, 0)));
+        assert_eq!(crate::pipeline::host::group_base_in(Some((2, 4)), &dense), Some((2, 0)));
         // A program that reads no group base, or no user data: no part sets one.
         let none = compute(vec![user(0, RootType::Constants, 0, 6)]);
-        assert_eq!(super::group_base_in(Some((2, 4)), &none), None);
-        assert_eq!(super::group_base_in(None, &dense), None);
+        assert_eq!(crate::pipeline::host::group_base_in(Some((2, 4)), &none), None);
+        assert_eq!(crate::pipeline::host::group_base_in(None, &dense), None);
+        // A fallback/replacement can move the group-base word within the same root parameter.
+        let relocated = compute(vec![user(0, RootType::Constants, 0, 6), user(3, base, 0, 0)]);
+        assert_eq!(crate::pipeline::host::group_base_in(Some((2, 4)), &relocated), Some((2, 3)));
     }
 
     #[test]

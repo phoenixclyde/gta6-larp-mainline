@@ -344,6 +344,61 @@ struct Name {
 /// brought it.
 type Hashes = BTreeMap<(u32, u32), (u64, Kind, bool)>;
 
+fn piece_bounds(layout: &larp_formats::texture::Layout, new: (u32, u32)) -> (std::ops::Range<u32>, u32) {
+    let slices = if layout.desc.dimension == larp_formats::texture::Dimension::Tex3d { 1 } else { layout.slices };
+    (new.0..new.1.min(layout.desc.mips), slices)
+}
+
+/// Small changes need at most one word of coverage. Keep the sparse
+/// representation for larger arrays without allocating for absent pieces.
+enum DonePieces {
+    Inline { first: u32, slices: u32, missing: u64 },
+    Many(BTreeSet<(u32, u32)>),
+}
+
+impl DonePieces {
+    fn new(levels: std::ops::Range<u32>, slices: u32) -> Self {
+        let count = u64::from(levels.end.saturating_sub(levels.start)) * u64::from(slices);
+        if count > 64 {
+            return Self::Many(BTreeSet::new());
+        }
+        let missing = if count == 64 { u64::MAX } else { (1u64 << count) - 1 };
+        Self::Inline { first: levels.start, slices, missing }
+    }
+
+    fn extend(&mut self, pieces: Vec<(u32, u32)>) {
+        match self {
+            Self::Inline { first, slices, missing } => {
+                for (level, slice) in pieces {
+                    if level < *first || slice >= *slices {
+                        continue;
+                    }
+                    // Out-of-range levels have no bit set. Never wrap a
+                    // shifted level onto a lower bit, even on malformed input.
+                    let bit = u64::from(level - *first) * u64::from(*slices) + u64::from(slice);
+                    if bit < 64 {
+                        *missing &= !(1u64 << bit);
+                    }
+                }
+            }
+            Self::Many(done) => done.extend(pieces),
+        }
+    }
+
+    fn missing(&self, levels: std::ops::Range<u32>, slices: u32) -> usize {
+        match self {
+            Self::Inline { missing, .. } => missing.count_ones() as usize,
+            Self::Many(done) => {
+                // Distinct pairs only. A shifted layout may contribute
+                // pieces outside the original change's level interval.
+                let expected = levels.len() * slices as usize;
+                let present = done.iter().filter(|(level, slice)| levels.contains(level) && *slice < slices).count();
+                expected - present
+            }
+        }
+    }
+}
+
 /// A change of a handle's level set ([`hand_out`], [`set_levels`]).
 struct Change {
     /// Its number in the handle's changes.
@@ -360,8 +415,8 @@ struct Change {
     /// Its buffers not yet landed and detiled.
     open: u32,
     issued: bool,
-    /// One bit per detiled mip level for each slice (inline up to 4 slices).
-    done: PieceMasks,
+    /// The new levels' pieces detiled from its buffers, (level, slice).
+    done: DonePieces,
     /// The name of its texture, if the handle's content has one.
     name: Option<Name>,
     /// Its texture was found in the store ([`Store::find`]): the change is
@@ -467,6 +522,107 @@ impl ReadPool {
             drop(pool);
             drop(bytes);
         }
+    }
+}
+
+// Copy ops keep their subresource indices until Host::mips_send records them.
+// Recycle only after the Op drops; never wait for this pool because that Drop
+// can run under MIPS/OPS, and never acquire MIPS while holding the pool.
+#[derive(Default)]
+struct CopyPool(Mutex<Vec<Vec<(u32, u32)>>>);
+
+static COPY_POOL: CopyPool = CopyPool(Mutex::new(Vec::new()));
+
+impl CopyPool {
+    const LIMIT: usize = 1 << 20;
+    const SLOTS: usize = 16;
+    const MAX_CAPACITY: usize = 8_192;
+
+    fn take(&self, capacity: usize) -> Vec<(u32, u32)> {
+        let reused = self.0.try_lock().ok().and_then(|mut pool| {
+            let i = pool
+                .iter()
+                .enumerate()
+                .filter(|(_, values)| values.capacity() >= capacity)
+                .min_by_key(|(_, values)| values.capacity())
+                .map(|(i, _)| i)?;
+            Some(pool.swap_remove(i))
+        });
+        let mut values = reused.unwrap_or_default();
+        values.clear();
+        if values.capacity() < capacity {
+            values.reserve_exact(capacity);
+        }
+        values
+    }
+
+    fn recycle(
+        &self,
+        mut values: Vec<(u32, u32)>,
+        pressure: crate::commit_pressure::CommitPressure,
+    ) {
+        values.clear();
+        let Ok(mut pool) = self.0.try_lock() else { return };
+        if pressure != crate::commit_pressure::CommitPressure::Normal {
+            let idle = std::mem::take(&mut *pool);
+            drop(pool);
+            drop(idle);
+            drop(values);
+        } else {
+            let bytes = values.capacity().saturating_mul(std::mem::size_of::<(u32, u32)>());
+            let used = pool.iter().fold(0usize, |total, values| {
+                total.saturating_add(
+                    values.capacity().saturating_mul(std::mem::size_of::<(u32, u32)>()),
+                )
+            });
+            if values.capacity() != 0 && values.capacity() <= Self::MAX_CAPACITY
+                && pool.len() < Self::SLOTS
+                && bytes <= Self::LIMIT.saturating_sub(used)
+            {
+                pool.push(values);
+            } else {
+                drop(pool);
+                drop(values);
+            }
+        }
+    }
+}
+
+pub(crate) struct CopySubresources(Vec<(u32, u32)>);
+
+impl CopySubresources {
+    fn with_capacity(capacity: usize) -> Self {
+        Self(COPY_POOL.take(capacity))
+    }
+
+    fn push(&mut self, subresource: (u32, u32)) {
+        self.0.push(subresource);
+    }
+}
+
+impl std::ops::Deref for CopySubresources {
+    type Target = [(u32, u32)];
+
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl<'a> IntoIterator for &'a CopySubresources {
+    type Item = &'a (u32, u32);
+    type IntoIter = std::slice::Iter<'a, (u32, u32)>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.0.iter()
+    }
+}
+
+impl Drop for CopySubresources {
+    fn drop(&mut self) {
+        COPY_POOL.recycle(
+            std::mem::take(&mut self.0),
+            crate::commit_pressure::current(),
+        );
     }
 }
 
@@ -589,7 +745,11 @@ pub(crate) enum Op {
     },
     /// Levels a change keeps, from the texture the handle showed into the
     /// change's: (source subresource, destination subresource).
-    Copy { from: Arc<Hosted>, into: Arc<Hosted>, subresources: Vec<(u32, u32)> },
+    Copy {
+        from: Arc<Hosted>,
+        into: Arc<Hosted>,
+        subresources: CopySubresources,
+    },
     /// `hosted` is the handle's texture from now on: the copies before
     /// this go ahead of the submission whose drain has it, and the slots
     /// showing the handle are made again after them.
@@ -919,6 +1079,13 @@ fn open_change(store: &mut Store, r: &mut Record, first: u32, new: (u32, u32)) {
     let id = r.next_change;
     r.next_change += 1;
     r.target = first;
+    let done = match &shape {
+        Some(shape) => {
+            let (levels, slices) = piece_bounds(shape.layout(), new);
+            DonePieces::new(levels, slices)
+        }
+        None => DonePieces::new(0..0, 0),
+    };
     r.changes.push_back(Change {
         id,
         first,
@@ -927,7 +1094,7 @@ fn open_change(store: &mut Store, r: &mut Record, first: u32, new: (u32, u32)) {
         hosted,
         open: 0,
         issued: false,
-        done: PieceMasks::new(),
+        done,
         name,
         found,
         found_hashes,
@@ -1474,7 +1641,7 @@ pub fn landed(into: Destination, ok: bool) {
             r.cpu_image = cpu_image_of(r, &shape);
         }
         let Some(c) = r.changes.iter_mut().find(|c| c.id == id) else { return };
-        c.done.mark_pieces(d.done);
+        c.done.extend(d.done);
         c.hashes.extend(d.hashes.into_iter().map(|(piece, hash)| (piece, (hash, origin.0, origin.1))));
         c.open -= 1;
         advance(&mut m.store, handle, r);
@@ -1499,6 +1666,20 @@ struct Detiled {
     /// Asked for ([`kept_check`]): a hash of each piece detiled, (level,
     /// slice).
     hashes: Vec<((u32, u32), u64)>,
+}
+
+type DetilePart = (u32, u32, u32, D3D12_PLACED_SUBRESOURCE_FOOTPRINT, u32, u64);
+
+/// Reserve the result vectors from the exact parts that survived layout checks.
+fn reserve_detile_outputs(d: &mut Detiled, parts: &[DetilePart], hashes: bool, cpu: bool) {
+    d.done.reserve(parts.len());
+    if hashes {
+        d.hashes.reserve(parts.len());
+    }
+    if cpu {
+        d.cpu
+            .reserve(parts.iter().filter(|part| part.0 == 0).count());
+    }
 }
 
 /// A hash of a piece detiled into upload memory at `data` (its footprint's
@@ -1627,67 +1808,6 @@ fn place_detile_part(
     Some(end)
 }
 
-// Inline per-slice mip completion masks (at most 16 mip levels per layout;
-// zero heap allocation for textures with <= 4 slices).
-enum PieceMasks {
-    Inline([u16; 4]),
-    Heap(Vec<u16>),
-}
-
-impl PieceMasks {
-    fn new() -> Self {
-        Self::Inline([0; 4])
-    }
-
-    fn as_slice(&self) -> &[u16] {
-        match self {
-            Self::Inline(a) => a,
-            Self::Heap(v) => v,
-        }
-    }
-
-    fn mark_pieces(&mut self, pieces: impl IntoIterator<Item = (u32, u32)>) {
-        for (level, slice) in pieces {
-            let Some(bit) = 1u16.checked_shl(level) else {
-                continue;
-            };
-            let slice = slice as usize;
-            match self {
-                Self::Inline(a) if slice < a.len() => a[slice] |= bit,
-                Self::Inline(a) => {
-                    let mut v = Vec::with_capacity(slice + 1);
-                    v.extend_from_slice(a);
-                    v.resize(slice + 1, 0);
-                    v[slice] |= bit;
-                    *self = Self::Heap(v);
-                }
-                Self::Heap(v) => {
-                    if slice >= v.len() {
-                        v.resize(slice + 1, 0);
-                    }
-                    v[slice] |= bit;
-                }
-            }
-        }
-    }
-}
-
-fn level_mask((start, end): (u32, u32)) -> u16 {
-    let from = |level| u16::MAX.checked_shl(level).unwrap_or(0);
-    from(start) & !from(end)
-}
-
-fn missing_in_range(done: &[u16], levels: (u32, u32), slices: u32) -> usize {
-    let mask = level_mask(levels);
-    let expected = levels.1.saturating_sub(levels.0) as usize * slices as usize;
-    let present: usize = done
-        .iter()
-        .take(slices as usize)
-        .map(|bits| (bits & mask).count_ones() as usize)
-        .sum();
-    expected.saturating_sub(present)
-}
-
 /// Detiles CPU-readable mip 0 once into tight cached rows and copies the same
 /// rows into the upload footprint.
 fn cpu_mip0(
@@ -1715,9 +1835,7 @@ fn cpu_mip0(
     let dst = upload.get_mut(..span)?;
     let len = row.checked_mul(rows)?;
     let mut image = vec![0; len];
-    layout
-        .detile(tiled, 0, part.slice, &mut image, row, len)
-        .ok()?;
+    layout.detile(tiled, 0, part.slice, &mut image, row, len).ok()?;
     if pitch == row {
         dst.write_copy_of_slice(&image);
     } else {
@@ -1779,7 +1897,13 @@ fn detile(
     let slices = if three_d { 0..1 } else if whole { 0..layout.slices } else { read_slices(layout, offset, end) };
     let levels = new.0.max(shift)..new.1.min(layout.desc.mips + shift);
     // Keep each slice contiguous, in the same order as the upload copies.
-    let mut parts = Vec::new();
+    // Whole reads visit every slice/mip pair, so size this list once. Partial
+    // reads can cover only a small subset and keep the incremental path.
+    let mut parts: Vec<DetilePart> = if whole {
+        Vec::with_capacity(slices.len().saturating_mul(levels.len()))
+    } else {
+        Vec::new()
+    };
     let mut total = 0u64;
     for slice in slices {
         for level in levels.clone() {
@@ -1814,6 +1938,7 @@ fn detile(
         add(NO_UPLOAD, 1);
         return d;
     };
+    reserve_detile_outputs(&mut d, &parts, hashes, cpu);
     let mut copies = Vec::with_capacity(parts.len());
     for these in parts.chunk_by(|a, b| a.1 == b.1) {
         let slice = these[0].1;
@@ -1929,12 +2054,29 @@ fn cpu_image_of(r: &mut Record, shape: &Shape) -> Option<CpuImage> {
     })
 }
 
+// A smaller first index requests finer levels. Never publish a hole in
+// place of a complete coarser chain. A later change may still cover the
+// gap or drop the fine levels, so keep the title's requested target.
+fn keep_previous_chain(previous: Option<u32>, first: u32, complete: bool) -> bool {
+    !complete && previous.is_some_and(|old| first < old)
+}
+
 /// Completes `r`'s changes that are complete, oldest first: each only once
 /// the one before it is.
 fn advance(store: &mut Store, handle: u64, r: &mut Record) {
     while r.changes.front().is_some_and(|c| c.issued && c.open == 0) {
         let Some(c) = r.changes.pop_front() else { break };
         complete(store, handle, r, c);
+    }
+}
+
+/// Upper bound for the old/new subresource pairs copied when replacing a
+/// complete mip grid. Partial grids stay incremental to avoid sparse reserves.
+fn copy_subresource_capacity(whole: bool, levels: usize, slices: u32) -> usize {
+    if whole {
+        levels.checked_mul(slices as usize).unwrap_or(0)
+    } else {
+        0
     }
 }
 
@@ -1963,8 +2105,8 @@ fn complete(store: &mut Store, handle: u64, r: &mut Record, c: Change) {
         return;
     }
     let layout = shape.layout();
-    let slices = if layout.desc.dimension == larp_formats::texture::Dimension::Tex3d { 1 } else { layout.slices };
-    let missing = missing_in_range(c.done.as_slice(), (c.new.0, c.new.1.min(layout.desc.mips)), slices);
+    let (levels, slices) = piece_bounds(layout, c.new);
+    let missing = c.done.missing(levels, slices);
     if missing > 0 {
         premise(PLACE, || {
             format!(
@@ -1987,7 +2129,22 @@ fn complete(store: &mut Store, handle: u64, r: &mut Record, c: Change) {
         match &r.shown {
             Some((_, old_shape, old)) => {
                 whole &= r.shown_whole;
-                let mut subresources = Vec::new();
+                let copy_levels = if whole {
+                    kept.iter()
+                        .filter(|&&level| {
+                            subresource(old_shape, old, level, 0).is_some()
+                                && subresource(&shape, &hosted, level, 0).is_some()
+                        })
+                        .count()
+                } else {
+                    0
+                };
+                let copy_slices = slices.min(old_shape.layout().slices);
+                let mut subresources = CopySubresources::with_capacity(copy_subresource_capacity(
+                    whole,
+                    copy_levels,
+                    copy_slices,
+                ));
                 let mut lacking = 0;
                 for &level in &kept {
                     for slice in 0..slices {
@@ -2017,6 +2174,13 @@ fn complete(store: &mut Store, handle: u64, r: &mut Record, c: Change) {
                 });
             }
         }
+    }
+    let previous = r.shown.as_ref().filter(|_| r.shown_whole).map(|(first, ..)| *first);
+    if keep_previous_chain(previous, c.first, whole) {
+        // The upload queue owns its references. Release our last hold
+        // outside MIPS just as the store does for an evicted texture.
+        store.deferred.push(hosted);
+        return;
     }
     exchange(handle, r, c.first, shape.clone(), hosted.clone(), ops);
     let hashes = kept_check().then(|| Arc::new(hashes));
@@ -2085,9 +2249,40 @@ const GOING_FRAMES: u64 = 3;
 
 mod maintenance;
 
+/// The operations the mip store needs from a hosted texture. Monomorphized
+/// for the production `Arc<Hosted>` and deterministic store tests.
+trait StoreTexture: Clone {
+    fn same(&self, other: &Self) -> bool;
+    fn unmade(&self) -> bool;
+    fn bytes(&self) -> Option<u64>;
+    fn placement(&self) -> Option<&crate::texheap::Placement>;
+
+    fn leaving(&self) -> bool {
+        self.placement().is_some_and(crate::texheap::Placement::leaving)
+    }
+}
+
+impl StoreTexture for Arc<Hosted> {
+    fn same(&self, other: &Self) -> bool {
+        Arc::ptr_eq(self, other)
+    }
+
+    fn unmade(&self) -> bool {
+        self.as_ref().unmade()
+    }
+
+    fn bytes(&self) -> Option<u64> {
+        self.as_ref().bytes()
+    }
+
+    fn placement(&self) -> Option<&crate::texheap::Placement> {
+        self.as_ref().placement()
+    }
+}
+
 /// A texture of the store.
-struct Stored {
-    hosted: Arc<Hosted>,
+struct Stored<T = Arc<Hosted>> {
+    hosted: T,
     /// The description it is of: a name found with another is not taken.
     key: [u32; 14],
     /// The handles that show it and the open changes that took it; none:
@@ -2099,13 +2294,51 @@ struct Stored {
     hashes: Option<Arc<Hashes>>,
 }
 
+/// First mip levels present in [`Store`], indexed by source `(path, index)`.
+/// Lookups scan only the few mip variants retained for that source texture.
+#[derive(Default)]
+struct ContentIndex(HashMap<(u32, u32), Vec<u32>>);
+
+impl ContentIndex {
+    fn insert(&mut self, name: Name) {
+        let levels = self.0.entry((name.path, name.index)).or_default();
+        if !levels.contains(&name.first) {
+            levels.push(name.first);
+        }
+    }
+
+    fn remove(&mut self, name: Name) {
+        if let Some(levels) = self.0.get_mut(&(name.path, name.index)) {
+            levels.retain(|&f| f != name.first);
+            if levels.is_empty() {
+                self.0.remove(&(name.path, name.index));
+            }
+        }
+    }
+
+    /// The first levels of `name`'s source in the index finer than its own.
+    fn finer(&self, name: Name) -> impl Iterator<Item = u32> + '_ {
+        self.0
+            .get(&(name.path, name.index))
+            .into_iter()
+            .flatten()
+            .copied()
+            .filter(move |&f| f < name.first)
+    }
+
+    #[cfg(test)]
+    fn has_finer(&self, name: Name) -> bool {
+        self.finer(name).next().is_some()
+    }
+}
+
 /// Every complete mip texture on the card by its name (module comment,
 /// "Kept textures"). Under the handles' lock.
-#[derive(Default)]
-struct Store {
-    by_name: HashMap<Name, Stored>,
+struct Store<T = Arc<Hosted>> {
+    by_name: HashMap<Name, Stored<T>>,
+    by_content: ContentIndex,
     /// Keep removed textures alive until `with_locked_mips` releases MIPS.
-    deferred: Vec<Arc<Hosted>>,
+    deferred: Vec<T>,
     /// The kept side, least recently kept first: by when, the name.
     kept: BTreeMap<u64, Name>,
     tick: u64,
@@ -2133,11 +2366,110 @@ struct Store {
     headroom: Option<MemoryHeadroom>,
 }
 
-impl Store {
+impl<T> Default for Store<T> {
+    fn default() -> Self {
+        Self {
+            by_name: HashMap::new(),
+            by_content: ContentIndex::default(),
+            deferred: Vec::new(),
+            kept: BTreeMap::new(),
+            tick: 0,
+            kept_bytes: 0,
+            sweep: maintenance::Sweep::default(),
+            going: VecDeque::new(),
+            looked: None,
+            card_look: 0,
+            limit: 0,
+            ceiling: 0,
+            pressure_need: 0,
+            high_tier: false,
+            headroom: None,
+        }
+    }
+}
+
+impl<T: StoreTexture> Store<T> {
+    fn insert_entry(&mut self, name: Name, stored: Stored<T>) {
+        if let Some(replaced) = self.by_name.insert(name, stored) {
+            self.deferred.push(replaced.hosted);
+        }
+        self.by_content.insert(name);
+    }
+
+    fn remove_entry(&mut self, name: Name) -> Option<Stored<T>> {
+        let removed = self.by_name.remove(&name)?;
+        self.by_content.remove(name);
+        Some(removed)
+    }
+
+    /// A finer set of `name`'s source in the store that a handle of
+    /// description `key` could be given ([`Store::find`]): made, and of that
+    /// description. Only such a set lets a coarser one go.
+    fn has_usable_finer(&self, name: Name, key: &[u32; 14]) -> bool {
+        self.by_content.finer(name).any(|first| {
+            self.by_name
+                .get(&Name { first, ..name })
+                .is_some_and(|s| s.key == *key && !s.hosted.unmade())
+        })
+    }
+
+    /// Whether the kept side is at its ceiling with `adding` more bytes, or
+    /// the card was short of room at the last look ([`drop_reason`]). Only
+    /// then does a coarser kept set make way for a finer one of its source:
+    /// with room to spare it stays, for a re-stream that starts coarse.
+    fn short_of_room(&self, adding: u64) -> bool {
+        drop_reason(self.limit, self.kept_bytes.saturating_add(adding), None).is_some() || self.pressure_need > 0
+    }
+
+    /// Drops older coarser kept entries (`entry.first > name.first`) for the
+    /// same `(path, index)` when a finer level set is inserted or kept, if
+    /// the finer one is made, the coarser ones are of its description, and
+    /// the store is short of room ([`Store::short_of_room`]).
+    /// Retaining the index in place avoids allocating a temporary name list.
+    fn drop_coarser_kept(&mut self, name: Name, frame: u64) {
+        let Some(finer_key) = self.by_name.get(&name).filter(|s| !s.hosted.unmade()).map(|s| s.key) else {
+            return;
+        };
+        if !self.short_of_room(0) {
+            return;
+        }
+        let key = (name.path, name.index);
+        let mut empty = false;
+        if let Some(levels) = self.by_content.0.get_mut(&key) {
+            levels.retain(|&first| {
+                if first <= name.first {
+                    return true;
+                }
+                let candidate = Name { path: name.path, index: name.index, first };
+                let stored = self.by_name.get(&candidate);
+                // Every change to `by_name` goes through `insert_entry` and
+                // `remove_entry`; release builds still drop a stale level.
+                debug_assert!(stored.is_some(), "{candidate:?} is in the content index but not in the store");
+                let Some(stored) = stored else { return false };
+                if stored.users > 0 || stored.key != finer_key {
+                    return true;
+                }
+                if let Some(removed) = self.by_name.remove(&candidate) {
+                    self.kept.remove(&removed.since);
+                    self.kept_bytes = self.kept_bytes.saturating_sub(removed.bytes);
+                    if !removed.hosted.leaving() {
+                        self.going.push_back((crate::host::started(), frame, removed.bytes));
+                    }
+                    self.deferred.push(removed.hosted);
+                    add(COARSER_RETIRED, 1);
+                }
+                false
+            });
+            empty = levels.is_empty();
+        }
+        if empty {
+            self.by_content.0.remove(&key);
+        }
+    }
     /// The texture of `name` for a change of a handle of description `key`
     /// (texinfo `texinfo`, for the premise), now one of its users, with its
     /// hashes; none: not on the card (counted).
-    fn find(&mut self, name: Name, key: &[u32; 14], texinfo: usize) -> Option<(Arc<Hosted>, Option<Arc<Hashes>>)> {
+    fn find(&mut self, name: Name, key: &[u32; 14], texinfo: usize) -> Option<(T, Option<Arc<Hashes>>)> {
         let Some(s) = self.by_name.get_mut(&name) else {
             add(NOT_FOUND, 1);
             return None;
@@ -2170,7 +2502,18 @@ impl Store {
     /// handle its user, unless a texture of the name has users already (it
     /// was read again while another was on its way: shown, not indexed). A
     /// kept one of the name is dropped for it.
-    fn enter(&mut self, name: Name, key: [u32; 14], hosted: &Arc<Hosted>, hashes: Option<Arc<Hashes>>) -> bool {
+    fn enter(&mut self, name: Name, key: [u32; 14], hosted: &T, hashes: Option<Arc<Hashes>>) -> bool {
+        self.enter_at(name, key, hosted, hashes, crate::frame::current())
+    }
+
+    fn enter_at(
+        &mut self,
+        name: Name,
+        key: [u32; 14],
+        hosted: &T,
+        hashes: Option<Arc<Hashes>>,
+        frame: u64,
+    ) -> bool {
         if let Some(s) = self.by_name.get(&name) {
             if s.users > 0 {
                 add(NOT_INDEXED, 1);
@@ -2180,34 +2523,60 @@ impl Store {
             self.kept_bytes = self.kept_bytes.saturating_sub(s.bytes);
             add(SUPERSEDED, 1);
         }
-        let entry = Stored { hosted: hosted.clone(), key, users: 1, since: 0, bytes: 0, hashes };
-        if let Some(replaced) = self.by_name.insert(name, entry) {
-            self.deferred.push(replaced.hosted);
-        }
+        self.insert_entry(name, Stored { hosted: hosted.clone(), key, users: 1, since: 0, bytes: 0, hashes });
+        self.drop_coarser_kept(name, frame);
         true
     }
 
     /// One user of `name`'s texture `hosted` lets it go (a handle released,
     /// another texture shown in its place, a found change discarded). With
-    /// none left it is kept, if the host made it; else it leaves the store.
-    fn release(&mut self, name: Name, hosted: &Arc<Hosted>) {
-        let Some(s) = self.by_name.get_mut(&name).filter(|s| Arc::ptr_eq(&s.hosted, hosted)) else { return };
-        s.users = s.users.saturating_sub(1);
-        if s.users > 0 {
-            return;
-        }
-        let Some(bytes) = s.hosted.bytes() else {
-            if let Some(removed) = self.by_name.remove(&name) {
+    /// none left it is kept, if the host made it (and, when the store is
+    /// short of room, no usable finer mip set of the same texture is in it);
+    /// else it leaves the store.
+    fn release(&mut self, name: Name, hosted: &T) {
+        self.release_at(name, hosted, crate::frame::current(), |store| store.trim());
+    }
+
+    fn release_at(
+        &mut self,
+        name: Name,
+        hosted: &T,
+        frame: u64,
+        trim: impl FnOnce(&mut Self),
+    ) {
+        let (bytes, key) = {
+            let Some(s) = self.by_name.get_mut(&name).filter(|s| s.hosted.same(hosted)) else { return };
+            s.users = s.users.saturating_sub(1);
+            if s.users > 0 {
+                return;
+            }
+            (s.hosted.bytes(), s.key)
+        };
+        let Some(bytes) = bytes else {
+            if let Some(removed) = self.remove_entry(name) {
                 self.deferred.push(removed.hosted);
             }
             return;
         };
+        if self.short_of_room(bytes) && self.has_usable_finer(name, &key) {
+            if let Some(removed) = self.remove_entry(name) {
+                if !removed.hosted.leaving() {
+                    self.going.push_back((crate::host::started(), frame, bytes));
+                }
+                self.deferred.push(removed.hosted);
+                add(COARSER_RETIRED, 1);
+            }
+            return;
+        }
         self.tick += 1;
-        (s.since, s.bytes) = (self.tick, bytes);
+        if let Some(s) = self.by_name.get_mut(&name) {
+            (s.since, s.bytes) = (self.tick, bytes);
+        }
         self.kept.insert(self.tick, name);
         self.kept_bytes += bytes;
         add(KEPT_ENTERED, 1);
-        self.trim();
+        self.drop_coarser_kept(name, frame);
+        trim(self);
     }
 
     fn update_headroom(&mut self, sample: Option<MemoryHeadroom>) {
@@ -2367,9 +2736,9 @@ impl Store {
 
     fn drop_kept(&mut self, frame: u64, since: u64, why: crate::cardmem::KeptDrop) -> Option<u64> {
         let name = self.kept.remove(&since)?;
-        let s = self.by_name.remove(&name)?;
+        let s = self.remove_entry(name)?;
         self.kept_bytes = self.kept_bytes.saturating_sub(s.bytes);
-        if !s.hosted.placement().is_some_and(crate::texheap::Placement::leaving) {
+        if !s.hosted.leaving() {
             self.going.push_back((crate::host::started(), frame, s.bytes));
         }
         add(DROPPED, 1);
@@ -3045,7 +3414,7 @@ mod kept_cap_tests {
             Some(MemoryHeadroom { commit_headroom: Some(256 * MIB - 1), ..stay }),
             Some(MemoryHeadroom { commit_headroom: None, ..stay }),
         ] {
-            let mut store = Store { high_tier: true, ..Store::default() };
+            let mut store: Store = Store { high_tier: true, ..Store::default() };
             let mut queries = 0;
             let mut submit = |store: &mut Store, sample| {
                 store.update_headroom(sample);
@@ -3070,7 +3439,7 @@ mod kept_cap_tests {
     #[test]
     fn fresh_headroom_invalidates_a_limit_checked_earlier_this_frame() {
         // Neither the automatic ceiling nor a parsed override can reach this sentinel.
-        let mut store = Store {
+        let mut store: Store = Store {
             looked: Some(crate::frame::current()),
             limit: u64::MAX,
             pressure_need: GIB,
@@ -3176,30 +3545,42 @@ mod kept_cap_tests {
     }
 
     #[test]
-    fn piece_masks_track_levels_across_inline_and_heap_slices() {
-        use super::{PieceMasks, level_mask, missing_in_range};
+    fn content_index_tracks_finer_and_coarser_levels_and_cleans_up() {
+        let mut idx = super::ContentIndex::default();
+        let mip0 = super::Name { path: 10, index: 20, first: 0 };
+        let mip2 = super::Name { path: 10, index: 20, first: 2 };
+        let mip4 = super::Name { path: 10, index: 20, first: 4 };
+        let other = super::Name { path: 10, index: 21, first: 0 };
 
-        assert_eq!(level_mask((0, 16)), u16::MAX);
-        assert_eq!(level_mask((2, 5)), 0b1_1100);
-        assert_eq!(level_mask((5, 5)), 0);
+        idx.insert(mip2);
+        idx.insert(mip2); // idempotent
+        idx.insert(mip4);
+        idx.insert(other);
 
-        let mut masks = PieceMasks::new();
-        // 1-slice texture with 16 levels
-        masks.mark_pieces((0..16).map(|lvl| (lvl, 0)));
-        assert_eq!(missing_in_range(masks.as_slice(), (0, 16), 1), 0);
+        assert!(!idx.has_finer(mip2));
+        assert!(idx.has_finer(mip4));
+        assert!(!idx.has_finer(other));
 
-        // 4-slice inline texture
-        masks.mark_pieces((0..3).flat_map(|lvl| (0..4).map(move |s| (lvl, s))));
-        assert_eq!(missing_in_range(masks.as_slice(), (0, 3), 4), 0);
-        assert_eq!(missing_in_range(masks.as_slice(), (0, 4), 4), 3);
+        idx.insert(mip0);
+        assert!(idx.has_finer(mip2));
+        assert!(idx.has_finer(mip4));
+        let mut coarser: Vec<_> = idx
+            .0
+            .get(&(mip0.path, mip0.index))
+            .unwrap()
+            .iter()
+            .copied()
+            .filter(|&first| first > mip0.first)
+            .collect();
+        coarser.sort_unstable();
+        assert_eq!(coarser, vec![2, 4]);
 
-        // 6-slice cubemap spills cleanly from inline [u16; 4] to Heap
-        masks.mark_pieces((0..2).flat_map(|lvl| (4..6).map(move |s| (lvl, s))));
-        assert_eq!(missing_in_range(masks.as_slice(), (0, 2), 6), 0);
-        assert_eq!(missing_in_range(masks.as_slice(), (0, 3), 6), 2);
-        // Out-of-range slice ignored when counting 1-slice texture
-        masks.mark_pieces([(15, 7)]);
-        assert_eq!(missing_in_range(masks.as_slice(), (0, 16), 1), 0);
+        idx.remove(mip0);
+        assert!(!idx.has_finer(mip2));
+        idx.remove(mip2);
+        idx.remove(mip4);
+        assert!(!idx.0.contains_key(&(10, 20)));
+        assert!(idx.0.contains_key(&(10, 21)));
     }
 
     #[test]
@@ -3318,7 +3699,7 @@ mod kept_drop_tests {
             store.kept.insert(1, name);
             store.kept_bytes = MB;
             let entry = Stored { hosted, key: [0; 14], users: 0, since: 1, bytes: MB, hashes: None };
-            store.by_name.insert(name, entry);
+            store.insert_entry(name, entry);
             assert_eq!(store.drop_oldest(0, KeptDrop::Target), Some(MB));
         });
         assert_eq!(dropped.try_recv(), Ok(true), "Hosted must drop after unlocking and before returning");
@@ -3342,7 +3723,7 @@ mod kept_drop_tests {
             store.kept.insert(1, name);
             store.kept_bytes = MB;
             let entry = Stored { hosted, key: [0; 14], users: 0, since: 1, bytes: MB, hashes: None };
-            store.by_name.insert(name, entry);
+            store.insert_entry(name, entry);
         }
         super::trim_kept_in(&mips, crate::commit_pressure::CommitPressure::Critical, 1);
         assert_eq!(
@@ -3413,11 +3794,11 @@ fn trim_kept_in(mips: &Mutex<Option<Mips>>, pressure: crate::commit_pressure::Co
 /// -> [`trim_kept`] -> `crate::host::retire`.
 #[cfg(test)]
 pub(crate) fn test_seed_kept(ceiling: u64, textures: Vec<(u32, Arc<Hosted>, u64)>) {
-    let mut store = Store { limit: ceiling, ceiling, looked: Some(crate::frame::current()), ..Store::default() };
+    let mut store: Store = Store { limit: ceiling, ceiling, looked: Some(crate::frame::current()), ..Store::default() };
     for (id, hosted, bytes) in textures {
         store.tick += 1;
         let name = Name { path: id, index: id, first: 0 };
-        store.by_name.insert(
+        store.insert_entry(
             name,
             Stored { hosted, key: [0; 14], users: 0, since: store.tick, bytes, hashes: None },
         );
@@ -3600,11 +3981,11 @@ mod kept_pressure_tests {
         };
         for n in 0..kept {
             s.tick += 1;
-            s.by_name.insert(name(n), stored(0, s.tick, 80 * MIB));
+            s.insert_entry(name(n), stored(0, s.tick, 80 * MIB));
             s.kept.insert(s.tick, name(n));
             s.kept_bytes += 80 * MIB;
         }
-        s.by_name.insert(name(SHOWN), stored(1, 0, 0));
+        s.insert_entry(name(SHOWN), stored(1, 0, 0));
         s
     }
 
@@ -3694,7 +4075,7 @@ mod kept_pressure_tests {
         };
         for n in 0..4 {
             s.tick += 1;
-            s.by_name.insert(name(n), stored(s.tick, 512 * MIB));
+            s.insert_entry(name(n), stored(s.tick, 512 * MIB));
             s.kept.insert(s.tick, name(n));
             s.kept_bytes += 512 * MIB;
         }
@@ -3879,6 +4260,9 @@ thread_local! {
     static NOTES: std::cell::RefCell<Vec<(u64, usize, usize)>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
+#[cfg(feature = "diagnostics")]
+mod loaded_detile_probe;
+
 /// A handle for loaded texture `l`, its texture complete at once: the bytes
 /// at `l.memory` are detiled here, on the calling thread, into upload
 /// memory by the full layout of `l.desc` (the levels and places the texture
@@ -3901,6 +4285,8 @@ pub fn hand_out_loaded(l: &Loaded) -> u64 {
         // SAFETY: the title's storage read filled this range before placement.
         unsafe { std::slice::from_raw_parts(l.memory as *const u8, l.size as usize) }
     };
+    #[cfg(feature = "diagnostics")]
+    let observe_detile = crate::cardzones::times();
     let prefix_len = l.row_prefix_len.min(bytes.len());
     let row_prefix = (prefix_len != 0).then(|| Arc::from(&bytes[..prefix_len]));
     let range = Range {
@@ -3946,6 +4332,10 @@ pub fn hand_out_loaded(l: &Loaded) -> u64 {
             let layout = shape.layout();
             let slices = if layout.desc.dimension == larp_formats::texture::Dimension::Tex3d { 1 } else { layout.slices };
             let missing = (mips * slices) as usize - d.done.len().min((mips * slices) as usize);
+            #[cfg(feature = "diagnostics")]
+            if observe_detile {
+                loaded_detile_probe::attempt(d.upload.is_some(), d.misplaced || missing > 0, d.done.len());
+            }
             if d.misplaced || missing > 0 {
                 premise(PLACE, || {
                     format!(
@@ -3969,12 +4359,18 @@ pub fn hand_out_loaded(l: &Loaded) -> u64 {
             ops.push(Op::Shows { handle: 0, hosted: hosted.clone() });
             record.shown = Some((0, shape.clone(), hosted.clone()));
         }
-        _ => premise(PLACE, || {
-            format!(
-                "the layout library knows no console layout of loaded texture {texture:#x}'s description, or it has \
-                 no bytes: it is not uploaded"
-            )
-        }),
+        _ => {
+            #[cfg(feature = "diagnostics")]
+            if observe_detile {
+                loaded_detile_probe::not_attempted(bytes.is_empty());
+            }
+            premise(PLACE, || {
+                format!(
+                    "the layout library knows no console layout of loaded texture {texture:#x}'s description, or it has \
+                     no bytes: it is not uploaded"
+                )
+            });
+        }
     }
     let handle = with_mips(|m| {
         let handle = insert(m, record);
@@ -4721,7 +5117,362 @@ mod upload_row_tests {
 
 #[cfg(test)]
 mod upload_image_tests {
+    /// Run with `cargo test -p larp-gpu --lib detile_output_vector_growth_benchmark -- --ignored --nocapture`.
+    #[test]
+    #[ignore = "manual allocation microbenchmark"]
+    fn detile_output_vector_growth_benchmark() {
+        fn growth<T>(v: &mut Vec<T>, n: usize, mut item: impl FnMut(usize) -> T) -> usize {
+            let mut count = 0;
+            let mut cap = v.capacity();
+            for i in 0..n {
+                v.push(item(i));
+                if v.capacity() != cap {
+                    count += 1;
+                    cap = v.capacity();
+                }
+            }
+            count
+        }
+
+        fn part(i: usize) -> super::DetilePart {
+            (
+                if i < 3 { 0 } else { 1 },
+                i as u32,
+                0,
+                super::D3D12_PLACED_SUBRESOURCE_FOOTPRINT::default(),
+                1,
+                0,
+            )
+        }
+
+        let mut baseline = [0usize; 4];
+        let mut reserved_initial = [0usize; 4];
+        let mut reserved_followup = [0usize; 4];
+        for _ in 0..10_000 {
+            let mut parts = Vec::new();
+            baseline[0] += growth(&mut parts, 36, part);
+            let mut d = super::Detiled {
+                upload: None,
+                base: std::ptr::null(),
+                done: Vec::new(),
+                misplaced: false,
+                cpu: Vec::new(),
+                hashes: Vec::new(),
+            };
+            baseline[1] += growth(&mut d.done, 36, |i| (i as u32, 0));
+            baseline[2] += growth(&mut d.hashes, 36, |i| ((i as u32, 0), 0));
+            baseline[3] += growth(&mut d.cpu, 3, |i| (i as u32, Vec::new()));
+            std::hint::black_box((parts, d));
+
+            let mut parts = Vec::new();
+            let before = parts.capacity();
+            parts.reserve(36);
+            reserved_initial[0] += usize::from(parts.capacity() != before);
+            reserved_followup[0] += growth(&mut parts, 36, part);
+
+            let mut d = super::Detiled {
+                upload: None,
+                base: std::ptr::null(),
+                done: Vec::new(),
+                misplaced: false,
+                cpu: Vec::new(),
+                hashes: Vec::new(),
+            };
+            let before_done = d.done.capacity();
+            let before_hashes = d.hashes.capacity();
+            let before_cpu = d.cpu.capacity();
+            super::reserve_detile_outputs(&mut d, &parts, true, true);
+            reserved_initial[1] += usize::from(d.done.capacity() != before_done);
+            reserved_initial[2] += usize::from(d.hashes.capacity() != before_hashes);
+            reserved_initial[3] += usize::from(d.cpu.capacity() != before_cpu);
+
+            reserved_followup[1] += growth(&mut d.done, 36, |i| (i as u32, 0));
+            reserved_followup[2] += growth(&mut d.hashes, 36, |i| ((i as u32, 0), 0));
+            reserved_followup[3] += growth(&mut d.cpu, 3, |i| (i as u32, Vec::new()));
+            std::hint::black_box((parts, d));
+        }
+
+        assert!(
+            baseline
+                .iter()
+                .zip(reserved_initial)
+                .all(|(before, initial)| *before >= initial),
+            "initial reservations must not create more capacity changes than incremental growth"
+        );
+        assert_eq!(
+            reserved_followup, [0; 4],
+            "no populated vector may grow after reservation"
+        );
+        eprintln!(
+            "36-part whole read, 10,000 iterations: baseline growths {baseline:?}; \
+             observed initial capacity changes {reserved_initial:?}; \
+             post-reservation growths {reserved_followup:?}"
+        );
+    }
     use super::*;
+
+    #[test]
+    fn incomplete_upgrade_preserves_the_store_hold_and_defers_the_unused_texture() {
+        let key = [3, 0, 0, 0, 256, 0, 256, 0x2_0001, 28, 1, 0, 0, 0, 0];
+        let old = Hosted::with_drop_probe(|| {});
+        let old_shape = crate::texevents::handle_shape(&key, 1).expect("coarse chain");
+        let name = Name { path: 1, index: 3, first: 1 };
+        let mut store = Store::default();
+        assert!(store.enter(name, key, &old, None));
+        let mut r = Record {
+            range: Range {
+                kind: Kind::Whole, texinfo: 0, class: 0, desc: key, first: 1, size: 0,
+                cpu_read: false, shifted: false, content: None,
+            },
+            key,
+            shown: Some((1, old_shape, old.clone())),
+            shown_name: Some(name),
+            shown_whole: true,
+            shown_hashes: None,
+            target: 0,
+            changes: VecDeque::new(),
+            next_change: 2,
+            cpu_slices: BTreeMap::new(),
+            cpu_image: None,
+            loaded: None,
+        };
+        let candidate = Hosted::with_drop_probe(|| {});
+        let weak = Arc::downgrade(&candidate);
+        r.changes.push_back(Change {
+            id: 1, first: 0, new: (0, 1),
+            shape: Some(crate::texevents::handle_shape(&key, 0).expect("full layout")),
+            hosted: Some(candidate), open: 0, issued: true, done: DonePieces::new(0..1, 1),
+            name: None, found: false, found_hashes: None, hashes: Hashes::new(),
+        });
+        advance(&mut store, HANDLE | 0xffe9 << 24 | 1, &mut r);
+        assert!(r.changes.is_empty());
+        assert_eq!(r.target, 0);
+        assert!(r.shown_whole);
+        assert_eq!(r.shown_name, Some(name));
+        assert!(Arc::ptr_eq(&r.shown.as_ref().expect("still shown").2, &old));
+        assert_eq!(store.by_name[&name].users, 1);
+        assert!(weak.upgrade().is_some());
+        store.deferred.clear();
+        assert!(weak.upgrade().is_none());
+    }
+
+    #[test]
+    fn an_incomplete_upgrade_keeps_a_complete_mip_chain() {
+        for slices in [2, 40] {
+            let mut done = DonePieces::new(0..2, slices);
+            done.extend((0..2).flat_map(|l| (0..slices).map(move |s| (l, s))).skip(1).collect());
+            let complete = done.missing(0..2, slices) == 0;
+            assert!(keep_previous_chain(Some(2), 0, complete));
+            assert!(!keep_previous_chain(None, 0, complete));
+            assert!(!keep_previous_chain(Some(2), 3, complete));
+            assert!(!keep_previous_chain(Some(2), 2, complete));
+            done.extend(vec![(0, 0)]);
+            assert!(!keep_previous_chain(Some(2), 0, done.missing(0..2, slices) == 0));
+        }
+        // A missing intermediate level can also invalidate a later upgrade
+        // even if all of that later change's incoming pieces landed.
+        assert!(keep_previous_chain(Some(3), 1, false));
+    }
+
+    #[test]
+    fn piece_coverage_matches_the_level_slice_grid_across_reads() {
+        for (start, end, slices) in [(7, 3, 5), (1, 2, 0), (3, 4, 1), (2, 8, 6), (4, 12, 8), (2, 7, 13)] {
+            let levels = start..end;
+            let mut pieces = DonePieces::new(levels.clone(), slices);
+            let mut seen = BTreeSet::new();
+            let mut check = |batch: Vec<(u32, u32)>| {
+                seen.extend(batch.iter().copied());
+                pieces.extend(batch);
+                let expected = levels.clone()
+                    .flat_map(|level| (0..slices).map(move |slice| (level, slice)))
+                    .filter(|pair| !seen.contains(pair))
+                    .count();
+                assert_eq!(pieces.missing(levels.clone(), slices), expected);
+            };
+            check(vec![(0, 0), (start, slices), (end, 0), (u32::MAX, 0)]);
+            for level in levels.clone().rev() {
+                check((0..slices).rev().map(|slice| (level, slice)).collect());
+                check(vec![(level, 0), (level, 0)]);
+            }
+        }
+    }
+
+    /// cargo test -p larp-gpu --lib mip_piece_cost -- --ignored --nocapture
+    #[test]
+    #[ignore = "CPU microbenchmark"]
+    fn mip_piece_cost() {
+        for (n, slices) in [(12, 1), (6, 6), (8, 8), (12, 64)] {
+            let input: Vec<_> = (0..slices).flat_map(|s| (0..n).map(move |l| (l, s))).collect();
+            let cases = vec![input; 512];
+            let start = std::time::Instant::now();
+            for batch in cases {
+                let mut pieces = DonePieces::new(0..n, slices);
+                pieces.extend(batch);
+                assert_eq!(std::hint::black_box(pieces.missing(0..n, slices)), 0);
+            }
+            eprintln!("{n} levels, {slices} slices, 512 changes {:?}", start.elapsed());
+        }
+    }
+
+    #[test]
+    fn copy_subresource_capacity_reserves_only_complete_mip_grids() {
+        assert_eq!(super::copy_subresource_capacity(true, 6, 6), 36);
+        assert_eq!(super::copy_subresource_capacity(false, 6, 6), 0);
+        assert_eq!(super::copy_subresource_capacity(true, 0, 6), 0);
+        assert_eq!(super::copy_subresource_capacity(true, usize::MAX, 2), 0);
+    }
+
+    #[test]
+    fn copy_subresource_pool_reuses_and_clears_buffers() {
+        let pool = super::CopyPool::default();
+        let mut first = pool.take(36);
+        first.extend((0..36).map(|i| (i, i)));
+        let pointer = first.as_ptr();
+        pool.recycle(first, crate::commit_pressure::CommitPressure::Normal);
+
+        let second = pool.take(36);
+        assert_eq!(second.as_ptr(), pointer);
+        assert!(second.is_empty());
+    }
+
+    #[test]
+    fn copy_subresource_pool_prefers_smallest_fit() {
+        let pool = super::CopyPool::default();
+        let small = Vec::with_capacity(36);
+        let small_pointer = small.as_ptr();
+        pool.recycle(small, crate::commit_pressure::CommitPressure::Normal);
+
+        let large = Vec::with_capacity(72);
+        let large_pointer = large.as_ptr();
+        pool.recycle(large, crate::commit_pressure::CommitPressure::Normal);
+
+        let reused = pool.take(36);
+        assert_eq!(reused.as_ptr(), small_pointer);
+        assert_ne!(reused.as_ptr(), large_pointer);
+    }
+
+    #[test]
+    fn copy_subresource_pool_is_nonblocking_bounded_and_pressure_aware() {
+        let pool = super::CopyPool::default();
+        let guard = pool.0.lock().unwrap();
+        let values = pool.take(36);
+        assert!(values.capacity() >= 36);
+        pool.recycle(values, crate::commit_pressure::CommitPressure::Normal);
+        drop(guard);
+        assert!(pool.0.lock().unwrap().is_empty());
+
+        pool.recycle(Vec::new(), crate::commit_pressure::CommitPressure::Normal);
+        assert!(pool.0.lock().unwrap().is_empty());
+
+        let oversized = Vec::with_capacity(super::CopyPool::MAX_CAPACITY + 1);
+        pool.recycle(oversized, crate::commit_pressure::CommitPressure::Normal);
+        assert!(pool.0.lock().unwrap().is_empty());
+
+        let values = pool.take(36);
+        pool.recycle(values, crate::commit_pressure::CommitPressure::Normal);
+        assert_eq!(pool.0.lock().unwrap().len(), 1);
+        let values = Vec::with_capacity(36);
+        pool.recycle(values, crate::commit_pressure::CommitPressure::Critical);
+        assert!(pool.0.lock().unwrap().is_empty());
+    }
+
+    /// cargo test -p larp-gpu --lib mip_copy_subresource_pool_benchmark -- --ignored --nocapture
+    #[test]
+    #[ignore = "CPU allocation microbenchmark"]
+    fn mip_copy_subresource_pool_benchmark() {
+        const ITERATIONS: usize = 10_000;
+        const LEVELS: usize = 6;
+        const SLICES: u32 = 6;
+        let count = super::copy_subresource_capacity(true, LEVELS, SLICES);
+        let pool = super::CopyPool::default();
+        let mut baseline_growths = 0;
+        let mut pooled_growths = 0;
+        let mut pooled_reuses = 0;
+        let mut previous_pointer = None;
+
+        for _ in 0..ITERATIONS {
+            let mut baseline = Vec::<(u32, u32)>::new();
+            for i in 0..count {
+                let before = baseline.capacity();
+                baseline.push((i as u32, i as u32));
+                baseline_growths += usize::from(baseline.capacity() != before);
+            }
+
+            let mut pooled = pool.take(count);
+            let pointer = pooled.as_ptr();
+            if previous_pointer == Some(pointer) {
+                pooled_reuses += 1;
+            } else {
+                previous_pointer = Some(pointer);
+            }
+            for i in 0..count {
+                let before = pooled.capacity();
+                pooled.push((i as u32, i as u32));
+                pooled_growths += usize::from(pooled.capacity() != before);
+            }
+            pool.recycle(pooled, crate::commit_pressure::CommitPressure::Normal);
+            std::hint::black_box(baseline);
+        }
+
+        let pooled_allocations = ITERATIONS - pooled_reuses;
+        assert!(baseline_growths > pooled_allocations);
+        assert_eq!(pooled_growths, 0);
+        assert_eq!(pooled_reuses, ITERATIONS - 1);
+        eprintln!(
+            "{count}-subresource copy, {ITERATIONS} iterations: baseline growth allocations \
+             {baseline_growths}; pooled buffer allocations {pooled_allocations}; reuses \
+             {pooled_reuses}; pooled push growths {pooled_growths}"
+        );
+    }
+
+    #[test]
+    fn detile_output_reservation_skips_disabled_and_absent_outputs() {
+        fn part(i: usize) -> super::DetilePart {
+            (
+                if i < 3 { 0 } else { 1 },
+                i as u32,
+                0,
+                super::D3D12_PLACED_SUBRESOURCE_FOOTPRINT::default(),
+                1,
+                0,
+            )
+        }
+
+        let parts: Vec<_> = (0..36).map(part).collect();
+        let mut disabled = super::Detiled {
+            upload: None,
+            base: std::ptr::null(),
+            done: Vec::new(),
+            misplaced: false,
+            cpu: Vec::new(),
+            hashes: Vec::new(),
+        };
+        super::reserve_detile_outputs(&mut disabled, &parts, false, false);
+        assert!(disabled.done.capacity() >= parts.len());
+        assert_eq!(disabled.hashes.capacity(), 0);
+        assert_eq!(disabled.cpu.capacity(), 0);
+
+        let shifted: Vec<_> = (0..36)
+            .map(|i| {
+                let mut part = part(i);
+                part.0 += 1;
+                part
+            })
+            .collect();
+        let mut no_level_zero = super::Detiled {
+            upload: None,
+            base: std::ptr::null(),
+            done: Vec::new(),
+            misplaced: false,
+            cpu: Vec::new(),
+            hashes: Vec::new(),
+        };
+        super::reserve_detile_outputs(&mut no_level_zero, &shifted, true, true);
+        assert!(no_level_zero.done.capacity() >= shifted.len());
+        assert!(no_level_zero.hashes.capacity() >= shifted.len());
+        assert_eq!(no_level_zero.cpu.capacity(), 0);
+    }
+
 
     #[test]
     #[ignore = "requires a D3D12 host"]
@@ -5273,14 +6024,19 @@ mod upload_image_tests {
 /// handle lives and when it lies inside one of the chunks and the arena;
 /// the thread's notes go here whatever they were.
 pub(crate) fn placed_pages(chunks: &[(usize, usize)]) -> Vec<(usize, usize)> {
-    const SMALL: usize = 4096;
     let notes = NOTES.with(|n| std::mem::take(&mut *n.borrow_mut()));
     if notes.is_empty() {
         return Vec::new();
     }
-    let live: Vec<bool> = with_mips(|m| notes.iter().map(|&(h, ..)| record(m, h).is_ok_and(|r| r.loaded.is_some())).collect());
-    let mut ranges = Vec::with_capacity(notes.len());
-    for (&(_, at, len), live) in notes.iter().zip(live) {
+    // Consume each handle into its liveness snapshot in the same-sized
+    // note buffer. Keep arena and chunk checks outside the handles lock.
+    let checked: Vec<_> = with_mips(|m| {
+        notes.into_iter().map(|(h, at, len)| {
+            (record(m, h).is_ok_and(|r| r.loaded.is_some()), at, len)
+        }).collect()
+    });
+    let mut ranges = Vec::with_capacity(checked.len());
+    for (live, at, len) in checked {
         if !crate::pager::in_arena(at, len.max(1)) {
             add(OUTSIDE_ARENA, 1);
             add(OUTSIDE_BYTES, len as u64);
@@ -5292,25 +6048,76 @@ pub(crate) fn placed_pages(chunks: &[(usize, usize)]) -> Vec<(usize, usize)> {
         }
         ranges.push((at, at + len));
     }
+    add(SHARED_BYTES, whole_placed_pages(&mut ranges) as u64);
+    ranges
+}
+
+/// Join before rounding so adjacent textures can cover a page together.
+/// Return the bytes left on shared pages, counting overlaps only once.
+fn whole_placed_pages(ranges: &mut Vec<(usize, usize)>) -> usize {
+    const SMALL: usize = 4096;
     ranges.sort_unstable();
-    let mut merged: Vec<(usize, usize)> = Vec::with_capacity(ranges.len());
-    for (a, b) in ranges {
-        match merged.last_mut() {
-            Some(last) if a <= last.1 => last.1 = last.1.max(b),
-            _ => merged.push((a, b)),
+    ranges.dedup_by(|next, prev| {
+        if next.0 > prev.1 {
+            return false;
+        }
+        prev.1 = prev.1.max(next.1);
+        true
+    });
+    let mut shared = 0;
+    ranges.retain_mut(|(a, b)| {
+        let noted = *b - *a;
+        let Some(start) = a.checked_next_multiple_of(SMALL) else {
+            shared += noted;
+            return false;
+        };
+        *a = start;
+        *b = *b / SMALL * SMALL;
+        shared += noted - b.saturating_sub(*a);
+        *a < *b
+    });
+    shared
+}
+
+#[cfg(test)]
+mod placed_page_tests {
+    use super::whole_placed_pages;
+
+    #[test]
+    fn adjacent_textures_cover_whole_pages_but_a_one_byte_gap_keeps_a_page_live() {
+        let mut spans = vec![
+            (8194, 12288), (3000, 8193), (0, 100), (16384, 20480),
+            (100, 3000), (500, 550), (3000, 8193), (20480, 20480),
+        ];
+        let original = spans.as_ptr();
+        assert_eq!(whole_placed_pages(&mut spans), 4095);
+        assert_eq!(spans, [(0, 8192), (16384, 20480)]);
+        assert_eq!(spans.as_ptr(), original);
+    }
+
+    #[test]
+    fn partial_tail_cannot_round_past_the_address_space() {
+        let mut spans = vec![(usize::MAX - 2, usize::MAX), (1, 4096)];
+        assert_eq!(whole_placed_pages(&mut spans), 4097);
+        assert!(spans.is_empty());
+        assert_eq!(whole_placed_pages(&mut spans), 0);
+    }
+
+    /// cargo test -p larp-gpu --lib placed_page_cost -- --ignored --nocapture
+    #[test]
+    #[ignore = "CPU microbenchmark"]
+    fn placed_page_cost() {
+        for stride in [2048, 8192] {
+            let input: Vec<_> = (0..2048).rev().map(|i| (i * stride, i * stride + 4096)).collect();
+            let mut cases = vec![input; 128];
+            let start = std::time::Instant::now();
+            for spans in &mut cases {
+                std::hint::black_box(whole_placed_pages(spans));
+            }
+            eprintln!("128 batches stride={stride} {:?}", start.elapsed());
+            std::hint::black_box(cases);
         }
     }
-    let noted: usize = merged.iter().map(|&(a, b)| b - a).sum();
-    let pages: Vec<(usize, usize)> = merged
-        .into_iter()
-        .filter_map(|(a, b)| {
-            let (a, b) = (a.next_multiple_of(SMALL), b / SMALL * SMALL);
-            (a < b).then_some((a, b))
-        })
-        .collect();
-    let given: usize = pages.iter().map(|&(a, b)| b - a).sum();
-    add(SHARED_BYTES, (noted - given) as u64);
-    pages
 }
 
 /// Bytes of loaded textures' pages given up since the start ([`given_up`]),
@@ -5451,7 +6258,8 @@ const NOT_INDEXED: usize = 40;
 const CHECK_COMPARED: usize = 41;
 const CHECK_DIFFERENT: usize = 42;
 const CHECK_UNCOMPARED: usize = 43;
-const COUNTS: usize = 44;
+const COARSER_RETIRED: usize = 44;
+const COUNTS: usize = 45;
 
 static FRAME: [AtomicU64; COUNTS] = [const { AtomicU64::new(0) }; COUNTS];
 
@@ -5542,6 +6350,15 @@ pub(crate) fn line(frames: f64) {
                 c[NOTES_UNUSED],
             );
         }
+        if crate::cardzones::times()
+            && let Some([no_source, unavailable, zero_output, partial, complete, output_pieces]) =
+                loaded_detile_probe::take_nonempty()
+        {
+            tracing::debug!(
+                frames, no_source, unavailable, zero_output, partial, complete, output_pieces,
+                "loaded texture placement detile window (output pieces before queue submission)"
+            );
+        }
         let (kept, kept_bytes, stored) = with_mips(|m| (m.store.kept.len(), m.store.kept_bytes, m.store.by_name.len()));
         let found = [FROM_SHOWN, FROM_KEPT, NOT_FOUND, KEPT_ENTERED, DROPPED, CHECK_COMPARED, CHECK_UNCOMPARED];
         if kept > 0 || found.iter().any(|&i| c[i] > 0.0) {
@@ -5565,7 +6382,8 @@ pub(crate) fn line(frames: f64) {
             tracing::debug!(
                 "kept mip textures per frame: changes answered from a shown texture {:.2}, from a kept one {:.2}, not \
                  found {:.2}; reads not made {:.2}, {:.2} MB; textures kept {:.2}, dropped for the limit {:.2} ({:.2} \
-                 MB), kept ones replaced by a new texture of their name {:.2}, new textures of a name shown elsewhere \
+                 MB), kept ones replaced by a new texture of their name {:.2}, coarser kept ones retired for a finer set of \
+                 their source {:.2}, new textures of a name shown elsewhere \
                  (not indexed) {:.2}; the check: pieces compared {:.1}, different {:.2} (expected 0), with nothing to \
                  compare {:.1}; now {kept} kept textures, {:.1} MB, {} shown; the card: {card}",
                 c[FROM_SHOWN],
@@ -5577,6 +6395,7 @@ pub(crate) fn line(frames: f64) {
                 c[DROPPED],
                 mb(DROPPED_BYTES),
                 c[SUPERSEDED],
+                c[COARSER_RETIRED],
                 c[NOT_INDEXED],
                 c[CHECK_COMPARED],
                 c[CHECK_DIFFERENT],
@@ -5883,4 +6702,534 @@ mod make_ahead_tests {
             assert_eq!(super::ahead_pool_workers(cpus), want, "cpus={cpus}");
         }
     }
+}
+
+#[cfg(test)]
+mod store_content_tests {
+    use super::*;
+    use std::sync::Arc;
+
+    struct FakeState {
+        bytes: Option<u64>,
+        leaving: bool,
+    }
+
+    #[derive(Clone)]
+    struct FakeTexture(Arc<FakeState>);
+
+    impl FakeTexture {
+        fn made(bytes: u64) -> Self {
+            Self(Arc::new(FakeState { bytes: Some(bytes), leaving: false }))
+        }
+
+        fn leaving(bytes: u64) -> Self {
+            Self(Arc::new(FakeState { bytes: Some(bytes), leaving: true }))
+        }
+
+        fn unmade() -> Self {
+            Self(Arc::new(FakeState { bytes: None, leaving: false }))
+        }
+    }
+
+    impl StoreTexture for FakeTexture {
+        fn same(&self, other: &Self) -> bool {
+            Arc::ptr_eq(&self.0, &other.0)
+        }
+
+        fn unmade(&self) -> bool {
+            self.0.bytes.is_none()
+        }
+
+        fn bytes(&self) -> Option<u64> {
+            self.0.bytes
+        }
+
+        fn placement(&self) -> Option<&crate::texheap::Placement> {
+            None
+        }
+
+        fn leaving(&self) -> bool {
+            self.0.leaving
+        }
+    }
+
+    fn name(path: u32, index: u32, first: u32) -> Name {
+        Name { path, index, first }
+    }
+
+    fn enter(store: &mut Store<FakeTexture>, name: Name, texture: &FakeTexture, frame: u64) {
+        enter_with_key(store, name, [0; 14], texture, frame);
+    }
+
+    fn enter_with_key(store: &mut Store<FakeTexture>, name: Name, key: [u32; 14], texture: &FakeTexture, frame: u64) {
+        assert!(store.enter_at(name, key, texture, None, frame));
+        assert_consistent(store);
+    }
+
+    fn release(store: &mut Store<FakeTexture>, name: Name, texture: &FakeTexture, frame: u64) {
+        store.release_at(name, texture, frame, |_| {});
+        assert_consistent(store);
+    }
+
+    /// A store with room to spare: nothing makes a coarser set go.
+    fn roomy() -> Store<FakeTexture> {
+        Store { limit: u64::MAX, ..Store::default() }
+    }
+
+    /// The content index is exactly the one `by_name`'s keys give, and the
+    /// kept side agrees with the entries it names.
+    fn assert_consistent(store: &Store<FakeTexture>) {
+        let sorted = |index: &ContentIndex| {
+            let mut sources: Vec<_> = index
+                .0
+                .iter()
+                .map(|(&source, levels)| {
+                    let mut levels = levels.clone();
+                    levels.sort_unstable();
+                    (source, levels)
+                })
+                .collect();
+            sources.sort_unstable();
+            sources
+        };
+        let mut rebuilt = ContentIndex::default();
+        for &name in store.by_name.keys() {
+            rebuilt.insert(name);
+        }
+        assert_eq!(sorted(&store.by_content), sorted(&rebuilt));
+        let mut bytes = 0;
+        for (&since, name) in &store.kept {
+            let stored = &store.by_name[name];
+            assert_eq!((stored.users, stored.since), (0, since), "{name:?}");
+            bytes += stored.bytes;
+        }
+        assert_eq!(store.kept_bytes, bytes);
+    }
+
+    fn keep(store: &mut Store<FakeTexture>, name: Name, texture: &FakeTexture, frame: u64) {
+        enter(store, name, texture, frame);
+        release(store, name, texture, frame);
+    }
+
+    #[test]
+    fn content_index_tracks_variants_and_removes_empty_sources() {
+        let mut index = ContentIndex::default();
+        let coarse = name(3, 7, 6);
+        let fine = name(3, 7, 2);
+        index.insert(coarse);
+        index.insert(coarse);
+        index.insert(fine);
+
+        assert!(index.has_finer(coarse));
+        assert!(!index.has_finer(fine));
+        assert_eq!(index.0.get(&(3, 7)).unwrap(), &[6, 2]);
+
+        index.remove(fine);
+        assert!(!index.has_finer(coarse));
+        index.remove(coarse);
+        assert!(!index.0.contains_key(&(3, 7)));
+    }
+
+    #[test]
+    fn entering_finer_drops_only_coarser_kept_variants() {
+        let mut store = Store::<FakeTexture>::default();
+        let coarse_kept = name(3, 7, 6);
+        let coarse_live = name(3, 7, 8);
+        let fine = name(3, 7, 2);
+        let coarse_kept_texture = FakeTexture::made(64);
+        let coarse_live_texture = FakeTexture::made(96);
+        let fine_texture = FakeTexture::made(128);
+
+        keep(&mut store, coarse_kept, &coarse_kept_texture, 10);
+        enter(&mut store, coarse_live, &coarse_live_texture, 11);
+        assert_eq!(store.kept_bytes, 64);
+
+        enter(&mut store, fine, &fine_texture, 12);
+
+        assert!(!store.by_name.contains_key(&coarse_kept));
+        assert!(store.by_name.contains_key(&coarse_live));
+        assert!(store.by_name.contains_key(&fine));
+        assert_eq!(store.kept_bytes, 0);
+        assert!(store.kept.is_empty());
+        assert_eq!(store.deferred.len(), 1);
+        assert!(store.deferred[0].same(&coarse_kept_texture));
+        assert_eq!(store.going.back().map(|&(_, frame, bytes)| (frame, bytes)), Some((12, 64)));
+        assert!(store.by_content.has_finer(coarse_live));
+        assert!(!store.by_content.has_finer(fine));
+    }
+
+    #[test]
+    fn releasing_coarser_after_finer_exists_never_keeps_it() {
+        let mut store = Store::<FakeTexture>::default();
+        let fine = name(3, 7, 2);
+        let coarse = name(3, 7, 6);
+        let fine_texture = FakeTexture::made(128);
+        let coarse_texture = FakeTexture::made(64);
+
+        keep(&mut store, fine, &fine_texture, 20);
+        enter(&mut store, coarse, &coarse_texture, 21);
+        release(&mut store, coarse, &coarse_texture, 22);
+
+        assert!(!store.by_name.contains_key(&coarse));
+        assert_eq!(store.kept_bytes, 128);
+        assert_eq!(store.kept.len(), 1);
+        assert_eq!(store.deferred.len(), 1);
+        assert!(store.deferred[0].same(&coarse_texture));
+        assert_eq!(store.going.back().map(|&(_, frame, bytes)| (frame, bytes)), Some((22, 64)));
+        assert!(store.by_content.has_finer(coarse));
+        assert_eq!(store.by_content.0.get(&(3, 7)).unwrap().as_slice(), &[2]);
+    }
+
+    #[test]
+    fn superseding_leaving_coarser_does_not_double_count_retirement() {
+        let mut store = Store::<FakeTexture>::default();
+        let coarse = name(3, 7, 6);
+        let fine = name(3, 7, 2);
+        let coarse_texture = FakeTexture::leaving(64);
+        let fine_texture = FakeTexture::made(128);
+
+        keep(&mut store, coarse, &coarse_texture, 30);
+        enter(&mut store, fine, &fine_texture, 31);
+
+        assert!(!store.by_name.contains_key(&coarse));
+        assert_eq!(store.kept_bytes, 0);
+        assert!(store.going.is_empty());
+        assert_eq!(store.deferred.len(), 1);
+        assert!(store.deferred[0].same(&coarse_texture));
+    }
+
+    #[test]
+    fn replacing_same_name_defers_old_texture_without_duplicate_index_entry() {
+        let mut store = Store::<FakeTexture>::default();
+        let texture_name = name(3, 7, 6);
+        let old_texture = FakeTexture::made(64);
+        let new_texture = FakeTexture::made(96);
+
+        keep(&mut store, texture_name, &old_texture, 40);
+        enter(&mut store, texture_name, &new_texture, 41);
+
+        assert_eq!(store.kept_bytes, 0);
+        assert_eq!(store.deferred.len(), 1);
+        assert!(store.deferred[0].same(&old_texture));
+        assert_eq!(store.by_content.0.get(&(3, 7)).unwrap(), &[6]);
+        assert!(store.by_name.get(&texture_name).unwrap().hosted.same(&new_texture));
+    }
+
+    #[test]
+    fn budget_eviction_removes_the_source_from_content_index() {
+        let mut store = Store::<FakeTexture>::default();
+        let texture_name = name(3, 7, 6);
+        let texture = FakeTexture::made(64);
+        keep(&mut store, texture_name, &texture, 50);
+
+        assert_eq!(store.drop_oldest(51, crate::cardmem::KeptDrop::Target), Some(64));
+
+        assert!(!store.by_content.0.contains_key(&(3, 7)));
+        assert_eq!(store.kept_bytes, 0);
+        assert_eq!(store.deferred.len(), 1);
+        assert!(store.deferred[0].same(&texture));
+    }
+
+    #[test]
+    fn release_ignores_a_different_texture_handle() {
+        let mut store = Store::<FakeTexture>::default();
+        let texture_name = name(3, 7, 6);
+        let active = FakeTexture::made(64);
+        let other = FakeTexture::made(64);
+
+        enter(&mut store, texture_name, &active, 60);
+        release(&mut store, texture_name, &other, 61);
+
+        assert_eq!(store.by_name.get(&texture_name).unwrap().users, 1);
+        assert_eq!(store.kept_bytes, 0);
+        assert!(store.deferred.is_empty());
+    }
+
+    #[test]
+    fn unmade_texture_is_not_found_and_release_removes_its_index() {
+        let mut store = Store::<FakeTexture>::default();
+        let texture_name = name(3, 7, 6);
+        let unmade = FakeTexture::unmade();
+
+        enter(&mut store, texture_name, &unmade, 70);
+        assert!(store.find(texture_name, &[0; 14], 0).is_none());
+        release(&mut store, texture_name, &unmade, 71);
+
+        assert!(!store.by_name.contains_key(&texture_name));
+        assert!(!store.by_content.0.contains_key(&(3, 7)));
+        assert_eq!(store.deferred.len(), 1);
+    }
+
+    #[test]
+    fn with_room_to_spare_a_coarse_first_restream_finds_the_kept_coarse_set() {
+        let mut store = roomy();
+        let coarse = name(3, 7, 6);
+        let fine = name(3, 7, 2);
+        let coarse_texture = FakeTexture::made(64);
+        let fine_texture = FakeTexture::made(1024);
+
+        keep(&mut store, coarse, &coarse_texture, 10);
+        // The handle moves to the finer set, then lets it go.
+        keep(&mut store, fine, &fine_texture, 11);
+
+        assert_eq!(store.kept.len(), 2);
+        assert_eq!(store.kept_bytes, 64 + 1024);
+        assert!(store.deferred.is_empty());
+        // Streamed in again coarse first: a kept hit, as on main.
+        assert!(store.find(coarse, &[0; 14], 0).is_some_and(|(t, _)| t.same(&coarse_texture)));
+        assert_consistent(&store);
+        // The coarser set let go again with the finer one kept: kept too.
+        release(&mut store, coarse, &coarse_texture, 12);
+        assert_eq!(store.kept.len(), 2);
+    }
+
+    #[test]
+    fn short_of_room_only_when_the_kept_side_is_at_its_ceiling_or_the_card_is_short() {
+        let mut store = Store::<FakeTexture> { limit: 100, ..Store::default() };
+        assert!(!store.short_of_room(100));
+        assert!(store.short_of_room(101));
+        store.pressure_need = 1;
+        assert!(store.short_of_room(0));
+        store.pressure_need = 0;
+        store.limit = 0;
+        assert!(store.short_of_room(0));
+    }
+
+    #[test]
+    fn an_unmade_finer_set_retires_no_coarser_one() {
+        let coarse = name(3, 7, 6);
+        let fine = name(3, 7, 2);
+        let coarse_texture = FakeTexture::made(64);
+        let fine_texture = FakeTexture::unmade();
+
+        // Finer entered after the coarser one was kept.
+        let mut store = Store::<FakeTexture>::default();
+        keep(&mut store, coarse, &coarse_texture, 10);
+        enter(&mut store, fine, &fine_texture, 11);
+        assert!(store.by_name.contains_key(&coarse));
+        release(&mut store, fine, &fine_texture, 12);
+        assert!(!store.by_name.contains_key(&fine));
+        assert!(store.find(coarse, &[0; 14], 0).is_some());
+
+        // Coarser let go while the unmade finer one is shown.
+        let mut store = Store::<FakeTexture>::default();
+        enter(&mut store, fine, &fine_texture, 20);
+        keep(&mut store, coarse, &coarse_texture, 21);
+        assert_eq!(store.kept_bytes, 64);
+        release(&mut store, fine, &fine_texture, 22);
+        assert!(store.find(coarse, &[0; 14], 0).is_some());
+    }
+
+    #[test]
+    fn a_finer_set_of_another_description_retires_no_coarser_one() {
+        let coarse = name(3, 7, 6);
+        let fine = name(3, 7, 2);
+        let coarse_texture = FakeTexture::made(64);
+        let fine_texture = FakeTexture::made(1024);
+
+        // Finer entered (and kept) after the coarser one was kept.
+        let mut store = Store::<FakeTexture>::default();
+        keep(&mut store, coarse, &coarse_texture, 10);
+        enter_with_key(&mut store, fine, [1; 14], &fine_texture, 11);
+        assert!(store.by_name.contains_key(&coarse));
+        release(&mut store, fine, &fine_texture, 12);
+        assert_eq!(store.kept.len(), 2);
+
+        // Coarser let go while the finer one of another description is shown.
+        let mut store = Store::<FakeTexture>::default();
+        enter_with_key(&mut store, fine, [1; 14], &fine_texture, 20);
+        keep(&mut store, coarse, &coarse_texture, 21);
+        assert_eq!(store.kept_bytes, 64);
+        assert!(store.find(coarse, &[0; 14], 0).is_some());
+    }
+
+    #[test]
+    fn a_kept_set_shown_again_and_let_go_is_kept_again_beside_its_siblings() {
+        let coarse = name(3, 7, 6);
+        let fine = name(3, 7, 2);
+        let coarse_texture = FakeTexture::made(64);
+        let fine_texture = FakeTexture::made(1024);
+
+        let mut store = roomy();
+        keep(&mut store, coarse, &coarse_texture, 10);
+        keep(&mut store, fine, &fine_texture, 11);
+        let (found, _) = store.find(fine, &[0; 14], 0).expect("kept");
+        assert_consistent(&store);
+        assert_eq!(store.kept.len(), 1);
+        release(&mut store, fine, &found, 12);
+        assert_eq!(store.kept.len(), 2);
+        assert_eq!(store.by_content.0.get(&(3, 7)).map(Vec::len), Some(2));
+
+        // Short of room: kept again, and the coarser sibling makes way.
+        let mut store = roomy();
+        keep(&mut store, coarse, &coarse_texture, 20);
+        keep(&mut store, fine, &fine_texture, 21);
+        let (found, _) = store.find(fine, &[0; 14], 0).expect("kept");
+        store.limit = 0;
+        release(&mut store, fine, &found, 22);
+        assert!(!store.by_name.contains_key(&coarse));
+        assert_eq!(store.by_content.0.get(&(3, 7)).unwrap(), &[2]);
+    }
+
+    /// A seeded mix of enters, releases, finds and drops (the oldest, as a
+    /// trim does, and any kept one, as `compact` does through `drop_kept`)
+    /// over a few sources and first levels, made and unmade, two
+    /// descriptions, with and without room: the index stays exact.
+    #[test]
+    fn random_operations_keep_the_index_in_step_with_the_store() {
+        use crate::cardmem::KeptDrop;
+        let mut seed = 0x9E37_79B9_7F4A_7C15u64;
+        let mut next = move |n: usize| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed % n as u64) as usize
+        };
+        for limit in [0, 4096, u64::MAX] {
+            let mut store = Store::<FakeTexture> { limit, ..Store::default() };
+            let mut shown: Vec<(Name, FakeTexture)> = Vec::new();
+            for frame in 0..3000u64 {
+                let n = name(next(3) as u32, 0, next(5) as u32);
+                let key = [next(2) as u32; 14];
+                match next(6) {
+                    0 | 1 => {
+                        let texture = if next(6) == 0 {
+                            FakeTexture::unmade()
+                        } else {
+                            FakeTexture::made(1 + next(512) as u64)
+                        };
+                        if store.enter_at(n, key, &texture, None, frame) {
+                            shown.push((n, texture));
+                        }
+                    }
+                    2 if !shown.is_empty() => {
+                        let (n, texture) = shown.swap_remove(next(shown.len()));
+                        store.release_at(n, &texture, frame, |_| {});
+                    }
+                    3 => {
+                        if let Some((texture, _)) = store.find(n, &key, 0) {
+                            shown.push((n, texture));
+                        }
+                    }
+                    4 => {
+                        store.drop_oldest(frame, KeptDrop::Target);
+                    }
+                    _ if !store.kept.is_empty() => {
+                        let since = *store.kept.keys().nth(next(store.kept.len())).unwrap();
+                        assert!(store.drop_kept(frame, since, KeptDrop::Target).is_some());
+                    }
+                    _ => {}
+                }
+                assert_consistent(&store);
+                store.deferred.clear();
+                store.going.clear();
+            }
+        }
+    }
+
+    fn seed_store(unrelated: u32, variants: u32) -> Store<FakeTexture> {
+        let mut store = Store::<FakeTexture>::default();
+        let mut since = 0u64;
+        for path in 1000..(1000 + unrelated) {
+            since += 1;
+            let texture_name = name(path, 0, 0);
+            store.insert_entry(
+                texture_name,
+                Stored { hosted: FakeTexture::made(1), key: [0; 14], users: 0, since, bytes: 1, hashes: None },
+            );
+            store.kept.insert(since, texture_name);
+            store.kept_bytes += 1;
+        }
+        for first in 1..=variants {
+            since += 1;
+            let texture_name = name(1, 0, first);
+            store.insert_entry(
+                texture_name,
+                Stored { hosted: FakeTexture::made(1), key: [0; 14], users: 0, since, bytes: 1, hashes: None },
+            );
+            store.kept.insert(since, texture_name);
+            store.kept_bytes += 1;
+        }
+        store
+    }
+
+    // Equivalent linear lookup baseline: scan every stored texture, collect
+    // matching coarser variants, then retire them and update the source index.
+    // Test-only: main has no coarser-variant retirement, so the benchmark
+    // below compares two implementations of this PR's policy, not this PR
+    // with main.
+    fn drop_coarser_scan(store: &mut Store<FakeTexture>, name: Name, frame: u64) {
+        let candidates: Vec<_> = store
+            .by_name
+            .iter()
+            .filter_map(|(&candidate, stored)| {
+                (candidate.path == name.path
+                    && candidate.index == name.index
+                    && candidate.first > name.first
+                    && stored.users == 0)
+                    .then_some(candidate)
+            })
+            .collect();
+        for candidate in candidates {
+            if let Some(removed) = store.by_name.remove(&candidate) {
+                store.kept.remove(&removed.since);
+                store.kept_bytes = store.kept_bytes.saturating_sub(removed.bytes);
+                if !removed.hosted.leaving() {
+                    store.going.push_back((crate::host::started(), frame, removed.bytes));
+                }
+                store.deferred.push(removed.hosted);
+                add(SUPERSEDED, 1);
+            }
+        }
+        store.by_content.0.remove(&(name.path, name.index));
+    }
+
+    /// Microbenchmark only; run with `cargo test --release --locked -p larp-gpu --lib mips::store_content_tests::indexed_drop_scales_with_variant_count_not_total_store_size -- --ignored --nocapture`.
+    #[test]
+    #[ignore = "microbenchmark; not a timing-sensitive CI test"]
+    fn indexed_drop_scales_with_variant_count_not_total_store_size() {
+        use std::time::{Duration, Instant};
+
+        fn median(samples: &mut [Duration]) -> Duration {
+            samples.sort_unstable();
+            samples[samples.len() / 2]
+        }
+
+        const UNRELATED: u32 = 10_000;
+        const VARIANTS: u32 = 16;
+        const RUNS: usize = 7;
+        let target = name(1, 0, 0);
+        let mut scan_samples = Vec::with_capacity(RUNS);
+        let mut indexed_samples = Vec::with_capacity(RUNS);
+
+        for _ in 0..RUNS {
+            let mut store = seed_store(UNRELATED, VARIANTS);
+            let start = Instant::now();
+            drop_coarser_scan(&mut store, target, 100);
+            scan_samples.push(start.elapsed());
+            assert_eq!(store.kept_bytes, u64::from(UNRELATED));
+            assert_eq!(store.by_name.len(), UNRELATED as usize);
+            assert_eq!(store.deferred.len(), VARIANTS as usize);
+            assert_eq!(store.going.len(), VARIANTS as usize);
+            assert!(!store.by_content.0.contains_key(&(1, 0)));
+
+            let mut store = seed_store(UNRELATED, VARIANTS);
+            let start = Instant::now();
+            store.drop_coarser_kept(target, 100);
+            indexed_samples.push(start.elapsed());
+            assert_eq!(store.kept_bytes, u64::from(UNRELATED));
+            assert_eq!(store.by_name.len(), UNRELATED as usize);
+            assert_eq!(store.deferred.len(), VARIANTS as usize);
+            assert_eq!(store.going.len(), VARIANTS as usize);
+            assert!(!store.by_content.0.contains_key(&(1, 0)));
+        }
+
+        let scan = median(&mut scan_samples);
+        let indexed = median(&mut indexed_samples);
+        eprintln!(
+            "coarser mip drop: linear scan {scan:?}, indexed in-place {indexed:?}, speedup {:.2}x ({UNRELATED} unrelated entries, {VARIANTS} variants, {RUNS} runs)",
+            scan.as_secs_f64() / indexed.as_secs_f64(),
+        );
+    }
+
 }

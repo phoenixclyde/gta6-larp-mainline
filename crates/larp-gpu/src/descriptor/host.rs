@@ -24,6 +24,68 @@ use crate::host::host;
 mod stripes;
 use stripes::{Stripes, mode_from};
 
+#[cfg(feature = "diagnostics")]
+fn sibling_slots<T>(
+    kept: &[Mutex<Option<T>>],
+    index: u32,
+    mut same: impl FnMut(&T) -> bool,
+) -> crate::host::SiblingSlots {
+    let mut first = [0u32; 8];
+    let mut count = 0;
+    for (i, slot) in kept.iter().enumerate() {
+        if i != index as usize
+            && slot
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .as_ref()
+                .is_some_and(|kept| same(kept))
+        {
+            if count < first.len() {
+                first[count] = i as u32;
+            }
+            count += 1;
+        }
+    }
+    crate::host::SiblingSlots {
+        count,
+        first,
+        first_len: count.min(first.len()),
+    }
+}
+
+#[cfg(all(test, feature = "diagnostics"))]
+mod sibling_slots_tests {
+    use super::sibling_slots;
+    use std::sync::Mutex;
+
+    #[test]
+    fn zero_siblings_reports_zero_matches() {
+        let kept = (0..5).map(|i| Mutex::new(Some(i))).collect::<Vec<_>>();
+        let slots = sibling_slots(&kept, 2, |value| *value == usize::MAX);
+        assert_eq!(slots.count, 0);
+        assert_eq!(slots.first_len, 0);
+        assert_eq!(slots.first, [0; 8]);
+    }
+
+    #[test]
+    fn eight_siblings_are_reported_in_slot_order() {
+        let kept = (0..9).map(|_| Mutex::new(Some(42))).collect::<Vec<_>>();
+        let slots = sibling_slots(&kept, 4, |value| *value == 42);
+        assert_eq!(slots.count, 8);
+        assert_eq!(slots.first_len, 8);
+        assert_eq!(slots.first, [0, 1, 2, 3, 5, 6, 7, 8]);
+    }
+
+    #[test]
+    fn nine_siblings_count_all_but_report_only_the_first_eight() {
+        let kept = (0..10).map(|_| Mutex::new(Some(42))).collect::<Vec<_>>();
+        let slots = sibling_slots(&kept, 4, |value| *value == 42);
+        assert_eq!(slots.count, 9);
+        assert_eq!(slots.first_len, 8);
+        assert_eq!(slots.first, [0, 1, 2, 3, 5, 6, 7, 8]);
+    }
+}
+
 /// Only live buffer slots need a shadow. Store it under the same stripe
 /// as the slot's record key, including slots first mirrored outside a pass.
 #[repr(align(64))]
@@ -2928,19 +2990,7 @@ impl HostHeap {
                     if let (Some(showed), Some(texture)) = (showed, kept) {
                         crate::host::let_go_at_null(&texture, index, handle, &showed, || {
                             use windows::core::Interface;
-                            let mut first = Vec::new();
-                            let mut n = 0;
-                            for (i, k) in self.kept.iter().enumerate() {
-                                if i != index as usize
-                                    && k.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(|k| k.as_raw() == texture.as_raw())
-                                {
-                                    n += 1;
-                                    if first.len() < 8 {
-                                        first.push(i as u32);
-                                    }
-                                }
-                            }
-                            (n, first)
+                            sibling_slots(self.kept.as_slice(), index, |kept| kept.as_raw() == texture.as_raw())
                         });
                     }
                 }
@@ -3471,19 +3521,7 @@ impl HostHeap {
             if let (Some(showed), Some(texture)) = (showed, kept) {
                 crate::host::let_go_at_null(&texture, index, handle, &showed, || {
                     use windows::core::Interface;
-                    let mut first = Vec::new();
-                    let mut n = 0;
-                    for (i, k) in self.kept.iter().enumerate() {
-                        if i != index as usize
-                            && k.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(|k| k.as_raw() == texture.as_raw())
-                        {
-                            n += 1;
-                            if first.len() < 8 {
-                                first.push(i as u32);
-                            }
-                        }
-                    }
-                    (n, first)
+                    sibling_slots(self.kept.as_slice(), index, |kept| kept.as_raw() == texture.as_raw())
                 });
             }
         }
@@ -4177,6 +4215,47 @@ fn with_slack(count: u32, element: u64) -> u32 {
     count.saturating_add(u32::try_from(VIEW_SLACK / element).unwrap_or(0))
 }
 
+/// Advances a buffer view by a byte offset without allowing its element index to wrap.
+fn first_after_offset(first: u64, offset: u64, element: u64) -> Option<u64> {
+    if element == 0 || !offset.is_multiple_of(element) {
+        return None;
+    }
+    first.checked_add(offset / element)
+}
+
+#[cfg(test)]
+mod first_after_offset_tests {
+    use super::{DXGI_FORMAT_R32_TYPELESS, buffer_view_ok, first_after_offset};
+
+    #[test]
+    fn an_offset_cannot_wrap_a_buffer_view_into_a_valid_range() {
+        let first = u64::MAX - 1;
+        let offset = 8;
+        let element = 4;
+        let wrapped = first.wrapping_add(offset / element);
+
+        assert_eq!(wrapped, 0);
+        assert!(buffer_view_ok(
+            DXGI_FORMAT_R32_TYPELESS,
+            wrapped,
+            1,
+            0,
+            true,
+            4096,
+            false,
+        ));
+        assert_eq!(first_after_offset(first, offset, element), None);
+        assert_eq!(first_after_offset(u64::MAX - 1, 2, 1), None);
+    }
+
+    #[test]
+    fn an_offset_advances_only_by_aligned_elements() {
+        assert_eq!(first_after_offset(3, 16, 4), Some(7));
+        assert_eq!(first_after_offset(3, 3, 4), None);
+        assert_eq!(first_after_offset(3, 0, 0), None);
+    }
+}
+
 fn elements_inside(first: u64, count: u32, element: u64, width: u64) -> u32 {
     let room = (width / element.max(1)).saturating_sub(first);
     match u32::try_from(room) {
@@ -4696,7 +4775,25 @@ fn buffer_srv_on(
             start = at;
             on_grid = Some((grid, bytes));
         }
-        buffer.FirstElement += start / element;
+        let Some(first) = first_after_offset(buffer.FirstElement, start, element) else {
+            once!(
+                first = buffer.FirstElement,
+                offset = start,
+                element,
+                "buffer view: element offset overflows, left null"
+            );
+            left_null(
+                w::REFUSED,
+                false,
+                address,
+                len,
+                element,
+                buffer.FirstElement,
+            );
+            null_buffer(w::REFUSED);
+            return Err(BufferFailure::Refused);
+        };
+        buffer.FirstElement = first;
     }
     let width = on_grid.as_ref().map_or_else(|| shadow.host_shape().0, |g| g.1);
     let unit = if window.is_some() { 4 } else { element };
@@ -4824,7 +4921,18 @@ fn buffer_uav(
             null_buffer(w::OFF_ELEMENT);
             return Err(BufferFailure::Refused);
         }
-        buffer.FirstElement += offset / element;
+        let Some(first) = first_after_offset(buffer.FirstElement, offset, element) else {
+            once!(
+                first = buffer.FirstElement,
+                offset,
+                element,
+                "unordered buffer view: element offset overflows, left null"
+            );
+            left_null(w::REFUSED, true, address, len, element, buffer.FirstElement);
+            null_buffer(w::REFUSED);
+            return Err(BufferFailure::Refused);
+        };
+        buffer.FirstElement = first;
     }
     buffer.CounterOffsetInBytes = 0;
     let width = shadow.host_shape().0;

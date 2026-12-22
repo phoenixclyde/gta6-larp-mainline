@@ -47,11 +47,13 @@
 //! piece is given back when the host destroys the buffer, and a [`Tiles`]
 //! only once no tile is mapped to it and no submission may use it.
 //!
-//! **The lock.** `POOLS` protects only the table of heaps, their free pieces,
-//! and idle spare timestamps. `CreateHeap`, `crate::cardmem::snapshot()`
-//! (`cardmem::LOOK` -> DXGI `QueryVideoMemoryInfo` -> `texheap`), and heap
-//! releases (`release` / `crate::host::retire`) happen strictly outside
-//! `POOLS`. [`put_back`] (called from `Piece::release` during any buffer's
+//! **The locks.** `POOLS` protects the heap table, free pieces and idle spare
+//! timestamps. Per-kind `MAKER_GATES` coordinate slow-path creation; their state
+//! lock is held only while rechecking/cutting under `POOLS`, never across
+//! reclamation, `CreateHeap`, residency calls or heap release. `put_back` drops
+//! `POOLS` before notifying the maker gate, so the only nested order is maker
+//! state -> `POOLS`. DXGI queries and heap releases happen outside both.
+//! [`put_back`] (called from `Piece::release` during any buffer's
 //! last `Release`, which may execute under a title lock where
 //! `crate::cardmem::room()` forbids taking a look) never calls
 //! `crate::cardmem::snapshot()`; budget-checked idle-spare expiry runs only
@@ -64,8 +66,8 @@
 
 use std::collections::BTreeMap;
 use std::ffi::c_void;
-use std::sync::Mutex;
-use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::{Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use windows::Win32::Graphics::Direct3D12::*;
@@ -78,6 +80,101 @@ const HEAP: u64 = 128 << 20;
 const MOST: u64 = 32 << 20;
 /// Minimum effective card-memory budget to retain idle 128 MiB spare heaps.
 const SPARE_BUDGET_MIN: u64 = 10 << 30;
+
+#[cfg(feature = "diagnostics")]
+/// Temporary measurement switch; set `LARP_LOG_GEOMETRY_HEAPS=1` in a diagnostics build.
+static GEOMETRY_HEAP_LOG: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+#[cfg(feature = "diagnostics")]
+fn geometry_heap_log_enabled_in(value: Option<&str>) -> bool {
+    value.map(str::trim) == Some("1")
+}
+
+#[cfg(feature = "diagnostics")]
+pub(crate) fn geometry_heap_log_enabled() -> bool {
+    *GEOMETRY_HEAP_LOG.get_or_init(|| {
+        let value = std::env::var("LARP_LOG_GEOMETRY_HEAPS").ok();
+        geometry_heap_log_enabled_in(value.as_deref())
+    })
+}
+
+/// Emit one opt-in snapshot at a geometry backing-heap decision. This deliberately
+/// samples DXGI and D3D12MA only when the diagnostics switch is enabled.
+#[cfg(feature = "diagnostics")]
+#[derive(Clone, Copy)]
+pub(crate) struct GeometryHeapEvent {
+    pub(crate) event: &'static str,
+    pub(crate) pool: crate::hostmem::Pool,
+    pub(crate) kind: Kind,
+    pub(crate) requested_bytes: u64,
+    pub(crate) chunk_bytes: Option<u64>,
+    pub(crate) created_heap_bytes: u64,
+    pub(crate) outcome: &'static str,
+    pub(crate) recovered: bool,
+    pub(crate) reason: Option<&'static str>,
+    pub(crate) vram_bytes: Option<u64>,
+    pub(crate) ram_bytes: Option<u64>,
+    pub(crate) hresult_code: Option<i32>,
+}
+
+#[cfg(feature = "diagnostics")]
+pub(crate) fn geometry_heap_log_event(event: GeometryHeapEvent) {
+    if !geometry_heap_log_enabled() {
+        return;
+    }
+
+    let GeometryHeapEvent {
+        event,
+        pool,
+        kind,
+        requested_bytes,
+        chunk_bytes,
+        created_heap_bytes,
+        outcome,
+        recovered,
+        reason,
+        vram_bytes,
+        ram_bytes,
+        hresult_code,
+    } = event;
+    let local = crate::cardmem::snapshot().map(|s| s.local);
+    let local_budget_bytes = local.as_ref().map(|s| s.budget);
+    let local_used_bytes = local.as_ref().map(|s| s.used);
+    let local_headroom_bytes = local.as_ref().map(|s| s.budget.saturating_sub(s.used));
+    let local_target_headroom_bytes =
+        local.as_ref().map(|s| s.target().saturating_sub(s.used));
+
+    let account = crate::hostmem::now();
+    let place = crate::hostmem::Place::Card;
+    let geometry_pool_bytes =
+        account.pools[crate::hostmem::Pool::Geometry as usize][place as usize];
+    let card_heap_free_bytes = account.free[place as usize];
+    let pending_card_bytes = crate::admission::pending_bytes(place);
+
+    tracing::info!(
+        target: "larp::geometry_heap",
+        event,
+        pool = pool.name(),
+        kind = kind as usize,
+        requested_bytes,
+        chunk_bytes = ?chunk_bytes,
+        heap_size_bytes = HEAP,
+        created_heap_bytes,
+        outcome,
+        recovered,
+        reason = ?reason,
+        vram_bytes = ?vram_bytes,
+        ram_bytes = ?ram_bytes,
+        local_budget_bytes = ?local_budget_bytes,
+        local_used_bytes = ?local_used_bytes,
+        local_headroom_bytes = ?local_headroom_bytes,
+        local_target_headroom_bytes = ?local_target_headroom_bytes,
+        pending_card_bytes,
+        geometry_pool_bytes,
+        card_heap_free_bytes,
+        hresult_code = ?hresult_code,
+        "geometry heaps: backing heap telemetry"
+    );
+}
 /// Treat the last 5% of DXGI non-local (shared) memory as headroom before
 /// parking idle host-visible spare heaps, matching `cardmem`'s shared margin.
 const NON_LOCAL_MARGIN_DIVISOR: u64 = 20;
@@ -521,6 +618,103 @@ fn should_retain_spare(kind: Kind, budget: Option<SpareBudget>) -> bool {
 
 static POOLS: Mutex<[Pool; KINDS]> = Mutex::new([const { Pool::new() }; KINDS]);
 
+/// Maximum time a same-kind miss waits for a heap maker before using one bounded
+/// fallback allocation. The upload-ahead gate keeps its own timeout.
+const MAKER_WAIT: Duration = Duration::from_millis(250);
+const MAX_MAKERS: usize = 2;
+
+struct MakerState {
+    active: usize,
+    fallback_used: bool,
+    generation: u64,
+    #[cfg(test)]
+    waiters: usize,
+}
+
+/// Per-kind coordination of slow-path heap creation. The single-maker idea
+/// (one same-kind creation at a time, `MAKE_LOCK -> POOLS` ordering) is
+/// adapted from topangag's upstream PR 3571.
+struct MakerGate {
+    state: Mutex<MakerState>,
+    maker_active: AtomicBool,
+    changed: Condvar,
+    #[cfg(test)]
+    waiters_changed: Condvar,
+}
+
+impl MakerGate {
+    const fn new() -> Self {
+        Self {
+            state: Mutex::new(MakerState {
+                active: 0,
+                fallback_used: false,
+                generation: 0,
+                #[cfg(test)]
+                waiters: 0,
+            }),
+            maker_active: AtomicBool::new(false),
+            changed: Condvar::new(),
+            #[cfg(test)]
+            waiters_changed: Condvar::new(),
+        }
+    }
+
+    /// Wake slow-path callers after a returned range becomes available.
+    fn notify_return(&self) {
+        // Piece returns are common. Skip the gate mutex unless a maker is active.
+        // Release pairs with this Acquire: the maker publishes before dropping
+        // POOLS, which put_back must acquire before calling notify_return.
+        if !self.maker_active.load(Ordering::Acquire) {
+            return;
+        }
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if state.active > 0 {
+            state.generation = state.generation.wrapping_add(1);
+            self.changed.notify_all();
+        }
+    }
+
+    #[cfg(test)]
+    fn wait_until_waiting(&self, count: usize, timeout: Duration) -> bool {
+        let deadline = Instant::now() + timeout;
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        while state.waiters < count {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                return false;
+            }
+            let (next, result) = self
+                .waiters_changed
+                .wait_timeout(state, remaining)
+                .unwrap_or_else(|e| e.into_inner());
+            state = next;
+            if result.timed_out() && state.waiters < count {
+                return false;
+            }
+        }
+        true
+    }
+}
+
+struct MakerPermit<'a> {
+    gate: &'a MakerGate,
+}
+
+impl Drop for MakerPermit<'_> {
+    fn drop(&mut self) {
+        let mut state = self.gate.state.lock().unwrap_or_else(|e| e.into_inner());
+        state.active -= 1;
+        if state.active == 0 {
+            self.gate.maker_active.store(false, Ordering::Release);
+            state.fallback_used = false;
+        }
+        state.generation = state.generation.wrapping_add(1);
+        self.gate.changed.notify_all();
+    }
+}
+
+static MAKER_GATES: [MakerGate; KINDS] = [const { MakerGate::new() }; KINDS];
+
 #[cfg(test)]
 pub(crate) static CARD_POOL_TEST_LOCK: Mutex<()> = Mutex::new(());
 
@@ -556,14 +750,15 @@ fn gated(kind: Kind) -> bool {
 /// comment, "Heaps go back"), first fit within it; a heap is made when none
 /// has room.
 ///
-/// `POOLS` protects the table only: the heap is made with no lock held, so
-/// that a creation (a driver call of 128 MiB) never holds up the buffers the
-/// host gives back ([`put_back`]) or another take that finds room. The made
-/// heap is then installed under the lock, in a free number looked for again
-/// (one may have been released meanwhile), with its first piece cut from it.
-/// A heap is in `POOLS` only once installed, so nothing cuts from it or
-/// releases it before. Out of memory pauses growth of that kind and admits
-/// one retry at a time.
+/// `POOLS` protects the heap table only. After a miss, reclamation runs with no
+/// pool or maker lock held. The per-kind maker state coalesces concurrent misses
+/// without holding a mutex across driver calls: waiters recheck `POOLS` after a
+/// returned range or maker completion. They wait at most 250 ms before one
+/// bounded fallback maker is allowed; past that, with both makers busy, a
+/// caller waits for the next returned range or maker exit instead of failing,
+/// so `None` still means no memory (a refused or failed creation, or the
+/// out-of-memory cooldown). A new heap is installed only after creation
+/// succeeds; out-of-memory cooldown still controls retries.
 ///
 /// Upload heaps ([`gated`]) are created one maker at a time and pre-created
 /// ahead once past 75% used with no spare (`crate::ahead`, adapted from
@@ -596,10 +791,120 @@ struct TakenHeap<T> {
     recovered: bool,
 }
 
-/// Shared production cut-or-create orchestration for [`take`], accepting
-/// injectable pool locking, coalescing gate, allocator, and ahead-request
-/// callbacks so unit tests exercise the exact production coalescing and
-/// re-check-after-ticket path without D3D12 hardware.
+/// A caller that owns a maker slot performs allocation without either mutex
+/// held. Waiters recheck POOLS while holding the gate state, then sleep on its
+/// generation; put_back drops POOLS before advancing that generation. This
+/// makes a returned range visible without waiting for a slow driver call.
+fn take_from_pool_maker<T, R, Guard>(
+    len: u64,
+    mut lock_pool: impl FnMut() -> Guard,
+    gate: &MakerGate,
+    make_heap: impl FnOnce(u64) -> Option<T>,
+) -> Option<TakenHeap<T>>
+where
+    T: Clone,
+    Guard: std::ops::DerefMut<Target = Pool<T, R>>,
+{
+    let deadline = Instant::now() + MAKER_WAIT;
+    let mut state = gate.state.lock().unwrap_or_else(|e| e.into_inner());
+
+    loop {
+        let mut pool = lock_pool();
+        if let Some((heap, number, at, _was_ahead)) = pool.cut(len) {
+            drop(pool);
+            drop(state);
+            return Some(TakenHeap {
+                heap,
+                number,
+                at,
+                made_inline: false,
+                recovered: false,
+            });
+        }
+
+        let fallback = Instant::now() >= deadline
+            && state.active > 0
+            && state.active < MAX_MAKERS
+            && !state.fallback_used;
+        if state.active == 0 || fallback {
+            if state.active == 0 {
+                gate.maker_active.store(true, Ordering::Release);
+            }
+            state.active += 1;
+            if fallback {
+                state.fallback_used = true;
+            }
+            let Some(attempt) = pool.creation.begin(Instant::now) else {
+                state.active -= 1;
+                if state.active == 0 {
+                    gate.maker_active.store(false, Ordering::Release);
+                    state.fallback_used = false;
+                }
+                state.generation = state.generation.wrapping_add(1);
+                drop(pool);
+                gate.changed.notify_all();
+                drop(state);
+                return None;
+            };
+            drop(pool);
+            drop(state);
+
+            let permit = MakerPermit { gate };
+            let Some(heap) = make_heap(attempt) else {
+                drop(permit);
+                return None;
+            };
+            let made = Heap {
+                heap: heap.clone(),
+                free: Free::first_taken(HEAP, len),
+                ahead: None,
+            };
+            let (number, recovered) = {
+                let mut pool = lock_pool();
+                pool.install_heap(made, attempt)
+            };
+            drop(permit);
+            return Some(TakenHeap {
+                heap,
+                number,
+                at: 0,
+                made_inline: true,
+                recovered,
+            });
+        }
+
+        drop(pool);
+        let now = Instant::now();
+        let generation = state.generation;
+        #[cfg(test)]
+        {
+            state.waiters += 1;
+            gate.waiters_changed.notify_all();
+        }
+        let unchanged = |state: &mut MakerState| state.generation == generation;
+        // Before the deadline, wait at most until it: a fallback maker may
+        // start then. Past it, with both makers busy or the fallback spent,
+        // wait for the next returned range or maker exit. A running maker
+        // always ends with one (`MakerPermit`'s drop, on unwind too), so this
+        // cannot hang, and the caller is not failed for a slow `CreateHeap`.
+        let next = if now < deadline {
+            gate.changed.wait_timeout_while(state, deadline - now, unchanged).unwrap_or_else(|e| e.into_inner()).0
+        } else {
+            gate.changed.wait_while(state, unchanged).unwrap_or_else(|e| e.into_inner())
+        };
+        #[cfg(test)]
+        let next = {
+            let mut next = next;
+            next.waiters -= 1;
+            next
+        };
+        state = next;
+    }
+}
+
+/// Shared production cut-or-create orchestration for take. The pre-make
+/// callback runs after the first pool miss but before joining the maker gate,
+/// so reclamation and host queries never delay callers waiting for a maker.
 fn take_from_pool_with<'g, T, R, Guard>(
     len: u64,
     gated: bool,
@@ -608,46 +913,75 @@ fn take_from_pool_with<'g, T, R, Guard>(
     make_heap: impl FnOnce(u64) -> Option<T>,
     wants_ahead: impl Fn(&Pool<T, R>) -> bool,
     ask_ahead: impl FnOnce(),
+    maker_gate: &MakerGate,
+    before_make: impl FnOnce(),
 ) -> Option<TakenHeap<T>>
 where
     T: Clone,
     Guard: std::ops::DerefMut<Target = Pool<T, R>>,
 {
+    let mut ask_ahead = Some(ask_ahead);
+    {
+        let mut pool = lock_pool();
+        if let Some((heap, number, at, _was_ahead)) = pool.cut(len) {
+            let want_ahead = gated && wants_ahead(&pool);
+            drop(pool);
+            if want_ahead {
+                ask_ahead.take().expect("ahead callback is present")();
+            }
+            return Some(TakenHeap {
+                heap,
+                number,
+                at,
+                made_inline: false,
+                recovered: false,
+            });
+        }
+    }
+
+    // Reclamation may query DXGI and release heaps. Run it before joining either
+    // maker gate, so a waiter can use a range returned during that work.
+    before_make();
+
+    if !gated {
+        return take_from_pool_maker(len, lock_pool, maker_gate, make_heap);
+    }
+
     let mut turn: Option<Option<crate::ahead::Ticket<'g>>> = None;
     let attempt = loop {
-        {
-            let mut pool = lock_pool();
-            if let Some((heap, number, at, _was_ahead)) = pool.cut(len) {
-                let want_ahead = gated && wants_ahead(&pool);
-                drop(pool);
-                drop(turn);
-                if want_ahead {
-                    ask_ahead();
-                }
-                return Some(TakenHeap {
-                    heap,
-                    number,
-                    at,
-                    made_inline: false,
-                    recovered: false,
-                });
+        let mut pool = lock_pool();
+        if let Some((heap, number, at, _was_ahead)) = pool.cut(len) {
+            let want_ahead = wants_ahead(&pool);
+            drop(pool);
+            drop(turn);
+            if want_ahead {
+                ask_ahead.take().expect("ahead callback is present")();
             }
-            if !gated || turn.is_some() {
-                match pool.creation.begin(Instant::now) {
-                    Some(attempt) => break attempt,
-                    None => {
-                        drop(pool);
-                        drop(turn);
-                        return None;
-                    }
+            return Some(TakenHeap {
+                heap,
+                number,
+                at,
+                made_inline: false,
+                recovered: false,
+            });
+        }
+        if turn.is_some() {
+            match pool.creation.begin(Instant::now) {
+                Some(attempt) => break attempt,
+                None => {
+                    drop(pool);
+                    drop(turn);
+                    return None;
                 }
             }
         }
+        drop(pool);
         match turn_gate() {
             crate::ahead::Turn::Make(ticket) => turn = Some(ticket),
             crate::ahead::Turn::Again => {}
         }
     };
+
     let Some(heap) = make_heap(attempt) else {
         drop(turn);
         return None;
@@ -672,9 +1006,16 @@ where
 }
 
 #[track_caller]
-fn take(device: &ID3D12Device, kind: Kind, len: u64) -> Option<(ID3D12Heap, usize, u64)> {
+fn take(
+    device: &ID3D12Device,
+    kind: Kind,
+    pool: crate::hostmem::Pool,
+    len: u64,
+) -> Option<(ID3D12Heap, usize, u64)> {
+    #[cfg(not(feature = "diagnostics"))]
+    let _ = pool;
     let gated = gated(kind);
-    let taken = take_from_pool_with(
+    let taken = match take_from_pool_with(
         len,
         gated,
         || PoolKindGuard {
@@ -682,17 +1023,62 @@ fn take(device: &ID3D12Device, kind: Kind, len: u64) -> Option<(ID3D12Heap, usiz
             kind: kind as usize,
         },
         || crate::ahead::turn(UPLOAD_GATE),
-        |attempt| {
-            // Before creating a new 128 MiB heap, reclaim any other kind's spare that
-            // has been continuously idle for at least `SPARE_IDLE` and is disallowed
-            // by `cardmem`. Lock order: `POOLS` is not held here; `sweep_idle` samples
-            // `cardmem::snapshot()` and drops heaps strictly outside `POOLS`.
-            sweep_idle(&POOLS, Instant::now(), Some(kind), current_spare_budget, release);
-            make_heap(device, kind, attempt).map(HostHeap)
-        },
+        |attempt| make_heap(device, kind, attempt).map(HostHeap),
         |pool| pool.wants_ahead_with(crate::host::now_ms(), crate::ahead::may_make),
         || crate::ahead::ask(upload_heap_ahead),
-    )?;
+        &MAKER_GATES[kind as usize],
+        || {
+            // Reclaim another kind's long-idle spare before joining either maker gate.
+            // This may query DXGI and release heaps, so it runs with no pool or
+            // maker-state lock held.
+            sweep_idle(
+                &POOLS,
+                Instant::now(),
+                Some(kind),
+                current_spare_budget,
+                release,
+            );
+        },
+    ) {
+        Some(taken) => taken,
+        None => {
+            #[cfg(feature = "diagnostics")]
+            if pool == crate::hostmem::Pool::Geometry {
+                geometry_heap_log_event(GeometryHeapEvent {
+                    event: "heap_take",
+                    pool,
+                    kind,
+                    requested_bytes: len,
+                    chunk_bytes: None,
+                    created_heap_bytes: 0,
+                    outcome: "refused",
+                    recovered: false,
+                    reason: Some("no free heap or creation paused"),
+                    vram_bytes: None,
+                    ram_bytes: None,
+                    hresult_code: None,
+                });
+            }
+            return None;
+        }
+    };
+    #[cfg(feature = "diagnostics")]
+    if pool == crate::hostmem::Pool::Geometry {
+        geometry_heap_log_event(GeometryHeapEvent {
+            event: "heap_take",
+            pool,
+            kind,
+            requested_bytes: len,
+            chunk_bytes: None,
+            created_heap_bytes: if taken.made_inline { HEAP } else { 0 },
+            outcome: if taken.made_inline { "created" } else { "reused" },
+            recovered: taken.recovered,
+            reason: None,
+            vram_bytes: None,
+            ram_bytes: None,
+            hresult_code: None,
+        });
+    }
     if gated && taken.made_inline {
         crate::ahead::made(crate::ahead::What::Heap, false);
     }
@@ -988,6 +1374,9 @@ fn give(kind: Kind, heap: usize, at: u64, len: u64) {
 /// under a title lock where `crate::cardmem::room()` forbids taking a look.
 fn put_back(kind: Kind, heap: usize, at: u64, len: u64) {
     let released = pools()[kind as usize].put_back(heap, at, len, Instant::now);
+    // pools()'s guard is dropped at the end of the statement above. Never
+    // acquire maker state while POOLS is held.
+    MAKER_GATES[kind as usize].notify_return();
     if let Some(h) = released {
         release(kind, h);
     }
@@ -1168,7 +1557,9 @@ pub(crate) fn buffer(
     state: D3D12_RESOURCE_STATES,
     flags: D3D12_RESOURCE_FLAGS,
 ) -> Option<ID3D12Resource> {
-    place_buffer(device, kind, pool, size, state, flags, |len| take(device, kind, len))
+    place_buffer(device, kind, pool, size, state, flags, |len| {
+        take(device, kind, pool, len)
+    })
 }
 
 /// Places an uninitialized buffer in an existing card heap, without waiting
@@ -1269,6 +1660,8 @@ pub(crate) struct Tiles {
     len: u64,
     kind: Kind,
     pool: crate::hostmem::Pool,
+    #[cfg(feature = "diagnostics")]
+    fence_retired: bool,
 }
 
 // SAFETY: D3D12 heaps are free-threaded.
@@ -1277,6 +1670,12 @@ unsafe impl Send for Tiles {}
 unsafe impl Sync for Tiles {}
 
 impl Tiles {
+    #[cfg(feature = "diagnostics")]
+    pub(crate) fn mark_fence_retired(&mut self) {
+        self.fence_retired = self.pool == crate::hostmem::Pool::Geometry
+            && geometry_heap_log_enabled();
+    }
+
     /// The heap it lies in.
     pub(crate) fn heap(&self) -> &ID3D12Heap {
         &self.heap
@@ -1290,6 +1689,17 @@ impl Tiles {
 
 impl Drop for Tiles {
     fn drop(&mut self) {
+        #[cfg(feature = "diagnostics")]
+        if self.fence_retired {
+            tracing::info!(
+                target: "larp::geometry_heap",
+                event = "fence_release",
+                pool = "geometry",
+                released_tile_bytes = self.len,
+
+                "geometry heaps: backing tile bytes released after submission fence"
+            );
+        }
         crate::hostmem::piece_back(self.pool, self.kind.place(), self.len);
         put_back(self.kind, self.number, self.at, self.len);
     }
@@ -1298,13 +1708,44 @@ impl Drop for Tiles {
 /// A piece of `len` bytes (whole 64 KiB tiles, at most the largest piece a buffer is cut from)
 /// of a heap of `kind` for `pool`, with no buffer in it; `None` where it is larger or no heap
 /// has room and none can be made.
-pub(crate) fn tiles(device: &ID3D12Device, kind: Kind, pool: crate::hostmem::Pool, len: u64) -> Option<Tiles> {
+pub(crate) fn tiles(
+    device: &ID3D12Device,
+    kind: Kind,
+    pool: crate::hostmem::Pool,
+    len: u64,
+) -> Option<Tiles> {
     if len == 0 || !len.is_multiple_of(STEP) || len > MOST {
+        #[cfg(feature = "diagnostics")]
+        if pool == crate::hostmem::Pool::Geometry {
+            geometry_heap_log_event(GeometryHeapEvent {
+                event: "heap_take",
+                pool,
+                kind,
+                requested_bytes: len,
+                chunk_bytes: None,
+                created_heap_bytes: 0,
+                outcome: "refused_invalid_piece_size",
+                recovered: false,
+                reason: Some("piece must be non-zero, 64 KiB aligned and <= 32 MiB"),
+                vram_bytes: None,
+                ram_bytes: None,
+                hresult_code: None,
+            });
+        }
         return None;
     }
-    let (heap, number, at) = take(device, kind, len)?;
+    let (heap, number, at) = take(device, kind, pool, len)?;
     crate::hostmem::piece(pool, kind.place(), len);
-    Some(Tiles { heap, number, at, len, kind, pool })
+    Some(Tiles {
+        heap,
+        number,
+        at,
+        len,
+        kind,
+        pool,
+        #[cfg(feature = "diagnostics")]
+        fence_retired: false,
+    })
 }
 
 /// For the line of `crate::made`: buffers placed and given back since the
@@ -1325,6 +1766,16 @@ mod tests {
     use super::*;
 
     const OOM: Option<HRESULT> = Some(HRESULT(crate::object::E_OUTOFMEMORY));
+
+    #[test]
+    #[cfg(feature = "diagnostics")]
+    fn geometry_heap_log_switch_is_opt_in() {
+        assert!(!geometry_heap_log_enabled_in(None));
+        assert!(!geometry_heap_log_enabled_in(Some("0")));
+        assert!(!geometry_heap_log_enabled_in(Some("true")));
+        assert!(geometry_heap_log_enabled_in(Some("1")));
+        assert!(geometry_heap_log_enabled_in(Some(" 1 ")));
+    }
 
     #[test]
     fn card_split_requires_an_explicit_one() {
@@ -1928,6 +2379,465 @@ mod tests {
         probe.join().unwrap();
     }
 
+    /// Proves no thread holds `gate`'s state lock by taking it on a probe
+    /// thread with a bounded wait, as [`assert_mutex_unlocked`] does for POOLS.
+    fn assert_gate_unlocked(gate: &std::sync::Arc<MakerGate>, context: &str) {
+        let gate = std::sync::Arc::clone(gate);
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            drop(gate.state.lock().unwrap_or_else(|e| e.into_inner()));
+            let _ = tx.send(());
+        });
+        assert!(
+            rx.recv_timeout(Duration::from_secs(5)).is_ok(),
+            "maker gate state was held during {context}"
+        );
+    }
+
+    /// A model of the ordering `notify_return` relies on, not of `MakerGate`
+    /// itself: POOLS as a mutex and the `maker_active` hint as an atomic. The
+    /// gate's mutex, condvar and the permit drop clearing the hint are left
+    /// out; the comment in `notify_return` carries that part of the argument.
+    #[test]
+    fn loom_maker_active_hint_cannot_miss_a_return_after_pool_miss() {
+        loom::model(|| {
+            use loom::sync::atomic::{AtomicBool, Ordering};
+            use loom::sync::{Arc, Mutex};
+            use loom::thread;
+
+            let pool = Arc::new(Mutex::new(false));
+            let maker_active = Arc::new(AtomicBool::new(false));
+            let maker_missed = Arc::new(AtomicBool::new(false));
+            let notified = Arc::new(AtomicBool::new(false));
+
+            let maker = {
+                let pool = Arc::clone(&pool);
+                let maker_active = Arc::clone(&maker_active);
+                let maker_missed = Arc::clone(&maker_missed);
+                thread::spawn(move || {
+                    let free = pool.lock().unwrap();
+                    if !*free {
+                        maker_active.store(true, Ordering::Release);
+                        maker_missed.store(true, Ordering::Relaxed);
+                    }
+                    drop(free);
+                })
+            };
+            let returner = {
+                let pool = Arc::clone(&pool);
+                let maker_active = Arc::clone(&maker_active);
+                let notified = Arc::clone(&notified);
+                thread::spawn(move || {
+                    *pool.lock().unwrap() = true;
+                    if maker_active.load(Ordering::Acquire) {
+                        notified.store(true, Ordering::Relaxed);
+                    }
+                })
+            };
+
+            maker.join().unwrap();
+            returner.join().unwrap();
+            if maker_missed.load(Ordering::Relaxed) {
+                assert!(notified.load(Ordering::Relaxed));
+            }
+        });
+    }
+
+    #[test]
+    fn non_gated_concurrent_misses_coalesce_heap_creation() {
+        use std::sync::atomic::AtomicUsize;
+        use std::sync::{Arc, Barrier};
+
+        const THREADS: usize = 6;
+        let pool = Arc::new(Mutex::new(Pool::<u32, ()>::new()));
+        let maker_gate = Arc::new(MakerGate::new());
+        let created = Arc::new(AtomicUsize::new(0));
+        let start = Arc::new(Barrier::new(THREADS));
+        let all_missed = Arc::new(Barrier::new(THREADS));
+
+        let threads: Vec<_> = (0..THREADS)
+            .map(|_| {
+                let pool = Arc::clone(&pool);
+                let maker_gate = Arc::clone(&maker_gate);
+                let created = Arc::clone(&created);
+                let start = Arc::clone(&start);
+                let all_missed = Arc::clone(&all_missed);
+                std::thread::spawn(move || {
+                    start.wait();
+                    let taken = take_from_pool_with(
+                        STEP,
+                        false,
+                        || pool.lock().unwrap_or_else(|e| e.into_inner()),
+                        || crate::ahead::Turn::Again,
+                        |_attempt| {
+                            assert_mutex_unlocked(&pool, "non-gated heap creation");
+                            assert_gate_unlocked(&maker_gate, "non-gated heap creation");
+                            let id = created.fetch_add(1, Ordering::Relaxed) + 1;
+                            Some(id as u32)
+                        },
+                        |_| false,
+                        || {},
+                        &maker_gate,
+                        || { all_missed.wait(); },
+                    )
+                    .expect("heap creation must satisfy every caller");
+                    (taken.heap, taken.number, taken.at)
+                })
+            })
+            .collect();
+
+        let results: Vec<_> = threads
+            .into_iter()
+            .map(|thread| thread.join().unwrap())
+            .collect();
+        // One creation, unless the maker thread is descheduled for more than
+        // MAKER_WAIT between `begin` and install on a loaded runner: a waiter
+        // then starts the fallback maker and this is 2.
+        assert_eq!(created.load(Ordering::Relaxed), 1);
+        assert!(
+            results
+                .iter()
+                .all(|(heap, number, _)| *heap == 1 && *number == 0)
+        );
+        let mut offsets: Vec<_> = results.iter().map(|(_, _, at)| *at).collect();
+        offsets.sort_unstable();
+        assert_eq!(
+            offsets,
+            (0..THREADS).map(|i| i as u64 * STEP).collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn non_gated_waiter_uses_returned_range_while_maker_is_stalled() {
+        use std::sync::{Arc, mpsc};
+
+        let pool = Arc::new(Mutex::new(Pool::<u32, ()>::new()));
+        pool.lock().unwrap().heaps.push(Some(Heap {
+            heap: 1,
+            free: Free::first_taken(HEAP, HEAP),
+            ahead: None,
+        }));
+        let maker_gate = Arc::new(MakerGate::new());
+        let (maker_started_tx, maker_started_rx) = mpsc::channel();
+        let (release_maker_tx, release_maker_rx) = mpsc::channel();
+
+        let first_pool = Arc::clone(&pool);
+        let first_gate = Arc::clone(&maker_gate);
+        let first = std::thread::spawn(move || {
+            take_from_pool_with(
+                STEP,
+                false,
+                || first_pool.lock().unwrap_or_else(|e| e.into_inner()),
+                || crate::ahead::Turn::Again,
+                |_attempt| {
+                    maker_started_tx.send(()).unwrap();
+                    release_maker_rx
+                        .recv_timeout(Duration::from_secs(5))
+                        .expect("test releases the stalled maker");
+                    Some(2u32)
+                },
+                |_| false,
+                || {},
+                &first_gate,
+                || {},
+            )
+            .expect("first maker succeeds")
+        });
+        maker_started_rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("first maker starts");
+
+        let second_pool = Arc::clone(&pool);
+        let second_gate = Arc::clone(&maker_gate);
+        let (second_tx, second_rx) = mpsc::channel();
+        let second = std::thread::spawn(move || {
+            let result = take_from_pool_with(
+                STEP,
+                false,
+                || second_pool.lock().unwrap_or_else(|e| e.into_inner()),
+                || crate::ahead::Turn::Again,
+                |_| panic!("returned range must satisfy the waiter"),
+                |_| false,
+                || {},
+                &second_gate,
+                || {},
+            )
+            .map(|taken| (taken.heap, taken.number, taken.at));
+            second_tx.send(result).unwrap();
+        });
+        assert!(maker_gate.wait_until_waiting(1, Duration::from_secs(2)));
+
+        {
+            let mut pool = pool.lock().unwrap_or_else(|e| e.into_inner());
+            assert!(pool.put_back(0, 0, STEP, Instant::now).is_none());
+        }
+        maker_gate.notify_return();
+        assert_eq!(
+            second_rx.recv_timeout(Duration::from_secs(2)).unwrap(),
+            Some((1, 0, 0))
+        );
+        second.join().unwrap();
+
+        release_maker_tx.send(()).unwrap();
+        assert_eq!(first.join().unwrap().heap, 2);
+    }
+
+    #[test]
+    fn non_gated_failed_maker_wakes_waiters_without_retrying_during_cooldown() {
+        use std::sync::atomic::AtomicUsize;
+        use std::sync::{Arc, mpsc};
+
+        const OOM: HRESULT = HRESULT(0x8007000E_u32 as i32);
+        let pool = Arc::new(Mutex::new(Pool::<u32, ()>::new()));
+        let maker_gate = Arc::new(MakerGate::new());
+        let attempts = Arc::new(AtomicUsize::new(0));
+        let (maker_started_tx, maker_started_rx) = mpsc::channel();
+        let (fail_maker_tx, fail_maker_rx) = mpsc::channel();
+
+        let first_pool = Arc::clone(&pool);
+        let first_gate = Arc::clone(&maker_gate);
+        let first_attempts = Arc::clone(&attempts);
+        let first = std::thread::spawn(move || {
+            take_from_pool_with(
+                STEP,
+                false,
+                || first_pool.lock().unwrap_or_else(|e| e.into_inner()),
+                || crate::ahead::Turn::Again,
+                |attempt| {
+                    first_attempts.fetch_add(1, Ordering::Relaxed);
+                    maker_started_tx.send(()).unwrap();
+                    fail_maker_rx
+                        .recv_timeout(Duration::from_secs(5))
+                        .expect("test releases failed maker");
+                    first_pool
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .creation
+                        .failed(attempt, Some(OOM), Instant::now);
+                    None
+                },
+                |_| false,
+                || {},
+                &first_gate,
+                || {},
+            )
+        });
+        maker_started_rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("first maker starts");
+
+        let mut waiters = Vec::new();
+        for _ in 0..2 {
+            let waiter_pool = Arc::clone(&pool);
+            let waiter_gate = Arc::clone(&maker_gate);
+            let waiter_attempts = Arc::clone(&attempts);
+            waiters.push(std::thread::spawn(move || {
+                take_from_pool_with(
+                    STEP,
+                    false,
+                    || waiter_pool.lock().unwrap_or_else(|e| e.into_inner()),
+                    || crate::ahead::Turn::Again,
+                    |_attempt| {
+                        waiter_attempts.fetch_add(1, Ordering::Relaxed);
+                        Some(99u32)
+                    },
+                    |_| false,
+                    || {},
+                    &waiter_gate,
+                    || {},
+                )
+            }));
+        }
+        assert!(maker_gate.wait_until_waiting(2, Duration::from_secs(2)));
+        fail_maker_tx.send(()).unwrap();
+
+        assert!(first.join().unwrap().is_none());
+        for waiter in waiters {
+            assert!(waiter.join().unwrap().is_none());
+        }
+        assert_eq!(attempts.load(Ordering::Relaxed), 1);
+    }
+
+    #[test]
+    fn non_gated_maker_wait_is_bounded_to_one_fallback() {
+        use std::sync::atomic::AtomicUsize;
+        use std::sync::{Arc, mpsc};
+
+        let pool = Arc::new(Mutex::new(Pool::<u32, ()>::new()));
+        let maker_gate = Arc::new(MakerGate::new());
+        let attempts = Arc::new(AtomicUsize::new(0));
+        let (first_started_tx, first_started_rx) = mpsc::channel();
+        let (release_first_tx, release_first_rx) = mpsc::channel();
+
+        let first_pool = Arc::clone(&pool);
+        let first_gate = Arc::clone(&maker_gate);
+        let first_attempts = Arc::clone(&attempts);
+        let first = std::thread::spawn(move || {
+            take_from_pool_with(
+                STEP,
+                false,
+                || first_pool.lock().unwrap_or_else(|e| e.into_inner()),
+                || crate::ahead::Turn::Again,
+                |_attempt| {
+                    first_attempts.fetch_add(1, Ordering::Relaxed);
+                    first_started_tx.send(()).unwrap();
+                    release_first_rx
+                        .recv_timeout(Duration::from_secs(5))
+                        .expect("test releases primary maker");
+                    Some(1u32)
+                },
+                |_| false,
+                || {},
+                &first_gate,
+                || {},
+            )
+            .map(|taken| (taken.heap, taken.number, taken.at))
+        });
+        first_started_rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("primary maker starts");
+
+        let (fallback_started_tx, fallback_started_rx) = mpsc::channel();
+        let (release_fallback_tx, release_fallback_rx) = mpsc::channel();
+        let fallback_release = Arc::new(Mutex::new(release_fallback_rx));
+        let (results_tx, results_rx) = mpsc::channel();
+        let mut waiters = Vec::new();
+        for _ in 0..2 {
+            let waiter_pool = Arc::clone(&pool);
+            let waiter_gate = Arc::clone(&maker_gate);
+            let waiter_attempts = Arc::clone(&attempts);
+            let fallback_release = Arc::clone(&fallback_release);
+            let fallback_started_tx = fallback_started_tx.clone();
+            let results_tx = results_tx.clone();
+            waiters.push(std::thread::spawn(move || {
+                let result = take_from_pool_with(
+                    STEP,
+                    false,
+                    || waiter_pool.lock().unwrap_or_else(|e| e.into_inner()),
+                    || crate::ahead::Turn::Again,
+                    |_attempt| {
+                        waiter_attempts.fetch_add(1, Ordering::Relaxed);
+                        fallback_started_tx.send(()).unwrap();
+                        fallback_release
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .recv_timeout(Duration::from_secs(5))
+                            .expect("test releases fallback maker");
+                        Some(2u32)
+                    },
+                    |_| false,
+                    || {},
+                    &waiter_gate,
+                    || {},
+                );
+                results_tx
+                    .send(result.map(|taken| (taken.heap, taken.number, taken.at)))
+                    .unwrap();
+            }));
+        }
+        drop(fallback_started_tx);
+        drop(results_tx);
+        assert!(maker_gate.wait_until_waiting(2, Duration::from_secs(2)));
+        fallback_started_rx
+            .recv_timeout(Duration::from_secs(3))
+            .expect("one bounded fallback maker starts");
+
+        // The third caller is past its deadline with both makers busy: it
+        // keeps waiting instead of failing, and no third maker starts.
+        assert!(
+            results_rx.recv_timeout(MAKER_WAIT * 2).is_err(),
+            "the third caller must wait for a maker, not fail"
+        );
+        assert_eq!(attempts.load(Ordering::Relaxed), 2);
+
+        // The primary maker finishes: the third caller gets its own piece of
+        // that heap, after the primary's.
+        release_first_tx.send(()).unwrap();
+        assert_eq!(first.join().unwrap(), Some((1, 0, 0)));
+        assert_eq!(
+            results_rx.recv_timeout(Duration::from_secs(3)).unwrap(),
+            Some((1, 0, STEP))
+        );
+
+        release_fallback_tx.send(()).unwrap();
+        assert_eq!(
+            results_rx.recv_timeout(Duration::from_secs(3)).unwrap(),
+            Some((2, 1, 0))
+        );
+        for waiter in waiters {
+            waiter.join().unwrap();
+        }
+        assert_eq!(attempts.load(Ordering::Relaxed), 2);
+    }
+
+    #[test]
+    fn non_gated_waiter_returns_promptly_when_the_maker_panics() {
+        use std::sync::{Arc, mpsc};
+
+        let pool = Arc::new(Mutex::new(Pool::<u32, ()>::new()));
+        let maker_gate = Arc::new(MakerGate::new());
+        let (maker_started_tx, maker_started_rx) = mpsc::channel();
+        let (panic_tx, panic_rx) = mpsc::channel::<()>();
+
+        let first_pool = Arc::clone(&pool);
+        let first_gate = Arc::clone(&maker_gate);
+        let first = std::thread::spawn(move || {
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                take_from_pool_with(
+                    STEP,
+                    false,
+                    || first_pool.lock().unwrap_or_else(|e| e.into_inner()),
+                    || crate::ahead::Turn::Again,
+                    |_attempt| -> Option<u32> {
+                        maker_started_tx.send(()).unwrap();
+                        let _ = panic_rx.recv_timeout(Duration::from_secs(5));
+                        panic!("the maker panics");
+                    },
+                    |_| false,
+                    || {},
+                    &first_gate,
+                    || {},
+                )
+                .is_some()
+            }))
+        });
+        maker_started_rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("first maker starts");
+
+        let waiter_pool = Arc::clone(&pool);
+        let waiter_gate = Arc::clone(&maker_gate);
+        let (result_tx, result_rx) = mpsc::channel();
+        let waiter = std::thread::spawn(move || {
+            let result = take_from_pool_with(
+                STEP,
+                false,
+                || waiter_pool.lock().unwrap_or_else(|e| e.into_inner()),
+                || crate::ahead::Turn::Again,
+                |_attempt| Some(7u32),
+                |_| false,
+                || {},
+                &waiter_gate,
+                || {},
+            );
+            result_tx.send(result.map(|taken| taken.heap)).unwrap();
+        });
+        assert!(maker_gate.wait_until_waiting(1, Duration::from_secs(2)));
+
+        panic_tx.send(()).unwrap();
+        assert!(first.join().unwrap().is_err(), "the maker panicked");
+        // Woken by the permit's drop during the unwind, it makes the heap as
+        // the primary maker. Without that drop it would wait for its deadline,
+        // make it as the fallback, and leave the panicked maker's slot taken.
+        assert_eq!(
+            result_rx.recv_timeout(Duration::from_secs(2)).unwrap(),
+            Some(7)
+        );
+        waiter.join().unwrap();
+        let state = maker_gate.state.lock().unwrap_or_else(|e| e.into_inner());
+        assert_eq!((state.active, state.fallback_used), (0, false));
+    }
+
     #[test]
     fn off_lock_creation_drop_and_single_maker_coalescing() {
         use std::sync::atomic::AtomicUsize;
@@ -1952,6 +2862,7 @@ mod tests {
         let pool = Arc::new(Mutex::new(Pool::<LockCheckedHeap, ()>::new()));
         let drops_unlocked = Arc::new(AtomicUsize::new(0));
         let gate = Arc::new(crate::ahead::Gate::new());
+        let maker_gate = Arc::new(MakerGate::new());
         let created = Arc::new(AtomicUsize::new(0));
 
         // 1. Concurrent exhaustion through the shared production helper
@@ -1963,6 +2874,7 @@ mod tests {
                 let pool = Arc::clone(&pool);
                 let drops_unlocked = Arc::clone(&drops_unlocked);
                 let gate = Arc::clone(&gate);
+                let maker_gate = Arc::clone(&maker_gate);
                 let created = Arc::clone(&created);
                 let start = Arc::clone(&start);
                 std::thread::spawn(move || {
@@ -1987,6 +2899,8 @@ mod tests {
                             })
                         },
                         |_| false,
+                        || {},
+                        &maker_gate,
                         || {},
                     )
                     .expect("coalesced take must succeed")

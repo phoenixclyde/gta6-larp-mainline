@@ -1,7 +1,7 @@
 //! Our own compiled shaders in place of the translator's output, chosen by
 //! the title program's hash (the binding contract: `shaders/replace/README.md`).
 //!
-//! The folder ([`folder`]) is `LARP_SHADER_REPLACE=<folder>` when that is
+//! The folder ([`resolve_folder_for`]) is `LARP_SHADER_REPLACE=<folder>` when that is
 //! set, else the first that exists of `shader-replace` in the executable's
 //! folder (a distribution's layout), then the build tree's
 //! `target\shader-replace`, where the build compiles the replacements
@@ -175,7 +175,7 @@ struct File {
     /// with `LARP_RT_COUNTS` on ([`rt_counts_wanted`]).
     counted: Option<Box<File>>,
     /// Same program and interface compiled with `LARP_COMMITTED_GUARD` defined (`intel/`),
-    /// for an Intel card under Windows ([`host_build`]); its `wide` is that build for the
+    /// for an Intel or AMD card under Windows ([`host_build`]); its `wide` is that build for the
     /// 2M-slot heap.
     intel: Option<Box<File>>,
 }
@@ -344,27 +344,89 @@ fn needs_wide_lighting_variant(hash: &str) -> bool {
     )
 }
 
+// Limit these replacements to wave32 profiles until runtime equivalence is verified on AMD wave64.
+const WAVE32_ONLY_COMPUTE: &[&str] = &["940c2635dc1312f4"];
+
+fn wave_profile_allowed(hash: &str, stage: &str, host_wave32: bool) -> bool {
+    host_wave32 || stage != "compute" || !WAVE32_ONLY_COMPUTE.contains(&hash)
+}
+
 fn entry(hash: &str, stage: &str) -> Option<&'static File> {
+    if !wave_profile_allowed(hash, stage, larp_shader::emit::host_uses_wave32()) {
+        return None;
+    }
     let stage = STAGES.iter().find(|s| s.0 == stage)?.0;
-    let hash = ReplacementHash::parse(hash)?;
-    files().get(&(hash, stage)).map(|file| host_build(file, committed_guard()))
+    let key = ReplacementHash::parse(hash)?;
+    files().get(&(key, stage)).and_then(|file| host_build(hash, file, committed_guard()))
+}
+
+/// The replacements whose source reads a ray query's committed hit behind
+/// `LARP_COMMITTED_GUARD` (its own, or `trace_shadow_rays.hlsli`'s), the ones
+/// `apps/larp/build.rs` also compiles into `intel/`. Kept equal to the sources
+/// by `apps/larp/tests/shader_sources.rs`.
+const GUARDED: [&str; 26] = [
+    "002e93a6cc2aa355",
+    "02737aba304c298a",
+    "07c93bfb77fecebb",
+    "0e64f14fae060d04",
+    "1250dc0656b3c091",
+    "17829ac71aab4e8d",
+    "2561af9577c47289",
+    "306e8053bb5c7b83",
+    "32ed072b9f845048",
+    "3592426e3e9142d8",
+    "36f04a4ed0ad1d9b",
+    "3adb6fc86da11a5b",
+    "3d121c93c7f9a057",
+    "559d9f0184e15fe3",
+    "96ccb14ef981fd85",
+    "9ac4b1d124bf5473",
+    "a1b20bc47e3c9597",
+    "a74a0746279f960d",
+    "aeb93e0888250bd3",
+    "afeea48bbb9913ad",
+    "b58eb3ca6ee46427",
+    "be59cd593738e557",
+    "dbdbf36298727135",
+    "f22a76fcb967ee59",
+    "fb515ca95d694c18",
+    "ffd9788ba9fec033",
+];
+
+/// Whether replacement `hash` has reads that need the committed guard on a host
+/// that takes it ([`GUARDED`]).
+pub fn needs_committed_guard(hash: &str) -> bool {
+    GUARDED.binary_search(&hash).is_ok()
+}
+
+/// Every replacement [`needs_committed_guard`] names, sorted (for the source check in
+/// `apps/larp/tests/shader_sources.rs`).
+pub fn committed_guard_hashes() -> &'static [&'static str] {
+    &GUARDED
 }
 
 /// Whether this host takes the replacements' builds with the ray queries' `Committed*`
 /// getters behind a branch: where the translator's own ray queries have them so
-/// (`larp_shader::emit::intel_forms`: an Intel card under Windows, or as
-/// `LARP_COMMITTED_GUARD` asks). Asked at each call: the host is known once its device is.
+/// (`larp_shader::emit::intel_forms`: an Intel card under Windows, or any host
+/// where `LARP_COMMITTED_GUARD` asks, AMD included). Asked at each call: the host is known once its device is.
 fn committed_guard() -> bool {
     larp_shader::emit::intel_forms() & larp_shader::emit::INTEL_COMMITTED_GUARD != 0
 }
 
-/// The build of replacement `file` for this host: its `intel/` build where `guard`
-/// ([`committed_guard`]) and the folder has one (the programs that read a committed hit),
-/// the file itself on every other host and for every other program.
-fn host_build(file: &File, guard: bool) -> &File {
+/// The build of replacement `hash` (`file`) for this host: its `intel/` build where
+/// `guard` ([`committed_guard`]) and the folder has one, the file itself on every other
+/// host and for every other program. With the guard on, a program that needs it
+/// ([`needs_committed_guard`]) and has no `intel/` build in the folder (a partial
+/// install) has none: its unguarded reads hang an AMD card (#6320), and the
+/// translation has the guard.
+fn host_build<'a>(hash: &str, file: &'a File, guard: bool) -> Option<&'a File> {
     match file.intel.as_deref() {
-        Some(intel) if guard => intel,
-        _ => file,
+        Some(intel) if guard => Some(intel),
+        None if guard && needs_committed_guard(hash) => {
+            tracing::debug!(hash, "shader replacement: no guarded build, the translation is used");
+            None
+        }
+        _ => Some(file),
     }
 }
 
@@ -416,30 +478,44 @@ fn file(hash: &str, stage: &str) -> Option<&'static File> {
     entry(hash, stage).and_then(|f| pick_heap_variant(hash, stage, f))
 }
 
-/// Reads the folder, once. Called at the start of `larp run` and
-/// `translate`, before any program is translated; each stops on the error,
-/// which names the folders looked for. `built` lists the build's base replacement
-/// filenames (`.dxil`, `.views`, and `.interface`), one per line, for diagnosing
-/// an incomplete default folder.
+/// Reads the folder resolved for this executable once at the start of `larp run`
+/// and `translate`. `built` lists this build's base replacement filenames.
 pub fn open(built: &str) -> Result<(), String> {
     FOLDER
         .get_or_init(|| {
-            if switched_off() {
-                tracing::info!(
-                    "shader replacements: off (LARP_SHADER_REPLACE=0), every shader is the translation's"
-                );
-                return Ok(HashMap::new());
-            }
-            let named = std::env::var_os("LARP_SHADER_REPLACE").as_deref().and_then(named_folder);
-            let (dir, expected) = match named {
-                Some(dir) => {
-                    // The packaged launchers explicitly name the folder beside larp.exe.
-                    let packaged = std::env::current_exe().is_ok_and(|exe| is_packaged_folder(&dir, &exe));
-                    (dir, if packaged { built } else { "" })
+            let override_value = std::env::var_os("LARP_SHADER_REPLACE");
+            match resolve_folder_with_exe(built, override_value.as_deref(), std::env::current_exe)? {
+                FolderResolution::Disabled => {
+                    tracing::info!(
+                        "shader replacements: off (LARP_SHADER_REPLACE=0), every shader is the translation's"
+                    );
+                    Ok(HashMap::new())
                 }
-                None => (folder(built)?, built),
-            };
-            read(&dir, expected).map(compact)
+                FolderResolution::NotFound { candidates } => {
+                    Err(missing_folder(&candidates))
+                }
+                FolderResolution::Found {
+                    folder,
+                    candidates,
+                    expected_built,
+                    overridden,
+                } => {
+                    tracing::info!(folder = %folder.display(), "shader replacements: the folder taken");
+                    if !overridden {
+                        let cwd = std::env::current_dir().ok();
+                        let others = other_sets(&folder, &candidates, cwd.as_deref());
+                        if !others.is_empty() {
+                            let others: Vec<String> =
+                                others.iter().map(|d| d.display().to_string()).collect();
+                            tracing::info!(
+                                folders = %others.join(", "),
+                                "shader replacements: these other sets exist and are not the one taken"
+                            );
+                        }
+                    }
+                    read(&folder, if expected_built { built } else { "" }).map(compact)
+                }
+            }
         })
         .as_ref()
         .map(|_| ())
@@ -484,31 +560,85 @@ fn is_packaged_folder(dir: &Path, exe: &Path) -> bool {
     dir == beside || matches!((dir.canonicalize(), beside.canonicalize()), (Ok(a), Ok(b)) if a == b)
 }
 
-/// Pick a default replacement folder for this build.
-fn folder(built: &str) -> Result<PathBuf, String> {
-    let exe = std::env::current_exe()
-        .map_err(|e| format!("no replacement shaders: the executable's folder is not known ({e})"))?;
-    let at = exe.parent().unwrap_or(Path::new("."));
-    let looked = candidates(at);
-    let taken = first_folder(&looked, built).ok_or_else(|| {
-        let looked: Vec<String> = looked.iter().map(|d| d.display().to_string()).collect();
-        format!(
-            "no replacement shaders: none of these folders exists: {} (LARP_SHADER_REPLACE=<folder> names another)",
-            looked.join(", ")
-        )
-    })?;
-    // #2918: a set that lost, or that the search path never reached, was invisible.
-    tracing::info!(folder = %taken.display(), "shader replacements: the folder taken");
-    let cwd = std::env::current_dir().ok();
-    let others = other_sets(&taken, &looked, cwd.as_deref());
-    if !others.is_empty() {
-        let others: Vec<String> = others.iter().map(|d| d.display().to_string()).collect();
-        tracing::info!(
-            folders = %others.join(", "),
-            "shader replacements: these other sets exist and are not the one taken"
-        );
+/// Result of resolving the replacement folder without loading replacement files
+/// or initializing the process-wide cache used by `open`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FolderResolution {
+    /// An explicit off value disables all replacements.
+    Disabled,
+    /// An explicit override or a default candidate selected by the resolver.
+    Found {
+        /// The selected directory, not yet opened by the resolver.
+        folder: PathBuf,
+        /// Search candidates in precedence order.
+        candidates: Vec<PathBuf>,
+        /// Whether the directory is expected to contain this build's files.
+        expected_built: bool,
+        /// Whether an explicit folder override selected this directory.
+        overridden: bool,
+    },
+    /// None of the default candidate directories was found.
+    NotFound {
+        /// The candidate directories in the order they were searched.
+        candidates: Vec<PathBuf>,
+    },
+}
+
+/// Resolve the same folder used by `open`. This does not read shader files,
+/// cache the result, or mutate process state.
+pub fn resolve_folder_for(
+    built: &str,
+    exe: &Path,
+    override_value: Option<&std::ffi::OsStr>,
+) -> Result<FolderResolution, String> {
+    resolve_folder_with_exe(built, override_value, || Ok(exe.to_path_buf()))
+}
+
+fn resolve_folder_with_exe(
+    built: &str,
+    override_value: Option<&std::ffi::OsStr>,
+    current_exe: impl FnOnce() -> std::io::Result<PathBuf>,
+) -> Result<FolderResolution, String> {
+    if override_value
+        .and_then(std::ffi::OsStr::to_str)
+        .is_some_and(off_value)
+    {
+        return Ok(FolderResolution::Disabled);
     }
-    Ok(taken)
+
+    let named = override_value.and_then(named_folder);
+    let (folder, candidates, expected_built, overridden) = match named {
+        Some(folder) => {
+            let expected_built = current_exe().is_ok_and(|exe| is_packaged_folder(&folder, &exe));
+            (folder.clone(), vec![folder], expected_built, true)
+        }
+        None => {
+            let exe = current_exe().map_err(|e| {
+                format!("no replacement shaders: the executable's folder is not known ({e})")
+            })?;
+            let at = exe.parent().unwrap_or(Path::new("."));
+            let candidates = candidates(at);
+            let Some(folder) = first_folder(&candidates, built) else {
+                return Ok(FolderResolution::NotFound { candidates });
+            };
+            (folder, candidates, true, false)
+        }
+    };
+
+    Ok(FolderResolution::Found {
+        folder,
+        candidates,
+        expected_built,
+        overridden,
+    })
+}
+
+fn missing_folder(candidates: &[PathBuf]) -> String {
+    let looked: Vec<String> = candidates.iter().map(|d| d.display().to_string()).collect();
+    format!(
+        "no replacement shaders: none of these folders exists: {} (LARP_SHADER_REPLACE=<folder> names another)",
+        looked.join(", ")
+    )
 }
 
 /// Where the replacements' folder is looked for, in order, from the
@@ -533,10 +663,22 @@ fn candidates(at: &Path) -> Vec<PathBuf> {
 /// set and leave ray traced shadows and reflections missing. Only step past
 /// sources to a complete target/shader-replace, never past a compiled override.
 fn first_folder(looked: &[PathBuf], built: &str) -> Option<PathBuf> {
-    let first = looked.iter().find(|d| d.is_dir())?;
+    first_folder_with(looked, built, Path::is_dir)
+}
+
+fn first_folder_with(
+    looked: &[PathBuf],
+    built: &str,
+    is_dir: impl Fn(&Path) -> bool,
+) -> Option<PathBuf> {
+    // Keep the runtime's original fallback semantics: a candidate whose
+    // metadata cannot be queried is treated as absent, not as a fatal error.
+    let first = looked.iter().find(|dir| is_dir(dir))?;
     if let [beside, output, ..] = looked
         && first == beside
-        && output.parent()?.file_name().is_some_and(|n| n.eq_ignore_ascii_case("target"))
+        && output
+            .parent()
+            .is_some_and(|parent| parent.file_name().is_some_and(|n| n.eq_ignore_ascii_case("target")))
         && built.lines().any(|name| name.ends_with(".dxil"))
         && sources_only(beside)
         && output_has_all(output, built)
@@ -600,6 +742,29 @@ fn checkout_build_output(cwd: &Path) -> Option<PathBuf> {
     (cwd.join("Cargo.toml").is_file() && built.is_dir()).then_some(built)
 }
 
+fn folder_read_error(dir: &Path, e: std::io::Error) -> String {
+    format!("the replacement shaders' folder {} cannot be read: {e}", dir.display())
+}
+
+fn replacement_entries(dir: &Path) -> Result<std::fs::ReadDir, String> {
+    std::fs::read_dir(dir).map_err(|e| folder_read_error(dir, e))
+}
+
+/// Checks every directory entry for the doctor command; startup intentionally
+/// skips individual unreadable entries after opening the directory.
+pub fn check_replacement_folder(dir: &Path) -> Result<(), String> {
+    for entry in replacement_entries(dir)? {
+        entry.map_err(|e| folder_read_error(dir, e))?;
+    }
+    Ok(())
+}
+
+fn replacement_file_paths(
+    entries: impl IntoIterator<Item = std::io::Result<PathBuf>>,
+) -> Vec<PathBuf> {
+    entries.into_iter().flatten().filter(|path| path.is_file()).collect()
+}
+
 fn read(dir: &Path, expected: &str) -> Result<HashMap<(String, &'static str), File>, String> {
     let mut files = HashMap::new();
     let mut refused = 0u64;
@@ -607,9 +772,9 @@ fn read(dir: &Path, expected: &str) -> Result<HashMap<(String, &'static str), Fi
     // are incompatible with their host descriptor layout.
     let native = std::env::var("LARP_NATIVE_SHADERS").unwrap_or_default();
     let native: std::collections::HashSet<_> = native.split_ascii_whitespace().collect();
-    let entries = std::fs::read_dir(dir)
-        .map_err(|e| format!("the replacement shaders' folder {} cannot be read: {e}", dir.display()))?;
-    let mut paths: Vec<PathBuf> = entries.flatten().map(|e| e.path()).filter(|p| p.is_file()).collect();
+    let mut paths = replacement_file_paths(replacement_entries(dir)?.map(|entry| {
+        entry.map(|entry| entry.path())
+    }));
     // A native override skips loading a shader that is still present in the package.
     let missing = missing_built_replacements(expected, &paths);
     if !missing.is_empty() {
@@ -1700,11 +1865,44 @@ pub(crate) fn report() {
 }
 
 #[cfg(test)]
+fn check_selected_folder(
+    exe: &Path,
+    built: &str,
+    configured: Option<PathBuf>,
+) -> Result<PathBuf, String> {
+    let override_value = configured.as_ref().map(|path| path.as_os_str());
+    match resolve_folder_for(built, exe, override_value)? {
+        FolderResolution::Disabled => Err("shader replacements are disabled".to_owned()),
+        FolderResolution::Found { folder, .. } => {
+            replacement_entries(&folder)?;
+            Ok(folder)
+        }
+        FolderResolution::NotFound { candidates } => {
+            Err(missing_folder(&candidates))
+        }
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::{File, NvidiaShadowPolicy, attach_variants_with, counters_wanted, nvidia_shadow_policy, o3_for_heap};
 
     use std::collections::{HashMap, HashSet};
     use std::path::{Path, PathBuf};
+
+    #[test]
+    fn final_gather_compute_requires_wave32() {
+        assert!(super::wave_profile_allowed("940c2635dc1312f4", "compute", true));
+        assert!(!super::wave_profile_allowed("940c2635dc1312f4", "compute", false));
+    }
+
+    #[test]
+    fn other_compute_programs_and_stages_allow_both_wave_profiles() {
+        for wave32 in [false, true] {
+            assert!(super::wave_profile_allowed("191ecaed66eea3b1", "compute", wave32));
+            assert!(super::wave_profile_allowed("940c2635dc1312f4", "pixel", wave32));
+        }
+    }
 
     fn plain_file(path: PathBuf) -> File {
         File {
@@ -1965,6 +2163,80 @@ mod tests {
     }
 
     #[test]
+    fn startup_enumeration_keeps_files_after_an_unreadable_entry() {
+        let unique = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!(
+            "larp-replacements-list-{}-{unique}",
+            std::process::id()
+        ));
+        std::fs::create_dir(&root).unwrap();
+        let file = root.join("replacement.dxil");
+        std::fs::write(&file, []).unwrap();
+        let paths = super::replacement_file_paths([
+            Err(std::io::Error::other("unreadable directory entry")),
+            Ok(root.clone()),
+            Ok(file.clone()),
+        ]);
+        std::fs::remove_dir_all(&root).unwrap();
+        assert_eq!(paths, [file]);
+    }
+
+    #[test]
+    fn replacement_modes_only_require_executable_path_for_default_search() {
+        use std::{ffi::OsStr, io};
+        use super::{FolderResolution, resolve_folder_with_exe};
+
+        let disabled = resolve_folder_with_exe("", Some(OsStr::new("0")), || {
+            panic!("disabled replacements do not need the executable path")
+        });
+        assert_eq!(disabled, Ok(FolderResolution::Disabled));
+        let unavailable = || Err(io::Error::other("executable unavailable"));
+        let named = PathBuf::from("explicit-replacements");
+        assert_eq!(
+            resolve_folder_with_exe("", Some(named.as_os_str()), unavailable),
+            Ok(FolderResolution::Found {
+                folder: named.clone(),
+                candidates: vec![named],
+                expected_built: false,
+                overridden: true,
+            })
+        );
+        assert!(
+            resolve_folder_with_exe("", None, unavailable)
+                .unwrap_err()
+                .contains("executable unavailable")
+        );
+    }
+
+    #[test]
+    fn doctor_reports_a_missing_folder_and_honors_the_named_override() {
+        let unique = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("larp-doctor-folder-{}-{unique}", std::process::id()));
+        let beside = root.join("package").join("BIN").join("shader-replace");
+        let exe = beside.with_file_name("larp.exe");
+        let named = root.join("compiled");
+        std::fs::create_dir_all(&named).unwrap();
+
+        let missing = super::check_selected_folder(&exe, "", None);
+        let explicit = super::check_selected_folder(&exe, "", Some(named.clone()));
+        std::fs::create_dir_all(&beside).unwrap();
+        let packaged = super::check_selected_folder(&exe, "", None);
+        let missing_override = super::check_selected_folder(&exe, "", Some(root.join("absent")));
+        std::fs::remove_dir_all(&root).unwrap();
+
+        assert!(missing.unwrap_err().contains(&beside.display().to_string()));
+        assert_eq!(explicit.unwrap(), named);
+        assert_eq!(packaged.unwrap(), beside);
+        assert!(missing_override.unwrap_err().contains("cannot be read"));
+    }
+
+    #[test]
     fn a_stale_target_triple_shader_replace_does_not_win_over_the_build_output() {
         let unique = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
         let repo = std::env::temp_dir().join(format!("larp-shader-replace-order-{}-{unique}", std::process::id()));
@@ -2021,6 +2293,32 @@ mod tests {
         std::fs::remove_dir_all(&root).unwrap();
         assert_eq!(taken, None);
         assert!(others.is_empty());
+    }
+
+    #[test]
+    fn an_unqueryable_candidate_does_not_block_a_later_folder() {
+        let unique = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!(
+            "larp-shader-replace-fallback-{}-{unique}",
+            std::process::id()
+        ));
+        let first = root.join("bin").join("shader-replace");
+        let later = root.join("target").join("shader-replace");
+        std::fs::create_dir_all(&first).unwrap();
+        std::fs::create_dir_all(&later).unwrap();
+        let looked = vec![first.clone(), later.clone()];
+
+        // Model Path::is_dir returning false for an inaccessible candidate:
+        // the old runtime skipped it and continued to the next location.
+        let picked = super::first_folder_with(&looked, "", |dir| {
+            dir != first.as_path() && dir.is_dir()
+        });
+        std::fs::remove_dir_all(&root).unwrap();
+
+        assert_eq!(picked, Some(later));
     }
 
     #[test]
@@ -2238,6 +2536,66 @@ mod env_tests {
 }
 
 #[cfg(test)]
+mod host_build_tests {
+    use super::{File, GUARDED, host_build, needs_committed_guard, pick_for_heap};
+
+    fn file(intel: Option<File>, wide: bool) -> File {
+        File {
+            path: std::path::PathBuf::from("x.compute.dxil"),
+            bytes: vec![1],
+            digest_set: false,
+            bindings: Vec::new(),
+            native_16bit: false,
+            views: Vec::new(),
+            heap: false,
+            interface: None,
+            wide: wide.then(|| Box::new(file(None, false))),
+            od: None,
+            counted: None,
+            intel: intel.map(Box::new),
+        }
+    }
+
+    #[test]
+    fn guarded_list_is_sorted_and_unique() {
+        assert!(GUARDED.windows(2).all(|w| w[0] < w[1]));
+        assert!(needs_committed_guard("3592426e3e9142d8"), "the #6320 shader");
+        assert!(!needs_committed_guard("0123456789abcdef"));
+    }
+
+    /// With the guard on, a program that needs it takes its `intel/` build, or none (the
+    /// translation) when a partial install lacks it, on either heap; an ordinary program
+    /// keeps its file. With the guard off (other hosts, Wine, `LARP_COMMITTED_GUARD=0`)
+    /// every program keeps its plain file.
+    #[test]
+    fn a_missing_guarded_build_falls_back_to_the_translation() {
+        let guarded = GUARDED[0];
+        let plain_only = file(None, true);
+        assert!(host_build(guarded, &plain_only, true).is_none());
+        assert!(std::ptr::eq(host_build(guarded, &plain_only, false).unwrap(), &plain_only));
+        assert!(std::ptr::eq(host_build("0123456789abcdef", &plain_only, true).unwrap(), &plain_only));
+
+        // Both builds at 1M slots; the guarded one lacks its 2M-slot build.
+        let both = file(Some(file(None, false)), true);
+        let taken = host_build(guarded, &both, true).unwrap();
+        assert!(std::ptr::eq(taken, both.intel.as_deref().unwrap()));
+        assert!(pick_for_heap(false, guarded, "compute", taken).is_some());
+        assert!(pick_for_heap(true, guarded, "compute", taken).is_none(), "not the plain wide build");
+        // Guard off: the plain build and its wide one.
+        let plain = host_build(guarded, &both, false).unwrap();
+        assert!(pick_for_heap(true, guarded, "compute", plain).is_some());
+
+        // Complete: the guarded build on both heaps.
+        let complete = file(Some(file(None, true)), true);
+        let taken = host_build(guarded, &complete, true).unwrap();
+        assert!(std::ptr::eq(
+            pick_for_heap(true, guarded, "compute", taken).unwrap(),
+            complete.intel.as_deref().unwrap().wide.as_deref().unwrap()
+        ));
+    }
+}
+
+#[cfg(test)]
 mod entry_identity_tests {
     use super::{File, Interface, View, entry_identity, file_identity, hash_native_shaders};
 
@@ -2333,7 +2691,7 @@ mod entry_identity_tests {
         mod_counted.counted.as_mut().unwrap().wide = Some(Box::new(empty()));
         assert_ne!(file_identity(&mod_counted), counted);
 
-        // The `intel/` build an Intel card under Windows takes is part of the identity too.
+        // The `intel/` build an Intel or AMD card under Windows takes is part of the identity too.
         let mut mod_intel = empty();
         mod_intel.intel = Some(Box::new(empty()));
         let intel = file_identity(&mod_intel);

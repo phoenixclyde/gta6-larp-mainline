@@ -28,6 +28,8 @@ pub(crate) struct GraphicsState {
     blend: D3D12_BLEND_DESC,
     sample_mask: u32,
     rasterizer: D3D12_RASTERIZER_DESC,
+    /// Unscaled `DepthBias` as passed by the title in subobject 10.
+    title_depth_bias: i32,
     depth: D3D12_DEPTH_STENCIL_DESC,
     depth_bounds: bool,
     /// Input elements, their names pointing into `names`.
@@ -37,6 +39,9 @@ pub(crate) struct GraphicsState {
     pub(crate) topology: D3D12_PRIMITIVE_TOPOLOGY_TYPE,
     pub(crate) targets: D3D12_RT_FORMAT_ARRAY,
     depth_format: DXGI_FORMAT,
+    /// Whether subobject 16 asked for console format 118 (`D16_UNORM_S8_UINT`),
+    /// which `pc_format` promotes to `D24_UNORM_S8_UINT` (45).
+    promoted_d16_s8: bool,
     samples: DXGI_SAMPLE_DESC,
 }
 
@@ -83,6 +88,7 @@ impl Default for GraphicsState {
                 DepthClipEnable: true.into(),
                 ..Default::default()
             },
+            title_depth_bias: 0,
             depth: D3D12_DEPTH_STENCIL_DESC {
                 DepthEnable: true.into(),
                 DepthWriteMask: D3D12_DEPTH_WRITE_MASK_ALL,
@@ -100,6 +106,7 @@ impl Default for GraphicsState {
             topology: D3D12_PRIMITIVE_TOPOLOGY_TYPE_UNDEFINED,
             targets: D3D12_RT_FORMAT_ARRAY::default(),
             depth_format: DXGI_FORMAT_UNKNOWN,
+            promoted_d16_s8: false,
             samples: DXGI_SAMPLE_DESC {
                 Count: 1,
                 Quality: 0,
@@ -226,6 +233,20 @@ impl GraphicsState {
         self.depth.DepthEnable.as_bool() && self.depth_format.0 == 20 && self.topology.0 == 3 && self.samples.Count == 1
     }
 
+    /// Console format 118 (`D16_UNORM_S8_UINT`) has no PC equivalent and is
+    /// promoted to `D24_UNORM_S8_UINT` (45). In D3D12, `DepthBias` for UNORM
+    /// depth formats is scaled by one step. The nearest integer scale
+    /// to (2^24 - 1) / (2^16 - 1) is 256. Rescale the
+    /// title's bias by 256 (saturating) regardless of subobject stream order.
+    fn apply_d16_s8_depth_bias(&mut self) {
+        const D16_TO_D24_BIAS_SCALE: i32 = 256;
+        self.rasterizer.DepthBias = if self.promoted_d16_s8 {
+            self.title_depth_bias.saturating_mul(D16_TO_D24_BIAS_SCALE)
+        } else {
+            self.title_depth_bias
+        };
+    }
+
     /// Takes in one subobject of a stream: its type, then its data at +4
     /// (+8 for those holding pointers). Whether it took anything from it.
     ///
@@ -238,7 +259,11 @@ impl GraphicsState {
             match kind {
                 8 => self.blend = data.cast::<D3D12_BLEND_DESC>().read_unaligned(),
                 9 => self.sample_mask = data.cast::<u32>().read_unaligned(),
-                10 => self.rasterizer = data.cast::<D3D12_RASTERIZER_DESC>().read_unaligned(),
+                10 => {
+                    self.rasterizer = data.cast::<D3D12_RASTERIZER_DESC>().read_unaligned();
+                    self.title_depth_bias = self.rasterizer.DepthBias;
+                    self.apply_d16_s8_depth_bias();
+                }
                 11 => {
                     self.depth = data.cast::<D3D12_DEPTH_STENCIL_DESC>().read_unaligned();
                     self.depth_bounds = false;
@@ -299,8 +324,11 @@ impl GraphicsState {
                     }
                 }
                 16 => {
+                    const XBOX_D16_UNORM_S8_UINT: u32 = 118;
                     let f = data.cast::<u32>().read_unaligned();
+                    self.promoted_d16_s8 = f == XBOX_D16_UNORM_S8_UINT;
                     self.depth_format = DXGI_FORMAT(crate::resource::depth_format(crate::resource::pc_format(f)) as i32);
+                    self.apply_d16_s8_depth_bias();
                 }
                 17 => self.samples = data.cast::<DXGI_SAMPLE_DESC>().read_unaligned(),
                 _ => return false,
@@ -454,7 +482,7 @@ pub(crate) struct Stage {
     /// its replacement was refused by host PSO creation.
     pub(super) fallback: bool,
     /// What a bind reads of the stage's program ([`Plan`]).
-    pub(crate) plan: Plan,
+    pub(crate) plan: Arc<Plan>,
 }
 
 /// What a bind of a stage reads of its program alone, laid out once when
@@ -513,7 +541,7 @@ pub(crate) struct TablePlan {
 }
 
 impl Plan {
-    fn of(t: &Translated) -> Plan {
+    pub(super) fn of(t: &Translated) -> Plan {
         use larp_shader::RootType;
         use larp_shader::emit::{SLOT_MEMORY, SLOT_TABLES, USER_VIEW_BIAS, sites};
         let host = &t.host;
@@ -643,6 +671,8 @@ fn translation(s: &Shader, quad: bool) -> Option<&Translated> {
 pub(crate) struct HostPipeline {
     /// A compute pipeline (else graphics).
     pub(crate) compute: bool,
+    /// Root parameter and dword for the translated compute stage's first group index.
+    pub(crate) group_base: Option<(u32, u32)>,
     /// A mesh pipeline (graphics without vertex input).
     pub(crate) mesh: bool,
     pub(crate) pso: ID3D12PipelineState,
@@ -673,6 +703,17 @@ pub(crate) struct HostPipeline {
     /// What the card's time spent in it goes under (`crate::cardzones::pipeline`): made at its
     /// first mark and kept for the run.
     pub(crate) card_name: std::sync::OnceLock<&'static str>,
+}
+
+/// Group-base binding of a compute stage whose user data are the root constants at
+/// `user_data` (`(parameter, dwords)`) and whose translation is `host`: the
+/// parameter, and the dword the translation reads the group base from (its
+/// place: the console layout's, or the dense one's).
+pub(crate) fn group_base_in(user_data: Option<(u32, u32)>, host: &larp_shader::emit::HostShader) -> Option<(u32, u32)> {
+    let (param, _) = user_data?;
+    let base = larp_shader::RootType::Other(larp_shader::emit::USER_GROUP_BASE);
+    let word = host.user_data.iter().find(|u| u.root == base)?;
+    Some((param, word.index))
 }
 
 /// How [`with_rect_fallback`] ended.
@@ -951,7 +992,7 @@ impl HostPipeline {
                     && u64::from_str_radix(&shader.hash, 16).is_ok_and(larp_shader::emit::sites::listed),
                 heap_structures: !fallback && crate::shader_replace::heap_structures(&shader.hash),
                 quad,
-                plan: Plan::of(translated),
+                plan: translated.binding_plan(),
                 fallback,
             };
             let dwords = t.user_data_dwords();
@@ -1131,8 +1172,10 @@ impl HostPipeline {
             };
             tracing::trace!(?shaders, "host pipeline: made");
             crate::host::name(&pso, || format!("{shaders:?}"));
+            let group_base = bound.first().and_then(|stage| group_base_in(stage.user_data, &stage.translated().host));
             return Ok(HostPipeline {
                 compute: true,
+                group_base,
                 mesh: false,
                 pso,
                 root,
@@ -1197,6 +1240,7 @@ impl HostPipeline {
             crate::host::name(&pso, || format!("{shaders:?}"));
             return Ok(HostPipeline {
                 compute: false,
+                group_base: None,
                 mesh: true,
                 pso,
                 root,
@@ -1350,6 +1394,7 @@ impl HostPipeline {
         );
         Ok(HostPipeline {
             compute: false,
+            group_base: None,
             mesh: false,
             pso,
             root,
@@ -2234,6 +2279,7 @@ mod replacement_fallback_tests {
             diag: None,
             threads: None,
             replaced,
+            binding_plan: Default::default(),
         }
     }
 
@@ -2635,5 +2681,80 @@ mod host_blend_tests {
         let host = host_blend_for(&both, &t, false);
         assert_eq!(target(&host.RenderTarget[0]), target(&both.RenderTarget[0]));
         assert!(!host.RenderTarget[1].BlendEnable.as_bool());
+    }
+
+    #[test]
+    fn d16_s8_depth_bias_scales_by_256_in_either_subobject_order() {
+        #[repr(C)]
+        struct RasterSub {
+            kind: u32,
+            desc: D3D12_RASTERIZER_DESC,
+        }
+        #[repr(C)]
+        struct DsvSub {
+            kind: u32,
+            format: u32,
+        }
+        let read_raster = |g: &mut super::GraphicsState, bias: i32| {
+            let sub = RasterSub {
+                kind: 10,
+                desc: D3D12_RASTERIZER_DESC {
+                    DepthBias: bias,
+                    DepthBiasClamp: 0.25,
+                    SlopeScaledDepthBias: -1.5,
+                    ..Default::default()
+                },
+            };
+            // SAFETY: valid subobject 10 layout.
+            assert!(unsafe { g.read(10, (&sub as *const RasterSub).cast()) });
+        };
+        let read_dsv = |g: &mut super::GraphicsState, format: u32| {
+            let sub = DsvSub { kind: 16, format };
+            // SAFETY: valid subobject 16 layout.
+            assert!(unsafe { g.read(16, (&sub as *const DsvSub).cast()) });
+        };
+
+        // Order A: rasterizer (10) before DSV format (16) with console D16_S8 (118).
+        let mut g = super::GraphicsState::default();
+        read_raster(&mut g, -12);
+        assert_eq!(g.rasterizer.DepthBias, -12);
+        read_dsv(&mut g, 118);
+        assert_eq!(g.depth_format, DXGI_FORMAT_D24_UNORM_S8_UINT);
+        assert_eq!(g.rasterizer.DepthBias, -12 * 256);
+        assert_eq!(g.rasterizer.DepthBiasClamp, 0.25);
+        assert_eq!(g.rasterizer.SlopeScaledDepthBias, -1.5);
+        let scaled_key = g.describe();
+        read_dsv(&mut g, 118);
+        assert_eq!(scaled_key, g.describe());
+
+        // Switching away from 118 restores the unscaled title bias.
+        read_dsv(&mut g, 45);
+        assert_eq!(g.rasterizer.DepthBias, -12);
+
+        assert_ne!(scaled_key, g.describe());
+        read_raster(&mut g, -12 * 256);
+        assert_eq!(scaled_key, g.describe());
+
+        // Order B: DSV format (16) before rasterizer (10).
+        let mut g2 = super::GraphicsState::default();
+        read_dsv(&mut g2, 118);
+        read_raster(&mut g2, 7);
+        assert_eq!(g2.rasterizer.DepthBias, 7 * 256);
+
+        // Zero and saturation bounds.
+        read_raster(&mut g2, 0);
+        assert_eq!(g2.rasterizer.DepthBias, 0);
+        read_raster(&mut g2, i32::MAX / 256 + 10);
+        assert_eq!(g2.rasterizer.DepthBias, i32::MAX);
+        read_raster(&mut g2, i32::MIN / 256 - 10);
+        assert_eq!(g2.rasterizer.DepthBias, i32::MIN);
+
+        // Native PC depth formats (D32_FLOAT=40, D16_UNORM=55, D24_S8=45) are untouched.
+        for fmt in [40u32, 45, 55] {
+            let mut g3 = super::GraphicsState::default();
+            read_dsv(&mut g3, fmt);
+            read_raster(&mut g3, 15);
+            assert_eq!(g3.rasterizer.DepthBias, 15, "format {fmt} must not scale");
+        }
     }
 }

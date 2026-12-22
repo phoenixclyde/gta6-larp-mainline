@@ -529,14 +529,17 @@ pub(crate) fn bracket(texture: &crate::resource::HostTexture, access: u32) -> (V
 
 /// Include queue compatibility even for subresources that need no transition.
 pub(crate) fn bracket_for_queue(texture: &crate::resource::HostTexture, access: u32) -> (Vec<Texture>, Vec<Texture>, bool) {
-    let mut there = Vec::new();
-    let mut back = Vec::new();
+    let mut layouts = texture.layouts();
     let mut compute = true;
-    for (sub, layout) in texture.layouts() {
+    // Readable ranges still constrain the queue. Filter the snapshot in
+    // place so both outputs have an exact size without repeating holds.
+    layouts.retain(|&(_, layout)| {
         compute &= compute_layout(layout);
-        if holds(layout, access) {
-            continue;
-        }
+        !holds(layout, access)
+    });
+    let mut there = Vec::with_capacity(layouts.len());
+    let mut back = Vec::with_capacity(layouts.len());
+    for (sub, layout) in layouts {
         let [to, from] = around(&texture.texture, sub, layout, access);
         there.push(to);
         back.push(from);
@@ -904,7 +907,7 @@ impl Global {
 
     /// Whether `self` enforces every synchronization and cache-visibility edge
     /// that `other` enforces when both appear in the same `Barrier` call (after
-    /// [`Read::host_access`] has normalized access pairs).
+    /// [`Read::normalize_globals`] has normalized access pairs).
     fn subsumes(self, other: Global) -> bool {
         let sync_covers = |a: u32, b: u32| (a & SYNC_ALL != 0) || (b & !a) == 0;
         let access_covers = |a: u32, b: u32| a == ACCESS_COMMON || (b != ACCESS_COMMON && (b & !a) == 0);
@@ -1027,9 +1030,11 @@ pub(crate) struct Read {
     /// Whether a kept entry orders execute-indirect after it
     /// ([`Global::orders_indirect`]).
     pub(crate) orders_indirect: bool,
-    /// Kept entries given the clamp's read ([`Read::widen`]).
+    /// Kept entries given the clamp's read ([`Read::normalize_globals`]).
+    #[cfg(feature = "diagnostics")]
     widened: u32,
-    /// Kept entries given any access ([`Read::host_access`]).
+    /// Kept entries given any access ([`Read::normalize_globals`]).
+    #[cfg(feature = "diagnostics")]
     any_access: u32,
     /// The call's texture entries as barriers on the host textures, in the
     /// title's order ([`Read::texture`]), and the host textures they
@@ -1081,8 +1086,6 @@ fn read(count: u32, groups: *const u8, read: &mut Read, after_full: bool) {
     read.kept.clear();
     read.dropped = [0; 2];
     read.orders_indirect = false;
-    read.widened = 0;
-    read.any_access = 0;
     read.textures.clear();
     read.copies.clear();
     read.repairs.clear();
@@ -1093,6 +1096,8 @@ fn read(count: u32, groups: *const u8, read: &mut Read, after_full: bool) {
     read.copied.clear();
     #[cfg(feature = "diagnostics")]
     {
+        read.widened = 0;
+        read.any_access = 0;
         read.told.clear();
         read.ranged_named.clear();
         read.rar = 0;
@@ -1196,8 +1201,9 @@ impl Read {
     /// COMPUTE_SHADING, AccessAfter INDIRECT_ARGUMENT gets SHADER_RESOURCE.
     /// (vkd3d-proton's mapping of the two has both already; D3D12 does not
     /// promise it.)
-    fn widen(&mut self) {
+    fn normalize_globals(&mut self) {
         for g in &mut self.kept {
+            #[cfg(feature = "diagnostics")]
             let before = *g;
             if g.sync[1] & SYNC_EXECUTE_INDIRECT != 0 {
                 g.sync[1] |= SYNC_COMPUTE_SHADING;
@@ -1205,19 +1211,18 @@ impl Read {
             if g.access[1] & ACCESS_INDIRECT_ARGUMENT != 0 {
                 g.access[1] |= ACCESS_SHADER_RESOURCE;
             }
-            self.widened += u32::from(*g != before);
-        }
-    }
-
-    /// The kept entries whose access pair D3D12 refuses in a global barrier
-    /// ([`Global::global_takes`]: the title states them of one buffer)
-    /// keep their syncs, which order, and name any access before and
-    /// after.
-    fn host_access(&mut self) {
-        for g in &mut self.kept {
+            #[cfg(feature = "diagnostics")]
+            {
+                self.widened += u32::from(*g != before);
+            }
+            // Widen first: the new SRV access participates in the host's
+            // layout check. Unsupported pairs keep their sync ordering.
             if !g.global_takes() {
-                g.access = [ACCESS_COMMON, ACCESS_COMMON];
-                self.any_access += 1;
+                g.access = [ACCESS_COMMON; 2];
+                #[cfg(feature = "diagnostics")]
+                {
+                    self.any_access += 1;
+                }
             }
         }
         #[cfg(feature = "diagnostics")]
@@ -1229,7 +1234,7 @@ impl Read {
     ///
     /// Title `GROUP_BUFFER` batches commonly carry many per-buffer barriers with
     /// identical `(sync, access)` masks, all of which map to global barriers on
-    /// the host. Coalescing them after [`Self::widen`] and [`Self::host_access`]
+    /// the host. Coalescing them after [`Self::normalize_globals`]
     /// sends only the minimal incomparable set to `ID3D12GraphicsCommandList7::Barrier`.
     fn coalesce_globals(&mut self) {
         if self.kept.len() <= 1 {
@@ -1908,7 +1913,7 @@ fn after_full_state(
 /// A title call `(count, groups)` on `list`: read, and recorded as one
 /// `Barrier` call of its buffer entries as global barriers (those
 /// ordering execute-indirect widened for the clamp's read,
-/// [`Read::widen`]) and its texture entries as texture barriers (nothing
+/// [`Read::normalize_globals`]) and its texture entries as texture barriers (nothing
 /// when no entry is left), with the copies of depth textures' twins ahead
 /// of and behind it ([`Read::twins`]). The list is told what the entries
 /// say of each texture (`HostList::stated_batch`). Whether an entry orders
@@ -1922,8 +1927,7 @@ pub(crate) fn title_groups(list: &HostList, count: u32, groups: *const u8) -> bo
         read.direct = list.is_direct;
         let after_full = list.after_full_barrier.load(std::sync::atomic::Ordering::Relaxed);
         self::read(count, groups, read, after_full);
-        read.widen();
-        read.host_access();
+        read.normalize_globals();
         if list.compute_list {
             for g in &mut read.kept {
                 compute_scope(&mut g.sync);
@@ -2261,8 +2265,15 @@ fn chain_end(textures: &[Texture], i: usize) -> Option<usize> {
 /// is, so its discard has made the texture's metadata valid before copies
 /// that each write a part of it ([`zero_boxes`]). The first waits for
 /// everything: what used the memory last may be any member of the pool.
-fn copied_batch(textures: &[Texture], copied: &[usize]) -> (Vec<Texture>, Vec<Texture>) {
-    let (mut there, mut back) = (Vec::<Texture>::new(), Vec::new());
+/// The before-copy vector is cleared and the restore vector is appended to, so
+/// the caller can reuse its per-thread scratch buffers.
+fn copied_batch(
+    textures: &[Texture],
+    copied: &[usize],
+    there: &mut Vec<Texture>,
+    back: &mut Vec<Texture>,
+) {
+    there.clear();
     for &i in copied {
         let Some(last) = chain_end(textures, i) else { continue };
         let t = textures[last];
@@ -2284,7 +2295,6 @@ fn copied_batch(textures: &[Texture], copied: &[usize]) -> (Vec<Texture>, Vec<Te
             ..t
         });
     }
-    (there, back)
 }
 
 /// A picked entry that waits for nothing (the title waits for the memory's
@@ -2357,10 +2367,9 @@ fn zero_textures(list: &HostList, read: &mut Read) {
         let desc = unsafe { texture.GetDesc() };
         Some(clear_view_ranges(&desc, t.sub))
     }));
-    // The batches live in this thread's scratch across calls: no call
-    // allocates for its clears, the largest a call has needed is kept
-    // ([`BatchScratch`]). A call that copies zeros makes those two batches
-    // anew ([`copied_batch`]).
+    // The batches live in this thread's scratch across calls. After the
+    // largest call has warmed it, clears and copied-zero barriers reuse
+    // their capacity.
     SCRATCH.with(|scratch| {
         let mut scratch = scratch.borrow_mut();
         let scratch = scratch.get_or_insert_with(BatchScratch::new);
@@ -2386,15 +2395,14 @@ fn zero_textures(list: &HostList, read: &mut Read) {
         if !read.copied.is_empty()
             && let Some(zeros) = zero_texels()
         {
-            let (there, back) = copied_batch(&read.textures, &read.copied);
-            if !there.is_empty() {
-                record(&list.list7, &[], &there);
-                for t in &there {
+            copied_batch(&read.textures, &read.copied, &mut scratch.first, &mut scratch.then);
+            if !scratch.first.is_empty() {
+                record(&list.list7, &[], &scratch.first);
+                for t in &scratch.first {
                     // SAFETY: as above.
                     let Some(texture) = (unsafe { ID3D12Resource::from_raw_borrowed(&t.resource) }) else { continue };
                     copy_zeros(&list.list7, texture, t.sub, zeros);
                 }
-                scratch.then.extend(back);
             }
         }
         if !scratch.then.is_empty() {
@@ -2414,9 +2422,9 @@ fn zero_textures(list: &HostList, read: &mut Read) {
     });
 }
 
-// This thread's scratch for [`zeroed_batch`], kept across calls and grown
-// to the largest a call has needed: the batches are cleared and reused, so
-// a call on the recording thread's barrier path allocates nothing.
+// This thread's scratch for zeroed and copied barrier batches, kept across
+// calls and grown to the largest call; after warm-up, the recording path
+// reuses those capacities.
 thread_local! {
     static SCRATCH: std::cell::RefCell<Option<BatchScratch>> = const { std::cell::RefCell::new(None) };
 }
@@ -3121,8 +3129,7 @@ mod coalesce_tests {
             access: [ACCESS_UNORDERED_ACCESS, ACCESS_INDIRECT_ARGUMENT | ACCESS_SHADER_RESOURCE],
         };
         let mut read = Read { kept: vec![raw_indirect, pre_widened], ..Default::default() };
-        read.widen();
-        read.host_access();
+        read.normalize_globals();
         read.coalesce_globals();
         assert_eq!(read.kept, vec![pre_widened]);
     }
@@ -4461,16 +4468,34 @@ mod tests {
     }
 
     #[test]
+    fn normalize_globals_checks_the_widened_access_pair() {
+        let mut read = Read::default();
+        for access in [ACCESS_SHADER_RESOURCE, ACCESS_DEPTH_STENCIL_WRITE] {
+            read.kept.push(Global {
+                sync: [SYNC_ALL, SYNC_EXECUTE_INDIRECT],
+                access: [access, ACCESS_INDIRECT_ARGUMENT],
+            });
+        }
+        read.normalize_globals();
+        assert!(read.kept.iter().all(|g| g.sync == [SYNC_ALL, SYNC_EXECUTE_INDIRECT | SYNC_COMPUTE_SHADING]));
+        assert_eq!(read.kept[0].access, [ACCESS_SHADER_RESOURCE, ACCESS_INDIRECT_ARGUMENT | ACCESS_SHADER_RESOURCE]);
+        assert_eq!(read.kept[1].access, [ACCESS_COMMON; 2]);
+        #[cfg(feature = "diagnostics")]
+        assert_eq!((read.widened, read.any_access), (2, 1));
+    }
+
+    #[test]
     fn host_access_rewrites_depth_stencil_write_to_common_global_barrier() {
         let mut r = Read::default();
         r.take(Global {
             sync: [SYNC_DEPTH_STENCIL, SYNC_ALL],
             access: [ACCESS_DEPTH_STENCIL_WRITE, ACCESS_COMMON],
         });
-        r.host_access();
+        r.normalize_globals();
         assert_eq!(r.kept.len(), 1);
         assert_eq!(r.kept[0].sync, [SYNC_DEPTH_STENCIL, SYNC_ALL]);
         assert_eq!(r.kept[0].access, [ACCESS_COMMON, ACCESS_COMMON]);
+        #[cfg(feature = "diagnostics")]
         assert_eq!(r.any_access, 1);
     }
 
@@ -4977,7 +5002,8 @@ mod tests {
             [LAYOUT_UNDEFINED, LAYOUT_RENDER_TARGET],
         ]);
         assert_eq!(then.iter().map(|t| t.resource as usize).collect::<Vec<_>>(), [0x2000]);
-        let (there, back) = copied_batch(&textures, &[0, 2]);
+        let (mut there, mut back) = (Vec::new(), Vec::new());
+        copied_batch(&textures, &[0, 2], &mut there, &mut back);
         assert_eq!(there.iter().map(|t| t.resource as usize).collect::<Vec<_>>(), [0x2000]);
         assert_eq!(back.len(), 1);
     }
@@ -4994,7 +5020,8 @@ mod tests {
             ranged(0x2000, WHOLE, LAYOUT_UNORDERED_ACCESS, LAYOUT_GENERIC_READ, 0),
             tex(0x1000, 0, LAYOUT_UNDEFINED, LAYOUT_GENERIC_READ, 1),
         ];
-        let (there, back) = copied_batch(&textures, &[0, 2, 4]);
+        let (mut there, mut back) = (Vec::new(), Vec::new());
+        copied_batch(&textures, &[0, 2, 4], &mut there, &mut back);
         assert_eq!((there.len(), back.len()), (1, 1));
         let (there, back) = (there[0], back[0]);
         assert_eq!((there.resource as usize, back.resource as usize), (0x1000, 0x1000));
@@ -5004,6 +5031,42 @@ mod tests {
         assert_eq!((there.flags, back.flags), (0, 0), "the zeros are not discarded");
     }
 
+    /// The copied barriers use the per-thread buffers already warmed by the
+    /// zeroed batch: the before-copy vector is cleared, while restore barriers
+    /// append after the zeroed entries already in the second batch.
+    #[test]
+    fn copied_batches_reuse_scratch_after_warmup() {
+        let textures = [
+            tex(0x1000, 0, LAYOUT_UNDEFINED, LAYOUT_UNORDERED_ACCESS, 1),
+            tex(0x2000, 0, LAYOUT_UNDEFINED, LAYOUT_UNORDERED_ACCESS, 1),
+        ];
+        let restore = tex(0x3000, 0, LAYOUT_UNDEFINED, LAYOUT_SHADER_RESOURCE, 0);
+        let mut scratch = BatchScratch::new();
+
+        scratch.split(textures.len(), 1);
+        scratch.then.push(restore);
+        scratch.first.push(restore);
+        copied_batch(&textures, &[0, 1], &mut scratch.first, &mut scratch.then);
+        assert_eq!(scratch.first.len(), 2);
+        assert_ne!(scratch.first[0].resource as usize, 0x3000);
+        assert_eq!(scratch.then.len(), 3);
+        assert_eq!(scratch.then[0].resource as usize, 0x3000);
+        let first_ptr = scratch.first.as_ptr();
+        let then_ptr = scratch.then.as_ptr();
+        let first_capacity = scratch.first.capacity();
+        let then_capacity = scratch.then.capacity();
+
+        scratch.split(textures.len(), 1);
+        scratch.then.push(restore);
+        scratch.first.push(restore);
+        copied_batch(&textures, &[0, 1], &mut scratch.first, &mut scratch.then);
+        assert_eq!(scratch.then.len(), 3);
+        assert_eq!(scratch.then[0].resource as usize, 0x3000);
+        assert_eq!(scratch.first.as_ptr(), first_ptr);
+        assert_eq!(scratch.then.as_ptr(), then_ptr);
+        assert_eq!(scratch.first.capacity(), first_capacity);
+        assert_eq!(scratch.then.capacity(), then_capacity);
+    }
     /// Zeros wait for the memory's last use where the title's entry waits
     /// for nothing; a wait the title states stays as it is.
     #[test]

@@ -2930,7 +2930,9 @@ impl Module {
             | Op::Extract(..)
             | Op::Gep(..) => Effect::Pure,
             Op::Load(p) => {
-                // A constant table reads the same whatever is stored.
+                // A constant table reads the same whatever is stored. (Not a thread's own
+                // variable, `Module::private_global`: a load after its store reads what was
+                // stored, not what an earlier load read.)
                 let base = match *p {
                     V::Inst(g) => match &self.insts[g as usize].op {
                         Op::Gep(_, base, _) => *base,
@@ -2939,7 +2941,7 @@ impl Module {
                     _ => *p,
                 };
                 match base {
-                    V::Global(g) if self.globals[g as usize].init.is_some() => Effect::Pure,
+                    V::Global(g) if self.globals[g as usize].is_constant_table() => Effect::Pure,
                     _ => Effect::Reads,
                 }
             }
@@ -3327,7 +3329,7 @@ impl Module {
     fn in_constant_table(&self, mut p: V) -> bool {
         for _ in 0..=self.insts.len() {
             match p {
-                V::Global(g) => return self.globals[g as usize].init.is_some(),
+                V::Global(g) => return self.globals[g as usize].is_constant_table(),
                 V::Inst(i) => match &self.insts[i as usize].op {
                     Op::Gep(_, base, _) => p = *base,
                     _ => return false,
@@ -3364,7 +3366,7 @@ impl Module {
         }
         let Some(g) = table else { return false };
         let global = &self.globals[g as usize];
-        if global.init.is_none() {
+        if !global.is_constant_table() {
             return false;
         }
         let mut cur = global.ty;
@@ -5310,10 +5312,32 @@ impl Module {
                 if !reached[b] {
                     continue;
                 }
-                let Some(Term::CondBr(_, t, f)) = self.blocks[b].term else {
+                let Some(Term::CondBr(mut c, mut t, mut f)) = self.blocks[b].term else {
                     continue;
                 };
                 if t != f {
+                    // Backstop for a branch on `xor i1 c, true` made after
+                    // `merge`, which already peels these under FOLD. Branch on
+                    // the plain input and swap edges; successor identities and
+                    // their phi inputs are unchanged.
+                    let original = c;
+                    while let V::Inst(i) = resolve_opt(&repl, c) {
+                        let Op::Bin(Bin::Xor, a, b) = self.insts[i as usize].op else {
+                            break;
+                        };
+                        let (a, b) = (resolve_opt(&repl, a), resolve_opt(&repl, b));
+                        c = match (self.int_k(a), self.int_k(b)) {
+                            (Some((1, 1)), _) => b,
+                            (_, Some((1, 1))) => a,
+                            _ => break,
+                        };
+                        std::mem::swap(&mut t, &mut f);
+                    }
+                    if c != original {
+                        self.blocks[b].term = Some(Term::CondBr(c, t, f));
+                        round = true;
+                        any_changed = true;
+                    }
                     continue;
                 }
                 let mut can_fold = true;
@@ -7328,6 +7352,59 @@ mod tests {
         [r, sum, idx, handle, ann]
     }
 
+    /// [`LICM`] reads a thread's own variable (`Module::private_global`) as memory, not as a
+    /// constant table: the load in a loop that stores to it stays in the loop.
+    #[test]
+    fn licm_keeps_a_threads_own_variable_in_its_loop() {
+        let mut k = kit();
+        let (k0, k1, k8) = (k.m.i32(0), k.m.i32(1), k.m.i32(8));
+        let own = k.m.private_global("own", k0);
+        let (h, x) = (k.m.new_block(), k.m.new_block());
+        k.m.terminate(k.b, Term::Br(h));
+        let now = k.m.load(h, own);
+        let next = k.m.bin(h, Bin::Add, now, k1);
+        k.m.store(h, own, next);
+        let more = k.m.cmp(h, pred::IULT, next, k8);
+        k.m.terminate(h, Term::CondBr(more, h, x));
+        k.m.call(x, k.writes, vec![next, k1]);
+        k.m.terminate(x, Term::Ret);
+
+        k.m.optimise(LICM);
+        let in_loop = |b: usize, want: fn(&Op) -> bool| {
+            k.m.blocks[b].body.iter().filter(|&&id| want(&k.m.insts[id as usize].op)).count()
+        };
+        assert_eq!(
+            in_loop(h, |op| matches!(op, Op::Load(_))),
+            1,
+            "the loop reads the variable on every pass"
+        );
+        assert_eq!(
+            in_loop(h, |op| matches!(op, Op::Store(V::Global(_), _))),
+            1,
+            "the loop writes the variable on every pass"
+        );
+        k.m.write();
+    }
+
+    /// [`LICM`]'s bounds test takes a constant table, never a thread's own variable with the
+    /// same initialiser: hoisting a load of the variable would read a stale value.
+    #[test]
+    fn in_bounds_constant_takes_a_table_not_a_threads_own_variable() {
+        let mut k = kit();
+        let k0 = k.m.i32(0);
+        let i32_ty = k.m.type_of(k0);
+        let table = k.m.constant_global("table", k0);
+        let own = k.m.private_global("own", k0);
+        assert!(
+            k.m.in_bounds_constant(table, i32_ty),
+            "the constant table is in bounds"
+        );
+        assert!(
+            !k.m.in_bounds_constant(own, i32_ty),
+            "the thread's own variable is not a table"
+        );
+    }
+
     #[test]
     fn simplify_cfg_coalesces_chains_dead_diamonds_and_unlocks_cross_block_loads() {
         // 1. Chain `entry -> b1 -> b2` with chained single-pred phis and duplicate
@@ -7530,6 +7607,36 @@ mod tests {
         };
         assert_eq!(inc, &[(v1, k.b), (k0, alt)], "successor phi must rewrite operand and block");
         k.m.write();
+    }
+
+    #[test]
+    fn simplify_cfg_branches_on_plain_conditions() {
+        for twice in [false, true] {
+            let mut k = kit();
+            let zero = k.m.i32(0);
+            let one = k.m.i32(1);
+            let x = k.m.call(k.b, k.reads, vec![zero, zero]);
+            let c = k.m.cmp(k.b, pred::IULT, x, one);
+            let i1 = k.m.int(1);
+            let yes = k.m.int_const(i1, 1);
+            let negated = k.m.bin(k.b, Bin::Xor, c, yes);
+            let branch = if twice { k.m.bin(k.b, Bin::Xor, yes, negated) } else { negated };
+            let t = k.m.new_block();
+            let f = k.m.new_block();
+            k.m.terminate(k.b, Term::CondBr(branch, t, f));
+            k.m.call(t, k.writes, vec![x, one]);
+            k.m.call(f, k.writes, vec![one, x]);
+            k.m.terminate(t, Term::Ret);
+            k.m.terminate(f, Term::Ret);
+
+            assert!(k.m.simplify_cfg(None));
+            let (expected_t, expected_f) = if twice { (t, f) } else { (f, t) };
+            assert!(matches!(k.m.blocks[k.b].term,
+                Some(Term::CondBr(cond, dst_t, dst_f))
+                    if cond == c && dst_t == expected_t && dst_f == expected_f));
+            assert!(!k.m.simplify_cfg(None));
+            k.m.write();
+        }
     }
 
     #[test]
@@ -9763,9 +9870,14 @@ mod tests {
         let ter_i32_ty = k.m.func_ty(i32t, vec![i32t, i32t, i32t, i32t]);
         k.m.ptr(ter_i32_ty);
         let ter_i32 = k.m.function("dx.op.tertiary.i32", ter_i32_ty, Some(Attr::ReadNone), false);
-        let op51 = k.m.i32(51);
-        let ubfe6 = k.m.call(k.b, ter_i32, vec![op51, k6, k4, x]);
-        let ubfe0 = k.m.call(k.b, ter_i32, vec![op51, k0, k4, x]);
+        assert_eq!((super::super::IBFE, super::super::UBFE), (51, 52));
+        let signed = k.m.i32(super::super::IBFE);
+        let unsigned = k.m.i32(super::super::UBFE);
+        let ibfe6 = k.m.call(k.b, ter_i32, vec![signed, k6, k4, x]);
+        let ubfe6 = k.m.call(k.b, ter_i32, vec![unsigned, k6, k4, x]);
+        let ubfe0 = k.m.call(k.b, ter_i32, vec![unsigned, k0, k4, x]);
+        // A negative signed field can produce all ones.
+        assert_eq!(k.m.known_u32_max(ibfe6, 12), u32::MAX);
         let shl24 = k.m.bin(k.b, Bin::Shl, x, k24);
         let shl_lshr = k.m.bin(k.b, Bin::LShr, shl24, k24);
         assert_eq!(k.m.known_u32_max(ubfe6, 12), 63);
