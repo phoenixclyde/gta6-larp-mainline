@@ -1363,6 +1363,165 @@ fn page_share_bits<'a>(members: usize, groups: impl Iterator<Item = &'a [usize]>
     }
     shares
 }
+/// The largest each placed alias-pool heap may be when `LARP_ALIAS_HEAP_MAX_MB`
+/// names a positive number of MiB: unset, empty, `0` or invalid keeps the
+/// pool's heaps whole (one per kind, default OFF). Adapted from vodka-rdna
+/// `c020da70c4` ("split placed alias-pool heaps to <= 512 MiB to prevent WDDM
+/// VRAM spills", GPL-3.0-or-later), which defaulted to 512; here the split is
+/// opt-in so an A/B is one variable.
+fn parse_heap_max_bytes(raw: Option<&str>) -> u64 {
+    let Some(s) = raw.map(str::trim) else { return 0 };
+    match s.parse::<u64>() {
+        Ok(mb) if mb > 0 => mb.saturating_mul(1 << 20).max(PAGE as u64),
+        _ => 0,
+    }
+}
+
+/// Upper bound on each placed alias-pool heap's aligned size
+/// (`LARP_ALIAS_HEAP_MAX_MB`: default unset/0, no splitting; e.g. `512`).
+fn alias_heap_max_bytes() -> u64 {
+    static MAX: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+    *MAX.get_or_init(|| {
+        let bytes = parse_heap_max_bytes(std::env::var("LARP_ALIAS_HEAP_MAX_MB").ok().as_deref());
+        tracing::info!(
+            max_mb = bytes >> 20,
+            "alias pool: max placed heap size (LARP_ALIAS_HEAP_MAX_MB; unset or 0 disables splitting)"
+        );
+        bytes
+    })
+}
+
+/// A member as [`pack_placed`] lays it out.
+struct PlacedItem {
+    size: u64,
+    alignment: u64,
+    kind: usize,
+    address: usize,
+}
+
+/// Packs placed members into one or more heaps per kind, capping each heap's
+/// aligned size to `max_heap_bytes` when non-zero (unless a single member itself
+/// exceeds `max_heap_bytes`, in which case it gets a heap of its own that still
+/// accepts zero-growth aliasing partners). `can_overlap(i, j, overlap)` says
+/// whether members `i` and `j` may share the `overlap` bytes their placements
+/// would overlap by. Returns `(offsets, heap_of, placed, heap_kinds)`: each
+/// member's offset and heap index, each heap's placed ranges, and the kind each
+/// heap holds. Adapted from vodka-rdna `c020da70c4` (GPL-3.0-or-later).
+fn pack_placed<F>(
+    items: &[PlacedItem],
+    kinds_n: usize,
+    max_heap_bytes: u64,
+    can_overlap: F,
+) -> (Vec<u64>, Vec<usize>, Vec<Vec<(u64, u64, usize)>>, Vec<usize>)
+where
+    F: Fn(usize, usize, u64) -> bool,
+{
+    let mut order: Vec<usize> = (0..items.len()).filter(|&i| items[i].size > 0).collect();
+    order.sort_by_key(|&i| (std::cmp::Reverse(items[i].size), items[i].address));
+    let mut offsets = vec![0u64; items.len()];
+    let mut heap_of = vec![0usize; items.len()];
+
+    if max_heap_bytes == 0 {
+        let mut placed: Vec<Vec<(u64, u64, usize)>> = vec![Vec::new(); kinds_n];
+        let mut ends: Vec<Vec<u64>> = vec![vec![0]; kinds_n];
+        let heap_kinds: Vec<usize> = (0..kinds_n).collect();
+        for (i, item) in items.iter().enumerate() {
+            heap_of[i] = item.kind;
+        }
+        for &i in &order {
+            let item = &items[i];
+            let align = item.alignment.max(1);
+            let h = item.kind;
+            let there = &mut placed[h];
+            let at = ends[h]
+                .iter()
+                .map(|&end| end.next_multiple_of(align))
+                .find(|&at| {
+                    let end_at = at + item.size;
+                    there.iter().all(|&(from, to, j)| {
+                        to <= at || from >= end_at || can_overlap(i, j, to.min(end_at) - from.max(at))
+                    })
+                })
+                .unwrap_or(0);
+            offsets[i] = at;
+            heap_of[i] = h;
+            let end_at = at + item.size;
+            there.push((at, end_at, i));
+            let ends = &mut ends[h];
+            if let Err(spot) = ends.binary_search(&end_at) {
+                ends.insert(spot, end_at);
+            }
+        }
+        return (offsets, heap_of, placed, heap_kinds);
+    }
+
+    let mut placed: Vec<Vec<(u64, u64, usize)>> = Vec::new();
+    let mut ends: Vec<Vec<u64>> = Vec::new();
+    let mut heap_kinds: Vec<usize> = Vec::new();
+    let mut heap_tops: Vec<u64> = Vec::new();
+    let mut heap_aligns: Vec<u64> = Vec::new();
+
+    for &i in &order {
+        let item = &items[i];
+        let align = item.alignment.max(1);
+        let mut best: Option<(u64, usize, u64)> = None;
+        for h in 0..placed.len() {
+            if heap_kinds[h] != item.kind {
+                continue;
+            }
+            for &end in &ends[h] {
+                let at = end.next_multiple_of(align);
+                let end_at = at + item.size;
+                let new_top = heap_tops[h].max(end_at);
+                let new_align = heap_aligns[h].max(align);
+                let within_cap = new_top.next_multiple_of(new_align) <= max_heap_bytes
+                    || (end_at <= heap_tops[h] && new_align <= heap_aligns[h]);
+                if !within_cap {
+                    // `ends[h]` is ascending and `new_align` is constant for `(h, item)`,
+                    // so no later offset in this heap can satisfy the cap.
+                    break;
+                }
+                let ok = placed[h].iter().all(|&(from, to, j)| {
+                    to <= at || from >= end_at || can_overlap(i, j, to.min(end_at) - from.max(at))
+                });
+                if ok {
+                    let growth = new_top.saturating_sub(heap_tops[h]);
+                    if best.is_none_or(|(bg, _, _)| growth < bg) {
+                        best = Some((growth, h, at));
+                    }
+                    // Lowest valid offset in heap `h`; later offsets cannot yield less growth.
+                    break;
+                }
+            }
+            if matches!(best, Some((0, _, _))) {
+                break;
+            }
+        }
+        let (h, at) = if let Some((_, h, at)) = best {
+            (h, at)
+        } else {
+            let h = placed.len();
+            placed.push(Vec::new());
+            ends.push(vec![0]);
+            heap_kinds.push(item.kind);
+            heap_tops.push(0);
+            heap_aligns.push(PAGE as u64);
+            (h, 0)
+        };
+        offsets[i] = at;
+        heap_of[i] = h;
+        let end_at = at + item.size;
+        placed[h].push((at, end_at, i));
+        heap_tops[h] = heap_tops[h].max(end_at);
+        heap_aligns[h] = heap_aligns[h].max(align);
+        let ends = &mut ends[h];
+        if let Err(spot) = ends.binary_search(&end_at) {
+            ends.insert(spot, end_at);
+        }
+    }
+    (offsets, heap_of, placed, heap_kinds)
+}
+
 /// The layout of reservation `range`, the pool's `placement`th, for
 /// `members` (module comment).
 fn lay_out(
@@ -1433,42 +1592,29 @@ fn lay_out(
     };
     let words_per_row = ones.len().div_ceil(SHARE_WORD_BITS);
     let share_bits = page_share_bits(ones.len(), by_page.values().map(Vec::as_slice));
-    // Largest first, each at the lowest offset (0, or the end of one
-    // placed) where everything placed that it would overlap shares a page
-    // with it.
-    let mut order: Vec<usize> = (0..ones.len()).collect();
-    order.sort_by_key(|&i| (std::cmp::Reverse(ones[i].size), ones[i].address));
-    let heaps_n = if one_heap { 1 } else { 3 };
-    let mut placed: Vec<Vec<(u64, u64, usize)>> = vec![Vec::new(); heaps_n];
-    let mut ends: Vec<Vec<u64>> = vec![vec![0]; heaps_n];
-    let mut offsets = vec![0u64; ones.len()];
-    for &i in &order {
-        let one = &ones[i];
-        let there = &mut placed[one.heap];
+    // Largest first, each at the lowest offset (0, or the end of one placed)
+    // where everything placed that it would overlap shares a page with it;
+    // with `LARP_ALIAS_HEAP_MAX_MB` set, each kind's members are split across
+    // as many heaps as needed to keep every heap within the cap.
+    let items: Vec<PlacedItem> = ones
+        .iter()
+        .map(|o| PlacedItem { size: o.size, alignment: o.alignment, kind: o.heap, address: o.address })
+        .collect();
+    let kinds_n = if one_heap { 1 } else { 3 };
+    let (offsets, heap_of, placed, heap_kinds) = pack_placed(&items, kinds_n, alias_heap_max_bytes(), |i, j, _| {
         let share_row = &share_bits[i * words_per_row..(i + 1) * words_per_row];
-        let at = ends[one.heap]
-            .iter()
-            .map(|&end| end.next_multiple_of(one.alignment))
-            .find(|&at| {
-                there.iter().all(|&(from, to, j)| {
-                    to <= at
-                        || from >= at + one.size
-                        || (share_row[j / SHARE_WORD_BITS] & (1u64 << (j % SHARE_WORD_BITS))) != 0
-                })
-            })
-            .unwrap_or(0);
-        offsets[i] = at;
-        there.push((at, at + one.size, i));
-        let end = at + one.size;
-        let ends = &mut ends[one.heap];
-        if let Err(spot) = ends.binary_search(&end) {
-            ends.insert(spot, end);
+        (share_row[j / SHARE_WORD_BITS] & (1u64 << (j % SHARE_WORD_BITS))) != 0
+    });
+    let heap_flag = |k: usize| -> D3D12_HEAP_FLAGS {
+        if one_heap {
+            D3D12_HEAP_FLAG_NONE
+        } else {
+            match k {
+                0 => D3D12_HEAP_FLAG_ALLOW_ONLY_RT_DS_TEXTURES,
+                1 => D3D12_HEAP_FLAG_ALLOW_ONLY_NON_RT_DS_TEXTURES,
+                _ => D3D12_HEAP_FLAG_ALLOW_ONLY_BUFFERS,
+            }
         }
-    }
-    let flags: [D3D12_HEAP_FLAGS; 3] = if one_heap {
-        [D3D12_HEAP_FLAG_NONE; 3]
-    } else {
-        [D3D12_HEAP_FLAG_ALLOW_ONLY_RT_DS_TEXTURES, D3D12_HEAP_FLAG_ALLOW_ONLY_NON_RT_DS_TEXTURES, D3D12_HEAP_FLAG_ALLOW_ONLY_BUFFERS]
     };
     let mut heaps: Vec<ID3D12Heap> = Vec::new();
     let mut held = 0u64;
@@ -1479,7 +1625,7 @@ fn lay_out(
             SizeInBytes: top.next_multiple_of(alignment),
             Properties: D3D12_HEAP_PROPERTIES { Type: D3D12_HEAP_TYPE_DEFAULT, ..Default::default() },
             Alignment: alignment,
-            Flags: flags[n],
+            Flags: heap_flag(heap_kinds[n]),
         };
         let mut heap: Option<ID3D12Heap> = None;
         // SAFETY: plain creation.
@@ -1513,7 +1659,7 @@ fn lay_out(
     let places = ones
         .iter()
         .enumerate()
-        .map(|(i, o)| (o.address, Place { heap: o.heap, offset: offsets[i], desc: o.desc }))
+        .map(|(i, o)| (o.address, Place { heap: heap_of[i], offset: offsets[i], desc: o.desc }))
         .collect();
     Ok(Layout { range, placement, heaps, places })
 }
@@ -1717,6 +1863,187 @@ mod page_share_bits_bench {
                 groups.len(),
                 bool_elapsed.as_secs_f64() / bit_elapsed.as_secs_f64(),
             );
+        }
+    }
+}
+
+/// `LARP_ALIAS_HEAP_MAX_MB`: unset, `0`, empty and invalid keep the pool's
+/// heaps whole; a positive number of MiB caps each placed heap's aligned size
+/// (adapted from vodka-rdna `c020da70c4`, GPL-3.0-or-later).
+#[cfg(test)]
+mod split_heap_tests {
+    use super::*;
+
+    const MIB: u64 = 1 << 20;
+
+    #[test]
+    fn parse_heap_max_bytes_is_off_unless_a_positive_number() {
+        assert_eq!(parse_heap_max_bytes(None), 0);
+        assert_eq!(parse_heap_max_bytes(Some("")), 0);
+        assert_eq!(parse_heap_max_bytes(Some(" 0 ")), 0);
+        assert_eq!(parse_heap_max_bytes(Some("abc")), 0);
+        assert_eq!(parse_heap_max_bytes(Some("-12")), 0);
+        assert_eq!(parse_heap_max_bytes(Some("256")), 256 * MIB);
+        assert_eq!(parse_heap_max_bytes(Some(" 512 ")), 512 * MIB);
+        assert_eq!(parse_heap_max_bytes(Some("1")), MIB);
+    }
+
+    #[test]
+    fn split_disabled_keeps_each_kind_in_one_whole_heap() {
+        let items: Vec<PlacedItem> = (0..5)
+            .map(|i| PlacedItem { size: 200 * MIB, alignment: PAGE as u64, kind: i % 3, address: i })
+            .collect();
+        let (offsets, heap_of, placed, heap_kinds) = pack_placed(&items, 3, 0, |_, _, _| false);
+        assert_eq!(placed.len(), 3);
+        assert_eq!(heap_kinds, vec![0, 1, 2]);
+        for (i, item) in items.iter().enumerate() {
+            assert_eq!(heap_of[i], item.kind);
+            assert_eq!(offsets[i] % item.alignment, 0);
+        }
+        for (h, there) in placed.iter().enumerate() {
+            assert!(there.iter().all(|&(_, _, j)| items[j].kind == h));
+            assert!(there.iter().all(|&(_, _, j)| heap_of[j] == h));
+        }
+    }
+
+    #[test]
+    fn disjoint_members_split_across_capped_heaps() {
+        let cap = 512 * MIB;
+        let items: Vec<PlacedItem> = (0..5)
+            .map(|i| PlacedItem { size: 200 * MIB, alignment: PAGE as u64, kind: 0, address: i })
+            .collect();
+        let (_offsets, heap_of, placed, heap_kinds) = pack_placed(&items, 1, cap, |_, _, _| false);
+        assert_eq!(placed.len(), 3);
+        assert_eq!(heap_kinds, vec![0, 0, 0]);
+        for (h, there) in placed.iter().enumerate() {
+            let top = there.iter().map(|p| p.1).max().unwrap_or(0).next_multiple_of(PAGE as u64);
+            assert!(top <= cap, "heap {h} exceeded cap: {top} > {cap}");
+        }
+        assert_eq!(heap_of.iter().copied().collect::<std::collections::HashSet<_>>().len(), 3);
+    }
+
+    #[test]
+    fn sharing_partners_colocate_with_zero_growth() {
+        let cap = 512 * MIB;
+        let items = vec![
+            PlacedItem { size: 300 * MIB, alignment: PAGE as u64, kind: 0, address: 0 },
+            PlacedItem { size: 300 * MIB, alignment: PAGE as u64, kind: 0, address: 1 },
+            PlacedItem { size: 250 * MIB, alignment: PAGE as u64, kind: 0, address: 2 },
+        ];
+        // 0 shares with 2; 1 is disjoint from both.
+        let (_offsets, heap_of, placed, _) =
+            pack_placed(&items, 1, cap, |i, j, _| (i == 0 && j == 2) || (i == 2 && j == 0));
+        assert_eq!(placed.len(), 2);
+        assert_eq!(heap_of[0], heap_of[2], "sharing partner must reuse existing heap with zero growth");
+        assert_ne!(heap_of[0], heap_of[1]);
+    }
+
+    #[test]
+    fn oversized_member_gets_own_heap_and_accepts_zero_growth_partner() {
+        let cap = 512 * MIB;
+        let items = vec![
+            PlacedItem { size: 700 * MIB, alignment: PAGE as u64, kind: 0, address: 0 },
+            PlacedItem { size: 200 * MIB, alignment: PAGE as u64, kind: 0, address: 1 },
+            PlacedItem { size: 200 * MIB, alignment: PAGE as u64, kind: 0, address: 2 },
+        ];
+        // Member 0 exceeds cap; 1 shares with 0 (zero growth); 2 shares with none.
+        let (offsets, heap_of, placed, _) =
+            pack_placed(&items, 1, cap, |i, j, _| (i == 0 && j == 1) || (i == 1 && j == 0));
+        assert_eq!(placed.len(), 2);
+        assert_eq!(heap_of[0], heap_of[1]);
+        assert_eq!(offsets[1], 0);
+        assert_ne!(heap_of[2], heap_of[0]);
+    }
+
+    #[test]
+    fn kinds_never_mix_across_split_heaps() {
+        let cap = 512 * MIB;
+        let items = vec![
+            PlacedItem { size: 300 * MIB, alignment: PAGE as u64, kind: 0, address: 0 },
+            PlacedItem { size: 300 * MIB, alignment: PAGE as u64, kind: 0, address: 1 },
+            PlacedItem { size: 200 * MIB, alignment: PAGE as u64, kind: 1, address: 2 },
+            PlacedItem { size: 200 * MIB, alignment: PAGE as u64, kind: 2, address: 3 },
+        ];
+        let (_offsets, heap_of, placed, heap_kinds) = pack_placed(&items, 3, cap, |_, _, _| false);
+        assert_eq!(placed.len(), 4);
+        for (i, item) in items.iter().enumerate() {
+            assert_eq!(heap_kinds[heap_of[i]], item.kind);
+        }
+        for (h, there) in placed.iter().enumerate() {
+            for &(_, _, j) in there {
+                assert_eq!(items[j].kind, heap_kinds[h]);
+            }
+        }
+    }
+
+    #[test]
+    fn random_split_pools_respect_bounds_alignment_and_disjointness() {
+        let mut seed = 0x9e37_79b9_7f4a_7c15u64;
+        let mut rnd = |n: u64| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed % n
+        };
+        let p = PAGE as u64;
+        for _ in 0..100 {
+            let n = 1 + rnd(40) as usize;
+            let cap = (4 + rnd(20)) * p;
+            let kinds_n = if rnd(2) == 0 { 1 } else { 3 };
+            let mut items = Vec::with_capacity(n);
+            for i in 0..n {
+                let sz = rnd(8) * p;
+                let align = p << rnd(3); // 64 KiB, 128 KiB, 256 KiB
+                let kind = rnd(kinds_n as u64) as usize;
+                items.push(PlacedItem { size: sz, alignment: align, kind, address: i });
+            }
+            let mut shares = vec![vec![false; n]; n];
+            for i in 0..n {
+                for j in i + 1..n {
+                    if rnd(5) == 0 {
+                        shares[i][j] = true;
+                        shares[j][i] = true;
+                    }
+                }
+            }
+            let (offsets, heap_of, placed, heap_kinds) =
+                pack_placed(&items, kinds_n, cap, |i, j, _| shares[i][j]);
+            for i in 0..n {
+                if items[i].size == 0 {
+                    continue;
+                }
+                let h = heap_of[i];
+                assert!(h < placed.len());
+                assert_eq!(heap_kinds[h], items[i].kind);
+                assert_eq!(offsets[i] % items[i].alignment, 0);
+            }
+            for there in &placed {
+                let mut has_oversized = false;
+                let mut top = 0u64;
+                let mut max_align = p;
+                for a in 0..there.len() {
+                    let (fa, ta, ia) = there[a];
+                    top = top.max(ta);
+                    max_align = max_align.max(items[ia].alignment);
+                    if items[ia].size.next_multiple_of(items[ia].alignment.max(p)) > cap {
+                        has_oversized = true;
+                    }
+                    for b in a + 1..there.len() {
+                        let (fb, tb, ib) = there[b];
+                        if fb < ta && fa < tb {
+                            assert!(shares[ia][ib], "disjoint members {ia} and {ib} overlapped in sub-heap");
+                        }
+                    }
+                }
+                if !has_oversized {
+                    assert!(
+                        top.next_multiple_of(max_align) <= cap,
+                        "sub-heap without oversized member exceeded cap: {} > {}",
+                        top.next_multiple_of(max_align),
+                        cap
+                    );
+                }
+            }
         }
     }
 }

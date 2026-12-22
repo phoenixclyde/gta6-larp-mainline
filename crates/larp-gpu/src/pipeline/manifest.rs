@@ -263,6 +263,9 @@ const RUNTIME_ONLY: &[&str] = &[
     "LARP_TITLE_TEXTURES_IN_HEAPS",
     // Alias-pool sharing selects resource backing memory, independent of the PSO description.
     "LARP_ALIAS_SHARE",
+    // Splitting the alias pool's placed heaps (`poolheap` `LARP_ALIAS_HEAP_MAX_MB`)
+    // selects resource backing memory only, independent of the PSO description.
+    "LARP_ALIAS_HEAP_MAX_MB",
     // Copy-list submission strategy only; it changes no pipeline description or translation.
     "LARP_COPY_ENHANCED_BARRIER",
     "LARP_ANTILAG2",
@@ -1551,6 +1554,8 @@ mod tests {
             ("LARP_OPT_RECORD_PRIORITY", "0"),
             ("LARP_ALIAS_SHARE", "0"),
             ("LARP_ALIAS_SHARE", "1"),
+            ("LARP_ALIAS_HEAP_MAX_MB", "0"),
+            ("LARP_ALIAS_HEAP_MAX_MB", "512"),
             ("LARP_COPY_ENHANCED_BARRIER", "0"),
             ("LARP_RELEASE_SHADER_CODE", "0"),
             ("LARP_TITLE_COMPILE_LIMIT", "0"),
@@ -1620,6 +1625,7 @@ mod tests {
             "LARP_FRAME_PACING_2",
             "LARP_TEX_CONSOLIDATE_2",
             "LARP_WINDOW_BARRIER_2",
+            "LARP_ALIAS_HEAP_MAX_MB_2",
             "LARP_SAFE_MODE",
         ] {
             let mut changed = base.clone();
@@ -1748,6 +1754,8 @@ mod tests {
             ("LARP_FRAME_PACING", "1"),
             ("LARP_TEX_CONSOLIDATE", "1"),
             ("LARP_WINDOW_BARRIER", "1"),
+            ("LARP_ALIAS_HEAP_MAX_MB", "512"),
+            ("LARP_ALIAS_HEAP_MAX_MB", "0"),
             ("LARP_SWEEP_SETTLE", "1"),
             ("LARP_INLINE_SMALL_COPIES", "1"),
             ("LARP_UMA_SINGLE_COPY", "1"),
@@ -1985,6 +1993,8 @@ mod tests {
         assert!(!affects_blobs(OsStr::new("LARP_TEX_CONSOLIDATE")));
         assert!(RUNTIME_ONLY.contains(&"LARP_WINDOW_BARRIER"));
         assert!(!affects_blobs(OsStr::new("LARP_WINDOW_BARRIER")));
+        assert!(RUNTIME_ONLY.contains(&"LARP_ALIAS_HEAP_MAX_MB"));
+        assert!(!affects_blobs(OsStr::new("LARP_ALIAS_HEAP_MAX_MB")));
         let inputs = larp_shader::SWITCHES.iter().copied().chain(["LARP_SHADER_REPLACE", "LARP_PIPELINE_BLOBS"]);
         for input in inputs {
             assert!(affects_blobs(OsStr::new(input)), "{input} is left out of the identity");
@@ -2094,6 +2104,18 @@ mod tests {
             let mut tuned = base.clone();
             tuned.env.extend(blob_env([(OsString::from("LARP_WINDOW_BARRIER"), OsString::from(val))].into_iter()));
             let entries = decode(&bytes, &tuned.identity()).expect("LARP_WINDOW_BARRIER invalidated the manifest");
+            assert_eq!(entries.get(&name(1)), Some(&([4u8; SCOPE], name(2))));
+        }
+    }
+
+    #[test]
+    fn alias_heap_max_switch_preserves_the_warm_manifest() {
+        let base = parts();
+        let bytes = encode(&base.identity(), vec![(name(1), [4u8; SCOPE], name(2))]);
+        for val in ["0", "512", "1", "2048"] {
+            let mut tuned = base.clone();
+            tuned.env.extend(blob_env([(OsString::from("LARP_ALIAS_HEAP_MAX_MB"), OsString::from(val))].into_iter()));
+            let entries = decode(&bytes, &tuned.identity()).expect("LARP_ALIAS_HEAP_MAX_MB invalidated the manifest");
             assert_eq!(entries.get(&name(1)), Some(&([4u8; SCOPE], name(2))));
         }
     }
