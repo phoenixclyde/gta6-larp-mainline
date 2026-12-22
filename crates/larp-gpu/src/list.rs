@@ -2489,6 +2489,67 @@ pub(crate) struct CopyLocation {
     footprint: crate::resource::PlacedFootprint,
 }
 
+// ---------------------------------------------------------------------------
+// Hair colour table upload snapshots (#4932, larpcity/larp#3450).
+// Adapted from VODKA `31c12b6f70` + `2d2073bad0` + `67ab19f` (GPL-3.0-or-later);
+// here behind the opt-in switch `LARP_HAIR_TABLES` (`crate::perf_flags::hair_tables`).
+
+/// `D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT`: a copy location describing a
+/// placed footprint (a buffer) rather than a subresource of a texture.
+const COPY_FOOTPRINT: u32 = 1;
+/// The most bytes of a hair colour table upload that are copied at recording;
+/// a larger footprint is not a table's row upload and is not snapshotted.
+const MAX_HAIR_SNAPSHOT_BYTES: u64 = 16 << 20;
+
+/// Result of attempting a recording-thread snapshot for a hair colour table copy.
+pub(super) enum HairSnapshot {
+    /// Not a CPU-backed footprint copy to a known hair colour table.
+    NotApplicable,
+    /// Source bytes captured immediately on the recording thread.
+    Captured(Box<[u8]>),
+    /// A known hair table copy could not be snapshotted safely; do not fall
+    /// back to a racy deferred read of live title memory.
+    Unavailable,
+}
+
+fn snapshot_hair_bytes(data: *const u8, bytes: u64) -> HairSnapshot {
+    let Some(len) = usize::try_from(bytes).ok().filter(|&n| n > 0 && bytes <= MAX_HAIR_SNAPSHOT_BYTES) else {
+        tracing::warn!(bytes, "hair tables: skipping snapshot for invalid or oversized footprint");
+        return HairSnapshot::Unavailable;
+    };
+    let mut snapshot = Vec::new();
+    if snapshot.try_reserve_exact(len).is_err() {
+        tracing::warn!(bytes, "hair tables: out of memory snapshotting hair colour upload; skipping deferred fallback");
+        return HairSnapshot::Unavailable;
+    }
+    snapshot.resize(len, 0);
+    crate::host::fill_at_recording(snapshot.as_mut_ptr(), data, len);
+    HairSnapshot::Captured(snapshot.into_boxed_slice())
+}
+
+/// Snapshot a hair colour table's CPU footprint immediately on the recording
+/// thread so deferred thin-list translation still sees the recorded bytes even
+/// if the title reuses the source buffer before translation or submission.
+///
+/// Adapted from VODKA `2d2073bad0` + `67ab19f` (GPL-3.0-or-later).
+pub(super) fn snapshot_hair_footprint(dst: &CopyLocation, src: &CopyLocation) -> HairSnapshot {
+    if src.kind != COPY_FOOTPRINT
+        || !crate::hairtables::read_at_recording(dst.kind == COPY_FOOTPRINT, dst.resource as usize)
+    {
+        return HairSnapshot::NotApplicable;
+    }
+    let Some(bytes) = src.footprint.bytes() else {
+        return HairSnapshot::Unavailable;
+    };
+    let Some(data) = buffer_range(src.resource, src.footprint.offset, bytes) else {
+        return HairSnapshot::NotApplicable;
+    };
+    if usize::try_from(bytes).is_ok_and(|len| crate::regions::owned(data as usize, len)) {
+        return HairSnapshot::NotApplicable;
+    }
+    snapshot_hair_bytes(data, bytes)
+}
+
 /// Subresource index encoded in `CopyLocation` when `kind == 0`
 /// (`D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX`).
 fn copy_location_subresource(location: &CopyLocation) -> Option<u32> {
@@ -3111,11 +3172,29 @@ extern "system" fn copy_texture_region(
     src: *const CopyLocation,
     source_box: *const [u32; 6],
 ) {
+    copy_texture_region_snapshot(this, dst, x, y, z, src, source_box, None);
+}
+
+/// [`copy_texture_region`], with `snapshot`: the source footprint's bytes
+/// already captured on the recording thread (`crate::list::thin`'s
+/// `COPY_TEXTURE_SNAPSHOT`, a hair colour table's upload). Adapted from VODKA
+/// `2d2073bad0` + `67ab19f` (GPL-3.0-or-later).
+#[allow(clippy::too_many_arguments)]
+pub(super) fn copy_texture_region_snapshot(
+    this: This,
+    dst: *const CopyLocation,
+    x: u32,
+    y: u32,
+    z: u32,
+    src: *const CopyLocation,
+    source_box: *const [u32; 6],
+    snapshot: Option<&[u8]>,
+) {
     let _zone = larp_tracy::zone_fine!("list: copy texture region");
     maybe_cut(this, 1);
     use windows::Win32::Graphics::Direct3D12::{D3D12_BOX, D3D12_TEXTURE_COPY_LOCATION};
     use windows::core::Interface;
-    const FOOTPRINT: u32 = 1;
+    const FOOTPRINT: u32 = COPY_FOOTPRINT;
     // SAFETY: the title passes both locations (null is tolerated).
     let (Some(list), Some(&dst), Some(&src)) = (host_list(this), unsafe { dst.as_ref() }, unsafe {
         src.as_ref()
@@ -3183,7 +3262,21 @@ extern "system" fn copy_texture_region(
             };
             // The list owns this mapped D3D12 upload buffer. Wine can report
             // its address as MEM_FREE, so use the host-upload path.
-            list.defer_fill(staging, data, bytes as usize, crate::host::StepFrom::FillFootprint);
+            if let Some(captured) = snapshot {
+                if captured.len() != bytes as usize {
+                    return;
+                }
+                // SAFETY: `staging` is a live upload allocation of `bytes`
+                // bytes owned by `list`, disjoint from the recording-thread
+                // snapshot.
+                unsafe { std::ptr::copy_nonoverlapping(captured.as_ptr(), staging, captured.len()) };
+            } else if crate::hairtables::read_at_recording(dst.kind == FOOTPRINT, dst.resource as usize) {
+                // The title may reuse the source for next frame's rows before
+                // submission (`LARP_HAIR_TABLES`; snapshot at recording).
+                list.fill_now(staging, data, bytes as usize);
+            } else {
+                list.defer_fill(staging, data, bytes as usize, crate::host::StepFrom::FillFootprint);
+            }
             (buffer, 0)
         };
         from.resource = buffer.as_raw().cast_const().cast();
@@ -7495,5 +7588,35 @@ mod spare_states_tests {
         }
         assert_eq!(pool.states.len(), IDLE_MOST.0);
         assert!(pool.keep(crate::draw::State::default(), 0).is_err());
+    }
+}
+
+#[cfg(test)]
+mod hair_snapshot_tests {
+    use super::{HairSnapshot, snapshot_hair_bytes};
+
+    /// Adapted from VODKA `67ab19f` (GPL-3.0-or-later): the snapshot keeps
+    /// the bytes the source had when the call was recorded.
+    #[test]
+    fn hairtable_snapshot_reads_bytes_before_the_source_is_overwritten() {
+        for len in [1usize, 31, 256, 4096, 8193] {
+            let mut source = vec![0x5au8; len];
+            let snap = snapshot_hair_bytes(source.as_ptr(), len as u64);
+            source.fill(0xee);
+            let HairSnapshot::Captured(bytes) = snap else { panic!("snapshot of {len} bytes was not captured") };
+            assert_eq!(bytes.len(), len);
+            assert!(bytes.iter().all(|&b| b == 0x5a), "{len} bytes kept the source's first contents");
+        }
+    }
+
+    #[test]
+    fn hairtable_snapshot_refuses_an_empty_or_oversized_footprint() {
+        let data = [0u8; 16];
+        assert!(matches!(snapshot_hair_bytes(data.as_ptr(), 0), HairSnapshot::Unavailable));
+        assert!(matches!(
+            snapshot_hair_bytes(data.as_ptr(), super::MAX_HAIR_SNAPSHOT_BYTES + 1),
+            HairSnapshot::Unavailable
+        ));
+        assert!(matches!(snapshot_hair_bytes(data.as_ptr(), u64::MAX), HairSnapshot::Unavailable));
     }
 }

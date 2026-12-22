@@ -5499,6 +5499,20 @@ impl State {
         ready
     }
 
+    /// Remember the two colour textures bound by the hair resolve.
+    /// Adapted from VODKA `31c12b6f70` + `2d2073bad0` (GPL-3.0-or-later).
+    fn note_hair_tables(&self) {
+        if let Some(&Root::Table(first)) = self.compute.first() {
+            crate::hairtables::note_with(|| {
+                crate::hairtables::VIEWS_AT.map(|at| {
+                    let handle = first.checked_add(at)?;
+                    self.heap_of(handle)?;
+                    crate::descriptor::view(handle)
+                })
+            });
+        }
+    }
+
     /// The bound heap holding `handle`.
     fn heap_of(&self, handle: u64) -> Option<&'static crate::descriptor::Heap> {
         self.heaps
@@ -6853,6 +6867,11 @@ impl State {
         if !p.compute {
             once!("dispatch: dropped, with a graphics pipeline");
             return;
+        }
+        // The hair resolve names the two colour tables its uploads are
+        // snapshotted for (`crate::hairtables`; opt-in `LARP_HAIR_TABLES`).
+        if p.hair_resolve() {
+            self.note_hair_tables();
         }
         if !self.bind(list, p, true) {
             list.draw_counts.dropped();
@@ -9695,6 +9714,9 @@ impl State {
                 p.compute, p.mesh, self.topology
             ));
             return Prepare::Dropped;
+        }
+        if kind == DISPATCH && p.hair_resolve() {
+            self.note_hair_tables();
         }
         let len = u64::from(stride) * u64::from(max.max(1));
         let Some(args) = self.memo.find(arguments, len, Asker::Indirect) else {

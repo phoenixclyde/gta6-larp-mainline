@@ -797,6 +797,21 @@ impl HostPipeline {
         made
     }
 
+    /// Whether the hair-colour resolve's record-time upload snapshot applies
+    /// to this pipeline (`crate::hairtables`): its first stage's program is
+    /// one of the eight hair resolves and the opt-in switch
+    /// `LARP_HAIR_TABLES` (`crate::perf_flags::hair_tables`) is on. Off, a
+    /// pipeline is never classified as the resolve and nothing is noted.
+    /// Adapted from VODKA `31c12b6f70` (`indirect::PipelineFlags::hair_resolve`,
+    /// GPL-3.0-or-later), asked here of the first stage's hash.
+    #[inline]
+    pub(crate) fn hair_resolve(&self) -> bool {
+        crate::hairtables::is_resolve(
+            self.stages.first().map(|s| s.shader.hash.as_str()).into_iter(),
+            crate::perf_flags::hair_tables,
+        )
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn make_on(
         device: &ID3D12Device,

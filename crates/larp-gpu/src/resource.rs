@@ -3317,6 +3317,10 @@ impl Drop for Resource {
         // Retire staged views before taking the host copy: kept views hold a
         // host resource clone that must drop first.
         crate::descriptor::forget(std::ptr::from_ref::<Resource>(self) as usize);
+        // The hair resolve must not keep taking this object's address for a
+        // colour table once the title released it (`crate::hairtables`).
+        // Adapted from VODKA `31c12b6f70` + `2d2073bad0` (GPL-3.0-or-later).
+        crate::hairtables::forget(std::ptr::from_ref::<Resource>(self) as usize);
         // A submission that already took the first copy owns its source.
         // A later submission must not start another copy as the host retires.
         crate::copyback::buffers::forget(std::ptr::from_ref::<Resource>(self) as usize);
@@ -6152,6 +6156,35 @@ mod held_texture_tests {
         assert!(!textures().contains(&key));
         assert!(!listed());
         assert_eq!(heap_release(caller), 0);
+    }
+
+    /// The hair resolve's colour tables are forgotten at the texture
+    /// object's drop (its last release), so a new object at the same address
+    /// is not taken for a table until a resolve names it again (`crate::hairtables`).
+    /// Adapted from VODKA `31c12b6f70` + `2d2073bad0` (GPL-3.0-or-later).
+    #[test]
+    fn hairtables_forget_on_final_texture_release() {
+        let _alone = alone();
+        let heap = heap();
+        let this = title_texture(heap, 64);
+        let at = this as usize;
+        // The process-wide tables see other tests' resources drop on other
+        // threads: a release between lookup and publish skips the name
+        // (`Tables::note_with`), so name it again if that happened.
+        let noted = || {
+            for _ in 0..8 {
+                crate::hairtables::note_with(|| [Some(crate::descriptor::View::Shader(at, None)), None]);
+                if crate::hairtables::read_at_recording(false, at) {
+                    return true;
+                }
+            }
+            false
+        };
+        assert!(noted(), "the resolve names it: a table until released");
+        assert!(!crate::hairtables::read_at_recording(true, at), "a footprint destination is never a table");
+        assert_eq!(resource_release(this), 0, "the last release drops the object");
+        assert!(!crate::hairtables::read_at_recording(false, at), "forgotten by the drop");
+        assert_eq!(heap_release(heap), 0);
     }
 
     /// The order the aliasing rules ask for: a texture is out of the tables

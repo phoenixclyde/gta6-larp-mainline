@@ -282,6 +282,10 @@ const RUNTIME_ONLY: &[&str] = &[
     // a host texture lives in; no pipeline's description or translation
     // follows from it.
     "LARP_TEX_CONSOLIDATE",
+    // Snapshotting hair colour-table uploads at recording (`hairtables`): when
+    // a known table's copy bytes are read (at recording instead of at
+    // submission); it touches no pipeline description or shader translation.
+    "LARP_HAIR_TABLES",
     // The barrier ahead of the distant window mask's indirect draw (`barriers`
     // `window_fence_enabled`): ordering only; no pipeline's description or
     // translation follows from it.
@@ -1540,6 +1544,8 @@ mod tests {
             ("LARP_FRAME_PACING", "1"),
             ("LARP_TEX_CONSOLIDATE", "0"),
             ("LARP_TEX_CONSOLIDATE", "1"),
+            ("LARP_HAIR_TABLES", "0"),
+            ("LARP_HAIR_TABLES", "1"),
             ("LARP_WINDOW_BARRIER", "0"),
             ("LARP_WINDOW_BARRIER", "1"),
             ("LARP_TRACY_FINE", "1"),
@@ -1624,6 +1630,7 @@ mod tests {
             "LARP_VRAM_RESERVE_2",
             "LARP_FRAME_PACING_2",
             "LARP_TEX_CONSOLIDATE_2",
+            "LARP_HAIR_TABLES_2",
             "LARP_WINDOW_BARRIER_2",
             "LARP_ALIAS_HEAP_MAX_MB_2",
             "LARP_SAFE_MODE",
@@ -1753,6 +1760,7 @@ mod tests {
             ("LARP_EVEN_PACING", "1"),
             ("LARP_FRAME_PACING", "1"),
             ("LARP_TEX_CONSOLIDATE", "1"),
+            ("LARP_HAIR_TABLES", "1"),
             ("LARP_WINDOW_BARRIER", "1"),
             ("LARP_ALIAS_HEAP_MAX_MB", "512"),
             ("LARP_ALIAS_HEAP_MAX_MB", "0"),
@@ -1991,6 +1999,8 @@ mod tests {
         assert!(!affects_blobs(OsStr::new("LARP_FRAME_PACING")));
         assert!(RUNTIME_ONLY.contains(&"LARP_TEX_CONSOLIDATE"));
         assert!(!affects_blobs(OsStr::new("LARP_TEX_CONSOLIDATE")));
+        assert!(RUNTIME_ONLY.contains(&"LARP_HAIR_TABLES"));
+        assert!(!affects_blobs(OsStr::new("LARP_HAIR_TABLES")));
         assert!(RUNTIME_ONLY.contains(&"LARP_WINDOW_BARRIER"));
         assert!(!affects_blobs(OsStr::new("LARP_WINDOW_BARRIER")));
         assert!(RUNTIME_ONLY.contains(&"LARP_ALIAS_HEAP_MAX_MB"));

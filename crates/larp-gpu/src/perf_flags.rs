@@ -1,8 +1,8 @@
 //! Environment-variable feature flags for GPU CPU-overhead optimizations.
 //! Most flags default ON (`<FLAG>=0` or `<FLAG>=off` disables them for A/B
 //! testing without rebuilding); `LARP_OPT_DRAW_BIND`, `LARP_OPT_RECORD_PRIORITY`,
-//! `LARP_UPLOAD_SINGLEFLIGHT` and `LARP_TEX_CONSOLIDATE` are opt-in and
-//! default OFF.
+//! `LARP_UPLOAD_SINGLEFLIGHT`, `LARP_TEX_CONSOLIDATE` and `LARP_HAIR_TABLES`
+//! are opt-in and default OFF.
 
 use std::sync::OnceLock;
 
@@ -128,6 +128,27 @@ pub(crate) fn consolidate_textures() -> bool {
 /// Parses `LARP_TEX_CONSOLIDATE`: an on word enables, anything else (or unset) keeps it off.
 fn consolidate_textures_value(value: Option<&std::ffi::OsStr>) -> bool {
     larp_core::switch::asked_in("LARP_TEX_CONSOLIDATE", value).unwrap_or(false)
+}
+
+/// Whether hair colour-table uploads are snapshotted at recording
+/// (`crate::hairtables`, `crate::list`, `crate::list::thin`, `crate::draw`):
+/// `LARP_HAIR_TABLES=1`/`on`/`true`/`yes` enables it, anything else or unset
+/// keeps it off. Opt-in, default OFF, so an A/B run is one variable. Adapted
+/// from VODKA `31c12b6f70` + `2d2073bad0` + `67ab19f` (GPL-3.0-or-later),
+/// whose fix is always on.
+#[inline]
+pub(crate) fn hair_tables() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = hair_tables_value(std::env::var_os("LARP_HAIR_TABLES").as_deref());
+        tracing::info!(on, "perf: hair colour table recording snapshot (LARP_HAIR_TABLES)");
+        on
+    })
+}
+
+/// Parses `LARP_HAIR_TABLES`: an on word enables, anything else (or unset) keeps it off.
+fn hair_tables_value(value: Option<&std::ffi::OsStr>) -> bool {
+    larp_core::switch::asked_in("LARP_HAIR_TABLES", value).unwrap_or(false)
 }
 
 /// `LARP_OPT_RECORD_PRIORITY` (opt-in, unlike the flags above): 1 (`1` or
@@ -277,6 +298,33 @@ mod tests {
         ] {
             assert_eq!(
                 consolidate_textures_value(value.map(OsStr::new)),
+                expected,
+                "{value:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn hair_tables_is_opt_in_and_defaults_off() {
+        use super::hair_tables_value;
+
+        for (value, expected) in [
+            (None, false),
+            (Some(""), false),
+            (Some("0"), false),
+            (Some("off"), false),
+            (Some("false"), false),
+            (Some("no"), false),
+            (Some("2"), false),
+            (Some("garbage"), false),
+            (Some("1"), true),
+            (Some(" on "), true),
+            (Some("on"), true),
+            (Some("TRUE"), true),
+            (Some("yes"), true),
+        ] {
+            assert_eq!(
+                hair_tables_value(value.map(OsStr::new)),
                 expected,
                 "{value:?}"
             );
