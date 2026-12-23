@@ -6189,6 +6189,29 @@ pub(super) fn host_is_amd() -> bool {
     HOST_IS_AMD.load(std::sync::atomic::Ordering::Relaxed)
 }
 
+static HOST_AMD_RDNA4: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Tells the translator whether the host GPU is AMD RDNA 4 (GFX12: RX 9000
+/// series), for the default that keeps a pixel program's discarded lanes going
+/// until export without reading the live mask (`super::NoLiveQuads`).
+/// Adapted from VictoryX-dev/Revive 629f4dd08f (GPL-3.0-or-later).
+pub fn set_host_amd_rdna4(on: bool) {
+    HOST_AMD_RDNA4.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Whether PCI device ID `device` (on AMD `VendorId == 0x1002`) is RDNA 4
+/// (GFX12: Navi 48 `0x7550..=0x755F`, Navi 44 `0x7590..=0x759F`).
+/// Ported from `VGLALALA/vodka-rdna` (`c9d5ed1f`, GPL-3.0-or-later); via
+/// VictoryX-dev/Revive 629f4dd08f (GPL-3.0-or-later).
+pub fn rdna4_device(device: u32) -> bool {
+    matches!(device, 0x7550..=0x755F | 0x7590..=0x759F)
+}
+
+/// Whether [`set_host_amd_rdna4`] said the host GPU is AMD RDNA 4 (GFX12).
+pub fn host_amd_rdna4() -> bool {
+    HOST_AMD_RDNA4.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 static HOST_IS_INTEL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// Tells the translator whether the host GPU is Intel (`VendorId == 0x8086`), for the one
@@ -6972,6 +6995,16 @@ thread_local! {
     static LANE_PAIRS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// See [`with_quad_mask`].
     static QUAD_MASK: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// See [`with_kills_going_on`].
+    static KILLS_GO_ON: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Keep neighbours available for derivatives until the pixel export discards
+/// the killed lanes. Avoid reading the quad's live mask on the AMD driver.
+/// Adapted from VictoryX-dev/Revive 629f4dd08f (GPL-3.0-or-later), after
+/// lalatarkas, VGLALALA/vodka-rdna #11 (larp #3535, GPL-3.0-or-later).
+pub(super) fn with_kills_going_on<R>(f: impl FnOnce() -> R) -> R {
+    crate::scope::with_cell(&KILLS_GO_ON, true, f)
 }
 
 /// Runs `f` with pixel programs lowered as their quad mask variant
@@ -12664,9 +12697,14 @@ impl<'a> Lower<'a> {
         if !self.s.pixel || at != Some(self.cur_ir) {
             return Ok(t);
         }
-        let whole = self.quad_whole.get_or_insert_with(|| quad_blocks(self.x.st));
+        // A divergent branch already keeps every helper through export. Use
+        // the same path for a whole quad when its mask cannot be read safely.
+        // Adapted from VictoryX-dev/Revive 629f4dd08f (GPL-3.0-or-later).
+        let together = !KILLS_GO_ON.get()
+            && self.quad_whole.get_or_insert_with(|| quad_blocks(self.x.st))
+                .as_ref().is_some_and(|w| w[self.cur_ir]);
         let live = self.x.st.masks.get(&v).copied();
-        let (true, Some(live)) = (whole.as_ref().is_some_and(|w| w[self.cur_ir]), live) else {
+        let (true, Some(live)) = (together, live) else {
             if self.quad_live_on.insert(v) {
                 LIVE_QUADS.with(|n| n.set([n.get()[0], n.get()[1] + 1]));
             }
@@ -26226,6 +26264,7 @@ mod walked_tests {
 #[cfg(test)]
 mod panic_restore_tests {
     use super::*;
+    use std::panic::{catch_unwind, panic_any};
 
     fn unwinds(f: impl FnOnce()) {
         assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).is_err());
@@ -26255,6 +26294,9 @@ mod panic_restore_tests {
         unwinds(|| with_quad_mask(|| panic!("quad mask")));
         assert!(!QUAD_MASK.get());
 
+        unwinds(|| with_kills_going_on(|| panic!("kills going on")));
+        assert!(!KILLS_GO_ON.get());
+
         unwinds(|| with_lane_pairs(|| panic!("lane pairs")));
         assert!(!LANE_PAIRS.get());
 
@@ -26270,6 +26312,38 @@ mod panic_restore_tests {
             assert!(made_on());
         });
         assert!(!made_on());
+    }
+
+    /// Adapted from VictoryX-dev/Revive 629f4dd08f (GPL-3.0-or-later).
+    #[test]
+    fn continued_kills_do_not_leak_into_the_next_translation() {
+        assert!(!KILLS_GO_ON.get());
+        with_kills_going_on(|| {
+            assert!(KILLS_GO_ON.get());
+            with_kills_going_on(|| assert!(KILLS_GO_ON.get()));
+            assert!(KILLS_GO_ON.get());
+        });
+        assert!(!KILLS_GO_ON.get());
+        let failed = catch_unwind(|| with_kills_going_on(|| panic_any(KILLS_GO_ON.get())));
+        assert_eq!(failed.unwrap_err().downcast_ref::<bool>(), Some(&true));
+        assert!(!KILLS_GO_ON.get());
+    }
+}
+
+#[cfg(test)]
+mod rdna4_host_tests {
+    use super::rdna4_device;
+
+    /// RDNA 4 PCI device ID ranges (Navi 48 `0x7550..=0x755F`, Navi 44 `0x7590..=0x759F`).
+    /// Adapted from VictoryX-dev/Revive 629f4dd08f (GPL-3.0-or-later).
+    #[test]
+    fn rdna4_device_ids_are_navi_48_and_navi_44() {
+        for id in [0x7550, 0x7551, 0x755F, 0x7590, 0x759F] {
+            assert!(rdna4_device(id), "{id:#x} should be RDNA 4");
+        }
+        for id in [0x754F, 0x7560, 0x758F, 0x75A0, 0x744C, 0x73BF, 0x2684] {
+            assert!(!rdna4_device(id), "{id:#x} should not be RDNA 4");
+        }
     }
 }
 

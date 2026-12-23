@@ -6824,9 +6824,16 @@ fn create() -> windows::core::Result<Host> {
             );
             tracing::info!(ok = set.is_ok(), "host device: the runtime's background shader work is off (LARP_D3D12_BACKGROUND)");
         }
+        // Native AMD RDNA 4 (Navi 48 `0x7550..=0x755F`, Navi 44 `0x7590..=0x759F`) keeps
+        // discarded pixels' quad partners until export by default (`LARP_NO_LIVE_QUADS`):
+        // the translator's policy reads this fact before `no_live_quads_key` below.
+        // Adapted from VictoryX-dev/Revive 629f4dd08f (GPL-3.0-or-later).
+        let is_rdna4 = is_amd && desc.as_ref().is_some_and(|d| larp_shader::emit::rdna4_device(d.DeviceId));
         larp_shader::emit::set_host_amd(is_amd);
+        larp_shader::emit::set_host_amd_rdna4(is_rdna4);
         if is_amd {
             tracing::info!(
+                rdna4 = is_rdna4,
                 bvh_fences = larp_shader::emit::bvh_fences_enabled(),
                 heap_first_lane = larp_shader::emit::heap_first_lane_enabled(),
                 committed_guard = larp_shader::emit::intel_forms() & larp_shader::emit::INTEL_COMMITTED_GUARD != 0,
@@ -6839,10 +6846,17 @@ fn create() -> windows::core::Result<Host> {
             );
         }
         if let Some(programs) = larp_shader::emit::no_live_quads_key() {
-            tracing::info!(
-                programs,
-                "shader translation: killed pixels leave at the kill, not with their quad (LARP_NO_LIVE_QUADS; 0 turns it off)"
-            );
+            if programs.starts_with("rdna4-export-except:") {
+                tracing::info!(
+                    programs,
+                    "shader translation: RDNA 4 helpers stay until export except for unsafe programs (LARP_NO_LIVE_QUADS=all restores early exit)"
+                );
+            } else {
+                tracing::info!(
+                    programs,
+                    "shader translation: killed pixels leave at the kill, not with their quad (LARP_NO_LIVE_QUADS; 0 turns it off)"
+                );
+            }
         }
         let unread = larp_shader::emit::no_live_quads_unread();
         if !unread.is_empty() {
