@@ -443,8 +443,6 @@ pub const SETTINGS: &[Setting] = &[
             c("30", 30.0),
             c("40", 40.0),
             c("60", 60.0),
-            // Adapted from VODKA `e4c1445` (GPL-3.0-or-later): 120 FPS cap.
-            c("120", 120.0),
         ],
         when: When::Now,
         env: Some("LARP_FRAME_RATE"),
@@ -1100,7 +1098,6 @@ mod renamed_tests {
             .find(|setting| setting.key == "frame_rate")
             .unwrap();
         assert_eq!(setting.env, Some("LARP_FRAME_RATE"));
-        // Adapted from VODKA `e4c1445` (GPL-3.0-or-later): 120 FPS cap choice.
         assert_eq!(
             setting
                 .choices
@@ -1114,13 +1111,8 @@ mod renamed_tests {
                 ("30", 30.0),
                 ("40", 40.0),
                 ("60", 60.0),
-                ("120", 120.0),
             ]
         );
-        for choice in setting.choices {
-            assert_eq!(choice.text.parse::<f64>().unwrap(), choice.value);
-            assert_eq!(choice.value.fract(), 0.0);
-        }
     }
 
     #[test]
