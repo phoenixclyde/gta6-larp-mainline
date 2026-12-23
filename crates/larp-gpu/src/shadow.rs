@@ -2676,13 +2676,11 @@ fn let_go_idle_from<T: SweepCopy, F: Fn(&T) -> bool>(
     retire: impl FnOnce(Vec<Arc<T>>),
 ) {
     // Skip memory queries on an empty sweep and keep them outside the map lock.
-    // Registered buffers also add weak entries to CARDED, so keep pruning it
-    // even when there are no loose windows to check.
-    // Adapted from VODKA `4f04a5e6` (GPL-3.0-or-later).
-    if !loose.lock().unwrap_or_else(|e| e.into_inner()).is_empty() {
-        let idle = prepare();
-        shed_loose_from(loose, u64::MAX, |s| idle(s).then_some(0), |_| Some(1), |_, _| {}, retire);
+    if loose.lock().unwrap_or_else(|e| e.into_inner()).is_empty() {
+        return;
     }
+    let idle = prepare();
+    shed_loose_from(loose, u64::MAX, |s| idle(s).then_some(0), |_| Some(1), |_, _| {}, retire);
     // Even a sweep with no evictions may find dead entries skipped by card_dirty.
     if let Ok(mut carded) = carded.try_lock() {
         carded.retain(|weak| weak.strong_count() > 0);
@@ -9236,23 +9234,17 @@ mod carded_tests {
         }
     }
 
-    /// Adapted from VODKA `4f04a5e6` (GPL-3.0-or-later).
     #[test]
-    fn let_go_idle_empty_skips_memory_queries_and_prunes_dead_cards() {
+    fn let_go_idle_empty_skips_memory_queries_and_retirement() {
         let loose = Mutex::new(BTreeMap::<_, Arc<MockCard>>::new());
-        let live = Arc::new(MockCard::default());
-        let dead = Arc::new(MockCard::default());
-        let carded = Mutex::new(vec![Arc::downgrade(&dead), Arc::downgrade(&live)]);
-        drop(dead);
+        let carded = Mutex::new(Vec::new());
         let mut queried = false;
         let_go_idle_from(&loose, &carded, || {
             queried = true;
             |_| true
         }, |_| panic!("empty sweep retired a window"));
         assert!(!queried);
-        let cards = carded.lock().unwrap();
-        assert_eq!(cards.len(), 1);
-        assert!(cards[0].ptr_eq(&Arc::downgrade(&live)));
+        assert!(carded.lock().unwrap().is_empty());
     }
 
     #[test]

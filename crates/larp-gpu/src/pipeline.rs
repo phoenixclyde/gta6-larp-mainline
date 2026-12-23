@@ -1015,31 +1015,6 @@ pub(crate) fn quad_pipeline<'a>(this: This) -> Option<&'a host::HostPipeline> {
     make::ready(p.quad.get_or_init(|| make::shared(make::Pending::quad_of(&p.host))))
 }
 
-/// Where the quad mask variant of a title pipeline stands
-/// ([`quad_pipeline`]).
-///
-/// Adapted from VODKA `da0e088` (GPL-3.0-or-later).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum QuadVariant {
-    /// A draw asked for it and it is still being made.
-    Pending,
-    Ready,
-    /// It cannot be made, or no draw has asked for it: nothing to wait for.
-    Unavailable,
-}
-
-/// Where the quad mask variant of a title pipeline stands, without asking for
-/// it: a caller that waits for it must have asked ([`quad_pipeline`]).
-/// Every variant asked for ends ready or unavailable ([`make::Pending::make`]).
-///
-/// Adapted from VODKA `da0e088` (GPL-3.0-or-later).
-pub(crate) fn quad_variant(this: This) -> QuadVariant {
-    if this.is_null() {
-        return QuadVariant::Unavailable;
-    }
-    pipeline(this).quad.get().map_or(QuadVariant::Unavailable, |p| p.quad_variant())
-}
-
 /// Host pipelines queued and not made yet.
 pub(crate) fn making() -> u64 {
     make::waiting()

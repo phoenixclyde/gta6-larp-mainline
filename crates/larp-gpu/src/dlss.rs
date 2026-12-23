@@ -305,12 +305,6 @@ pub fn resetting() {
     OWN_TAKEN.store(OWN_SCALE.load(Relaxed), Relaxed);
     let asked = asked_for();
     let was = TAKEN.swap(asked, Relaxed);
-    // The low word is the resolved scale. A backend change at the same
-    // scale can reuse the existing depth and motion targets.
-    // Adapted from VODKA `be189905` (GPL-3.0-or-later).
-    if was != NOT_TAKEN && was as u32 != asked as u32 {
-        crate::dlssfg::scale_changed();
-    }
     crate::rr::on_upscaler_changed();
     if was != asked {
         tracing::info!(
