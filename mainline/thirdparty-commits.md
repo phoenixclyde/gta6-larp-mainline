@@ -1,532 +1,134 @@
 # Third-party commits — new code commits to triage (auto-generated)
 
-Generated: **2026-12-22T07:35:07Z** by `mainline/scripts/thirdparty_watch.py` (GitHub Actions `mainline-upstream-watch`). Do not edit by hand.
+Generated: **2026-12-23T07:16:57Z** by `mainline/scripts/thirdparty_watch.py` (GitHub Actions `mainline-upstream-watch`). Do not edit by hand.
 
 Triage: for each commit decide whether our tree already has the equivalent; if not, add a `BACKPORTS.md` entry (source repo + SHA, target files, risk, one-variable test car). Rule: GPL-compatible + attribution + one commit + one car per change.
 
-## skuza-oss/vodka — 339 new code commit(s) (compare-paged)
+## JaxeMaster/Jaxe — 91 new code commit(s) (compare)
 
-- `e9debac0d3` 2026-12-22 04:53 [hle] fix(input): keep keyboard and mouse on past a bad bindings line, and reclaim the mouse from an overlay that unregistered it (#5182, #4069, credit @j5b  _(files: crates/larp-hle/src/modules/gameinput/mnk.rs, crates/larp-hle/src/mouselook.rs)_
-- `f00685be4f` 2026-12-22 04:53 [core] fix(gpu,rt): free mismatched view slots and idle Ray Reconstruction guides, and keep reflections whole after Ultra GI (#5222, #5238, #5189, #5188, #51  _(files: apps/larp/src/hooks.rs, apps/larp/src/run.rs, crates/larp-game/src/hooks.rs, crates/larp-game/src/lib.rs …)_
-- `951d0324ec` 2026-12-22 04:21 [core] feat(settings): add texture sharpness, 16x anisotropic filtering, full-detail reflections and the INT8 suggestion  _(files: apps/larp/src/evidence/settings.rs, apps/larp/src/gi_ultra.rs, apps/larp/src/run.rs, apps/larp/src/translate/prepare.rs …)_
-- `a7faaf53e3` 2026-12-22 04:21 [gpu] feat(rr): guide Ray Reconstruction with the water's surface and split the DLSS model by card  _(files: crates/larp-gpu/src/dlss.rs, crates/larp-gpu/src/draw.rs, crates/larp-gpu/src/indirect.rs, crates/larp-gpu/src/overlay/advisor.rs …)_
-- `7de8424a4d` 2026-12-22 04:21 [other] fix(subrender): give each lighting part its own shared-table gate, ending night glass flicker (#5123, credit @Baboi2)  _(files: apps/larp/src/hooks.rs, apps/larp/src/subrender.rs)_
-- `fd610c0df0` 2026-12-22 04:21 [hle] fix(dstorage): keep the plain-zlib disk store off by default on every PC (#4993)  _(files: crates/larp-hle/src/modules/dstorage/store.rs)_
-- `ff08ad6097` 2026-12-22 04:21 [hle] fix(input): take raw mouse input back after an overlay lets go (#4069, credit @Gaetarra; #4921)  _(files: crates/larp-hle/src/mouselook.rs)_
-- `6cf71f2cde` 2026-12-21 20:28 [other] chore(release): bump version to 0.9.0 and finalize changelog and credits  _(files: apps/larp/Cargo.toml)_
-- `ed4f9fb65f` 2026-12-21 20:28 [gpu] fix(runtime,overlay,input,ultrawide): port verified stability and UX fixes (#5165, #5092, #4944, #4929, #4949)  _(files: crates/larp-gpu/src/pipeline/blobs.rs, crates/larp-hle/src/modules/gameinput/mnk.rs, crates/larp-hle/src/settings.rs, crates/larp-hle/src/settings/file.rs …)_
-- `7e9185a38f` 2026-12-21 20:28 [gpu] fix(gpu): skip heap-pass waits when stamp already completed (#5121, credit @Ibn-batutta)  _(files: crates/larp-gpu/src/draw.rs)_
-- `8bb6d8963f` 2026-12-21 20:28 [hle] fix(dstorage): disable plain-zlib disk store by default on 16 GiB or smaller hosts (#4993)  _(files: crates/larp-hle/src/modules/dstorage/store.rs)_
-- `aaca4bfe74` 2026-12-21 20:28 [gpu] fix(gpu): suspend adaptive flip pacing and VSync holds during effective Frame Generation (#4946, #4954)  _(files: crates/larp-gpu/src/frame.rs)_
-- `5ce4f54124` 2026-12-21 18:17 [other] chore(release): bump version to 0.9.0-rc.5 and update changelog  _(files: apps/larp/Cargo.toml)_
-- `7ed0c86668` 2026-12-21 17:29 [gpu] fix(stability): add frame-batch recovery telemetry/switches and <=16 GiB zlib cap guard (#4993)  _(files: apps/larp/src/batch_contexts.rs, crates/larp-gpu/src/host.rs, crates/larp-gpu/src/pipeline/manifest.rs, crates/larp-hle/src/modules/dstorage/store.rs …)_
-- `efeaa2a534` 2026-12-21 17:12 [gpu] fix(gpu): keep Frame Generation burst headroom out of kept-mip trim budget (#4993)  _(files: crates/larp-gpu/src/cardmem.rs, crates/larp-gpu/src/mips.rs)_
-- `6fb8ae4459` 2026-12-21 17:09 [gpu] fix(gpu): distinguish unavailable Reflex Auto driver readings from 0% share (#5093, credit @hodenbaer)  _(files: crates/larp-gpu/src/reflex.rs)_
-- `e68a3cedc1` 2026-12-21 17:09 [gpu] fix(overlay): stop repeating dismissed memory warnings in compact F9 (#5051, #4975, credit @rdj415)  _(files: crates/larp-gpu/src/overlay/advisor.rs, crates/larp-gpu/src/overlay/perf.rs)_
-- `759ffd0a44` 2026-12-21 17:09 [gpu] fix(pipeline): reuse warm manifests across overlay presentation changes (#5057, credit @Ibn-batutta)  _(files: crates/larp-gpu/src/pipeline/manifest.rs)_
-- `8f6d27d95d` 2026-12-21 17:09 [hle] fix(hle): reject null queue handle in XTaskQueueGetPort (#5061, credit @Nik1313132)  _(files: crates/larp-hle/src/modules/xasync.rs)_
-- `b968b0ac01` 2026-12-21 17:06 [gpu] fix(gpu): probe unmapped NVIDIA DXCache files on repeat launches with low-RAM guard and startup_hold (#4984, credit @fromthemoonx)  _(files: crates/larp-gpu/src/drivercache.rs, crates/larp-gpu/src/pipeline/make.rs)_
-- `2c10381612` 2026-12-21 09:20 [other] chore(release): bump version to 0.9.0-rc.4 and update changelog  _(files: apps/larp/Cargo.toml)_
-- `d3f3e83000` 2026-12-21 09:20 [gpu] fix(gpu): scope RDNA 2 RT post-build staging and zero staging prefix (#4979)  _(files: crates/larp-gpu/src/pipeline/manifest.rs, crates/larp-gpu/src/rt.rs, crates/larp-gpu/src/vendor.rs)_
-- `50a5827881` 2026-12-21 09:15 [gpu] test: fix CRLF source checks and rain disabled-tracing test race (#4966, credit @fromthemoonx)  _(files: apps/larp/src/rain.rs, crates/larp-gpu/src/barriers.rs, crates/larp-gpu/src/framewarp.rs)_
-- `0a38d9b1b2` 2026-12-21 09:03 [gpu] fix(gpu): warm indirect clamp pipeline in bounded startup hold for multi-file NVIDIA caches (#4984, credit @fromthemoonx)  _(files: crates/larp-gpu/src/drivercache.rs, crates/larp-gpu/src/pipeline/make.rs)_
-- `1cc6e72cc9` 2026-12-21 08:09 [gpu] perf(gpu): add inline card-copy counters, O(1) prelude scaling test, and smoke baseline  _(files: crates/larp-gpu/src/draw.rs, crates/larp-gpu/src/host.rs)_
-- `b0c053da7b` 2026-12-21 07:26 [other] chore(release): bump version to 0.9.0-rc.3 and update changelog  _(files: apps/larp/Cargo.toml)_
-- `85f93228d0` 2026-12-21 05:42 [gpu] fix(gpu): hoist fed frame-heap CBV snapshots into batched list preludes  _(files: crates/larp-gpu/src/barriers.rs, crates/larp-gpu/src/draw.rs, crates/larp-gpu/src/host.rs, crates/larp-gpu/src/shadow.rs)_
-- `419b45aace` 2026-12-21 03:25 [gpu] fix(tests): lock GLOBALS across advisor banner tests and allow clippy args on snapshot encoder  _(files: crates/larp-gpu/src/list/thin.rs, crates/larp-gpu/src/overlay/advisor.rs)_
-- `67ab19f39d` 2026-12-21 03:18 [gpu] fix: resolve Round 2 compile, snapshot-guard, advisor, and profile-repair findings  _(files: crates/larp-gpu/src/dlssfg.rs, crates/larp-gpu/src/hairtables.rs, crates/larp-gpu/src/host.rs, crates/larp-gpu/src/list.rs …)_
-- `5808e5b9dc` 2026-12-21 03:03 [gpu] fix(gpu): align swapchain retirement depth, effective FG pacing, monitor change check, and DLSS-G F9 accounting  _(files: crates/larp-gpu/src/dlssfg.rs, crates/larp-gpu/src/host.rs, crates/larp-gpu/src/slotfree.rs)_
-- `4902e08275` 2026-12-21 03:02 [gpu] fix(input,launcher): resolve overlay key conflicts and repair inactive launcher profiles  _(files: crates/larp-gpu/src/overlay/advisor.rs, crates/larp-hle/src/modules/gameinput.rs, crates/larp-hle/src/settings/menu/input.rs)_
-- `2d2073bad0` 2026-12-21 03:01 [gpu] fix(gpu): snapshot hair tables on thin front-end, keep FrameSnapshot fail-closed, and drop directslab over_budget refusal  _(files: crates/larp-gpu/src/directslab.rs, crates/larp-gpu/src/draw.rs, crates/larp-gpu/src/hairtables.rs, crates/larp-gpu/src/list.rs …)_
-- `957a29b122` 2026-12-21 02:36 [gpu] Merge branch 'v090-hairtables' into arch/v0.9.0-cpu60  _(files: crates/larp-gpu/src/draw.rs, crates/larp-gpu/src/hairtables.rs, crates/larp-gpu/src/host.rs, crates/larp-gpu/src/indirect.rs …)_
-- `fed3bf99cd` 2026-12-21 02:36 [gpu] chore: apply cross-model audit polishes across RC.3 branches  _(files: crates/larp-gpu/src/directslab.rs, crates/larp-gpu/src/draw.rs, crates/larp-gpu/src/outputrate.rs, crates/larp-gpu/src/pipeline/blobs.rs …)_
-- `31c12b6f70` 2026-12-21 02:34 [gpu] gpu: snapshot hair colour uploads at recording to prevent grey flashes at 30 fps  _(files: crates/larp-gpu/src/draw.rs, crates/larp-gpu/src/hairtables.rs, crates/larp-gpu/src/host.rs, crates/larp-gpu/src/indirect.rs …)_
-- `1a02e2b4df` 2026-12-21 02:20 [gpu] Merge branch 'v090-sl-vblanks' into arch/v0.9.0-cpu60  _(files: crates/larp-gpu/Cargo.toml, crates/larp-gpu/src/dlssfg.rs, crates/larp-gpu/src/dlssfg/live.rs, crates/larp-gpu/src/frame.rs …)_
-- `1b1d09bca0` 2026-12-21 02:20 [gpu] Merge branch 'v090-rdna2-rt' into arch/v0.9.0-cpu60  _(files: crates/larp-gpu/src/pipeline/manifest.rs, crates/larp-gpu/src/rt.rs, crates/larp-gpu/src/vendor.rs)_
-- `6c39dc2b59` 2026-12-21 02:20 [gpu] Merge branch 'v090-cardmem-fg' into arch/v0.9.0-cpu60  _(files: crates/larp-gpu/src/cardmem.rs)_
-- `86036fa611` 2026-12-21 02:20 [gpu] Merge branch 'v090-hybrid-cpu' into arch/v0.9.0-cpu60  _(files: crates/larp-gpu/src/host.rs, crates/larp-gpu/src/list/thin.rs, crates/larp-gpu/src/shadow.rs)_
-- `a9215b99eb` 2026-12-21 02:20 [gpu] Merge branch 'v090-cbv-flicker' into arch/v0.9.0-cpu60  _(files: crates/larp-gpu/src/draw.rs)_
-- `7707851309` 2026-12-21 02:20 [core] Merge branch 'v090-batchctx' into arch/v0.9.0-cpu60  _(files: apps/larp/src/batch_contexts.rs, apps/larp/src/main.rs, apps/larp/src/run.rs, crates/larp-loader/src/crash.rs …)_
-- `28d8c3eda8` 2026-12-21 02:20 [gpu] Merge branch 'v090-slab-hygiene' into arch/v0.9.0-cpu60  _(files: crates/larp-gpu/src/descriptor.rs, crates/larp-gpu/src/directslab.rs, crates/larp-gpu/src/dlss.rs, crates/larp-gpu/src/dlss/nr/runtime.rs …)_
-- `a0f0a3f087` 2026-12-21 02:20 [gpu] Merge branch 'v090-pacing-fg' into arch/v0.9.0-cpu60  _(files: apps/larp/src/hooks.rs, crates/larp-gpu/src/dlssfg.rs, crates/larp-gpu/src/pipeline/manifest.rs, crates/larp-gpu/src/reflex.rs …)_
-- `ebe9a93ade` 2026-12-21 02:19 [gpu] Merge branch 'v090-pr5' into arch/v0.9.0-cpu60  _(files: crates/larp-gpu/src/host.rs, crates/larp-gpu/src/host/hitch_detail.rs, crates/larp-gpu/src/pipeline/blobs.rs, crates/larp-gpu/src/pipeline/manifest.rs …)_
-- `6afa52e964` 2026-12-21 02:19 [core] Merge branch 'v090-f9remap' into arch/v0.9.0-cpu60  _(files: apps/larp/src/evidence/settings.rs, crates/larp-game/src/settings.rs, crates/larp-gpu/src/pipeline/manifest.rs, crates/larp-hle/src/modules/gameinput.rs …)_
-- `f994df725d` 2026-12-21 02:06 [gpu] Keep near mips intact when only FG burst headroom is in use  _(files: crates/larp-gpu/src/cardmem.rs)_
-- `8c73a03573` 2026-12-21 02:05 [gpu] Order RT preparation and limit concurrent RDNA 2 builds (#4910)  _(files: crates/larp-gpu/src/pipeline/manifest.rs, crates/larp-gpu/src/rt.rs, crates/larp-gpu/src/vendor.rs)_
-- `6c64949070` 2026-12-21 02:03 [gpu] Size unbound GPU workers for hybrid CPUs (#4905)  _(files: crates/larp-gpu/src/host.rs, crates/larp-gpu/src/list/thin.rs, crates/larp-gpu/src/shadow.rs)_
-- `6d9a5d598d` 2026-12-21 01:55 [gpu] Hold native VSync caps for exact refresh divisors while adaptive pacing is idle  _(files: crates/larp-gpu/Cargo.toml, crates/larp-gpu/src/frame.rs, crates/larp-gpu/src/frame/framepace.rs, crates/larp-gpu/src/host.rs …)_
-- `c29e14269f` 2026-12-21 01:53 [gpu] fix(gpu): preserve fed heap snapshots for promoted CBVs  _(files: crates/larp-gpu/src/draw.rs)_
-- `d0f2baa81c` 2026-12-21 01:49 [core] fix(runtime): expand the frame batch pool and retry empty takes  _(files: apps/larp/src/batch_contexts.rs, apps/larp/src/main.rs, apps/larp/src/run.rs, crates/larp-loader/src/crash.rs …)_
-- `f189c6638a` 2026-12-21 01:38 [gpu] Use three native back buffers and unify present flight limits  _(files: crates/larp-gpu/src/dlssfg.rs, crates/larp-gpu/src/host.rs, crates/larp-gpu/src/pipeline/manifest.rs)_
-- `e64bf0c136` 2026-12-21 01:36 [gpu] Skip Streamline startup when DLSS frame generation is not requested  _(files: crates/larp-gpu/src/dlssfg.rs, crates/larp-gpu/src/dlssfg/live.rs, crates/larp-gpu/src/host.rs, crates/larp-gpu/src/pipeline/manifest.rs …)_
-- `a73b329ebc` 2026-12-21 01:31 [gpu] Reset DLSS-G history after hitches and supply typed Streamline formats  _(files: crates/larp-gpu/src/dlssfg.rs, crates/larp-gpu/src/streamline.rs)_
-- `3b363637eb` 2026-12-21 01:31 [gpu] End Reflex simulation at the first heap flip, falling back to tick return  _(files: apps/larp/src/hooks.rs, crates/larp-gpu/src/reflex.rs)_
-- `eb7f416e75` 2026-12-21 01:31 [gpu] Pace FSR kept frames with an interruptible high-resolution timer  _(files: crates/larp-gpu/src/dlssfg.rs, crates/larp-gpu/src/pipeline/manifest.rs)_
-- `39dce2ade4` 2026-12-21 01:20 [core] Make the performance overlay key configurable in F10 and the launcher (#4204)  _(files: apps/larp/src/evidence/settings.rs, crates/larp-game/src/settings.rs, crates/larp-gpu/src/pipeline/manifest.rs, crates/larp-hle/src/modules/gameinput.rs …)_
-- `7a81222381` 2026-12-21 01:18 [gpu] gpu: yield briefly before parking contended descriptor readers  _(files: crates/larp-gpu/src/descriptor.rs, crates/larp-gpu/src/pipeline/manifest.rs)_
-- `07f9db8082` 2026-12-21 01:17 [gpu] gpu: guard DLSS RR preset F on NVIDIA drivers below 580.00  _(files: crates/larp-gpu/src/dlss.rs, crates/larp-gpu/src/dlss/nr/runtime.rs, crates/larp-gpu/src/rr.rs)_
-- `f7c3f4710f` 2026-12-21 01:17 [gpu] Break down long-frame CPU submission time without changing queue waits (#4915)  _(files: crates/larp-gpu/src/host.rs, crates/larp-gpu/src/host/hitch_detail.rs, crates/larp-gpu/src/pipeline/manifest.rs)_
-- `ba47eb0e2f` 2026-12-21 01:16 [gpu] Wait for an in-flight texture reaper before checking the placed batch in tests (#4917)  _(files: crates/larp-gpu/src/resource.rs)_
-- `3d4510e6bf` 2026-12-21 01:16 [hle] hle: forget stale XMem reservations on reuse and successful release  _(files: crates/larp-hle/src/modules/xmem.rs)_
-- `d820257959` 2026-12-21 01:16 [gpu] fix(gpu): say that VKD3D_CONFIG=fault ends waits for the card after 5 s (#4896)  _(files: crates/larp-gpu/src/host.rs, crates/larp-gpu/src/pipeline/blobs.rs)_
-- `11ccdabb0e` 2026-12-21 01:16 [gpu] fix(overlay): count only accepted swap chain presents in F9 (#4376)  _(files: crates/larp-gpu/src/host.rs)_
-- `c68d37df1f` 2026-12-21 01:15 [gpu] gpu: pack the fullest fitting direct slab and bound backing growth  _(files: crates/larp-gpu/src/directslab.rs)_
-- `1066fa2b18` 2026-12-21 00:38 [other] chore(release): bump version to 0.9.0-rc.2 and update changelog  _(files: apps/larp/Cargo.toml)_
-- `024e5db26e` 2026-12-21 00:35 [gpu] Merge branch 'v090-lmb4' into arch/v0.9.0-cpu60  _(files: apps/larp/src/mips.rs, crates/larp-gpu/src/dlss.rs, crates/larp-gpu/src/heaps.rs, crates/larp-hle/src/modules/files.rs …)_
-- `458e31b648` 2026-12-21 00:25 [gpu] fix(gpu): update STRUCTURED_SHADOW digest for v0.9.0 wide-tile 191ecaed66eea3b1  _(files: crates/larp-gpu/src/shader_replace.rs)_
-- `37b2b2ae72` 2026-12-21 00:19 [other] fix(mips): continue texture release after the flag 0x40 assertion  _(files: apps/larp/src/mips.rs)_
-- `272d26f9f2` 2026-12-21 00:18 [hle] fix(files): normalize virtual tails consistently across Windows path forms  _(files: crates/larp-hle/src/modules/files.rs)_
-- `d5800d0536` 2026-12-21 00:17 [gpu] fix(gpu): roll back refused heap ownership before falling back  _(files: crates/larp-gpu/src/heaps.rs)_
-- `8c0a147c95` 2026-12-21 00:17 [gpu] fix(settings): preserve jitter across external upscaler switches  _(files: crates/larp-gpu/src/dlss.rs, crates/larp-hle/src/settings.rs, crates/larp-hle/src/settings/menu/change.rs)_
-- `7778a3b054` 2026-12-21 00:14 [gpu] Merge branch 'v090-packguard' into arch/v0.9.0-cpu60  _(files: crates/larp-gpu/src/shader_replace.rs)_
-- `52c7d6f3d5` 2026-12-21 00:10 [hle] Merge branch 'v090-walk' into arch/v0.9.0-cpu60  _(files: crates/larp-hle/src/modules/gameinput/mnk.rs)_
-- `e5f57700be` 2026-12-21 00:05 [hle] feat(input): add an optional Walk key for slow keyboard walking (#3862)  _(files: crates/larp-hle/src/modules/gameinput/mnk.rs)_
-- `6a35f102bb` 2026-12-20 23:56 [gpu] Guard against mismatched lighting-tile shaders and runtime builds  _(files: crates/larp-gpu/src/shader_replace.rs)_
-- `e0a1e09629` 2026-12-20 23:55 [gpu] Diagnose RTSS crashes in DLSS Frame Generation (#4897)  _(files: crates/larp-gpu/src/host.rs)_
-- `96e4cc4197` 2026-12-20 23:24 [gpu] Merge branch 'v090-rc2-followups' into arch/v0.9.0-cpu60  _(files: apps/larp/src/translate/prepare.rs, crates/larp-gpu/src/copystat.rs, crates/larp-gpu/src/draw.rs, crates/larp-gpu/src/fillclose.rs …)_
-- `a01f43625b` 2026-12-20 23:17 [hle] test(input): recover a live lightbar setting after malformed text (#2074)  _(files: crates/larp-hle/src/modules/gameinput/playstation.rs)_
-- `43a627422c` 2026-12-20 23:17 [hle] input: require unsigned hexadecimal digits in bindings and runtime parsing (#2078)  _(files: crates/larp-hle/src/modules/gameinput/mnk.rs, crates/larp-hle/src/modules/media.rs, crates/larp-hle/src/runtime.rs)_
-- `48246e660d` 2026-12-20 23:17 [hle] input: preserve wheel releases across repeated late polls (#3702)  _(files: crates/larp-hle/src/modules/gameinput/mnk.rs, crates/larp-hle/src/native_actions.rs)_
-- `a820e09714` 2026-12-20 23:17 [other] launcher: reconcile dropped shader preparation warnings with the log (#4584)  _(files: apps/larp/src/translate/prepare.rs)_
-- `6a66951619` 2026-12-20 23:17 [gpu] gpu: verify descriptor carry storage before reusing a table (#4761)  _(files: crates/larp-gpu/src/draw.rs)_
-- `9babee479e` 2026-12-20 23:14 [hle] Merge branch 'v090-raindefault' into arch/v0.9.0-cpu60  _(files: apps/larp/src/evidence.rs, apps/larp/src/evidence/settings.rs, apps/larp/src/rain.rs, crates/larp-hle/src/settings.rs …)_
-- `def5a82ce1` 2026-12-20 23:13 [other] Migrate legacy Rain Fix defaults once and accept mixed-case evidence flags  _(files: apps/larp/src/evidence.rs, apps/larp/src/evidence/settings.rs)_
-- `1b731dab03` 2026-12-20 23:12 [gpu] Merge branch 'v090-rc2-gpu' into arch/v0.9.0-cpu60  _(files: crates/larp-gpu/src/descriptor.rs, crates/larp-gpu/src/descriptor/host.rs, crates/larp-gpu/src/dlssfg.rs, crates/larp-gpu/src/draw.rs …)_
-- `6cbc42c899` 2026-12-20 23:00 [hle] Enable free-roam Rain Fix by default and preserve launcher and F10 overrides  _(files: apps/larp/src/rain.rs, crates/larp-hle/src/settings.rs, crates/larp-hle/src/settings/menu/change.rs, crates/larp-hle/src/settings/menu/tests.rs)_
-- `dae4ed9c50` 2026-12-20 22:59 [gpu] gpu: account for reused allocations before realloc returns (#4763)  _(files: crates/larp-gpu/src/copystat.rs)_
-- `be53e4548a` 2026-12-20 22:59 [core] loader: limit repeated first-chance access violation reports (#4782)  _(files: crates/larp-loader/src/crash.rs)_
-- `773405cb34` 2026-12-20 22:59 [gpu] gpu: keep overlapping GPU writes and CPU reads in separate submissions (#4089)  _(files: crates/larp-gpu/src/fillclose.rs, crates/larp-gpu/src/host.rs, crates/larp-gpu/src/queue.rs)_
-- `3bf6b12583` 2026-12-20 22:56 [gpu] Retry failed descriptor heap creation and skip incomplete binds  _(files: crates/larp-gpu/src/descriptor.rs, crates/larp-gpu/src/descriptor/host.rs, crates/larp-gpu/src/draw.rs)_
-- `da97fb11f9` 2026-12-20 22:53 [gpu] Use the submission queue type for standalone card comparisons  _(files: crates/larp-gpu/src/host.rs)_
-- `2757e8ca0f` 2026-12-20 22:53 [gpu] Keep mip readback resources alive until the copy fence completes  _(files: crates/larp-gpu/src/host.rs)_
-- `339b1886b1` 2026-12-20 22:52 [gpu] fix(gpu/primitive): convert CPU corners to f16 with ties-to-even, keep NaN  _(files: crates/larp-gpu/src/primitive.rs)_
-- `d266345555` 2026-12-20 22:52 [gpu] fix(framewarp): skip direct and DLSS-G warps without a UI plane  _(files: crates/larp-gpu/src/dlssfg.rs, crates/larp-gpu/src/framewarp.rs, crates/larp-gpu/src/host.rs, crates/larp-gpu/src/overlay/perf.rs)_
-- `a918940607` 2026-12-20 21:37 [other] chore(release): bump version to 0.9.0-rc.1  _(files: apps/larp/Cargo.toml)_
-- `76573e18ae` 2026-12-20 21:35 [other] run,launcher: remap zero-ID save SCIDs on recovery and align oversized Auto ultrawide display  _(files: apps/larp/src/run.rs, apps/larp/src/run/legacy.rs, crates/larp-ultrawide/src/patches.rs)_
-- `7fb53b9748` 2026-12-20 21:32 [core] Merge branch 'v090-manifest' into arch/v0.9.0-cpu60  _(files: apps/larp/src/run.rs, apps/larp/src/run/legacy.rs, apps/larp/src/translate/prepare.rs, crates/larp-game/src/lib.rs …)_
-- `14ba97136a` 2026-12-20 21:28 [core] Resolve package manifests consistently and preserve legacy zero-ID saves  _(files: apps/larp/src/run.rs, apps/larp/src/run/legacy.rs, apps/larp/src/translate/prepare.rs, crates/larp-game/src/lib.rs …)_
-- `c4f91bb0c3` 2026-12-20 21:25 [other] Polish grouped launcher dropdowns, Settings shortcuts and Auto resolution handling  _(files: crates/larp-ultrawide/src/lib.rs)_
-- `82d14bfa44` 2026-12-20 21:18 [core] Merge branch 'v090-aspect-res' into arch/v0.9.0-cpu60  _(files: apps/larp/src/hooks.rs, apps/larp/src/mods.rs, crates/larp-game/src/settings.rs, crates/larp-ultrawide/src/lib.rs)_
-- `3592afcf36` 2026-12-20 21:11 [core] Offer 24 aspect-grouped output sizes while preserving Auto budgets  _(files: apps/larp/src/hooks.rs, crates/larp-game/src/settings.rs, crates/larp-ultrawide/src/lib.rs)_
-- `a1ef48fa67` 2026-12-20 21:11 [other] Give explicit output sizes precedence over Ultrawide options  _(files: apps/larp/src/hooks.rs, apps/larp/src/mods.rs)_
-- `3f0e39621d` 2026-12-20 20:44 [gpu] Merge branch 'v090-fgheadroom' (Fable-audited 12 GB FG burst headroom & emergency pressure authority)  _(files: crates/larp-gpu/src/cardmem.rs, crates/larp-gpu/src/dlssfg.rs)_
-- `ac19e716ea` 2026-12-20 20:40 [gpu] Damp sustained returns to emergency streaming pressure  _(files: crates/larp-gpu/src/cardmem.rs, crates/larp-gpu/src/dlssfg.rs)_
-- `5347af8b0a` 2026-12-20 20:25 [gpu] Keep frame generation headroom through pauses and hold emergency memory pressure  _(files: crates/larp-gpu/src/cardmem.rs, crates/larp-gpu/src/dlssfg.rs)_
-- `aeb852987d` 2026-12-20 20:11 [gpu] Merge branch 'v090-fix4814' (Opus-audited #4814 DLSS-G release & #4766 probe diagnostics/guard)  _(files: apps/larp/src/hooks.rs, apps/larp/src/hooks/watchdog_table.rs, crates/larp-gpu/src/dlssfg.rs, crates/larp-gpu/src/streamline.rs …)_
-- `aff2f39ca4` 2026-12-20 20:09 [hle] Merge branch 'v090-gems-qol' (Opus-audited #1603 aircraft controls)  _(files: crates/larp-hle/src/modules/gameinput.rs, crates/larp-hle/src/modules/gameinput/mnk.rs, crates/larp-hle/src/native_actions.rs, crates/larp-hle/src/settings/menu/catalog.rs …)_
-- `ec6b44f7db` 2026-12-20 20:08 [hle] Preserve existing flight bindings and verify live yaw routes  _(files: crates/larp-hle/src/modules/gameinput/mnk.rs, crates/larp-hle/src/native_actions.rs, crates/larp-hle/src/settings/menu/controls.rs)_
-- `ee6a282201` 2026-12-20 20:06 [core] Capture stalled title probes and optionally bound lookups to one pass (#4766)  _(files: apps/larp/src/hooks.rs, apps/larp/src/hooks/watchdog_table.rs, crates/larp-loader/src/crash.rs, crates/larp-loader/src/stacks.rs …)_
-- `fabbe24dce` 2026-12-20 20:05 [gpu] Release DLSS-G resources when leaving frame generation or switching generators (#4814)  _(files: crates/larp-gpu/src/dlssfg.rs, crates/larp-gpu/src/streamline.rs)_
-- `6e0cddbf1b` 2026-12-20 20:03 [gpu] chore(gpu): use pipeline::worker_builder for rr-convert thread and Release/Acquire on watch slot start  _(files: crates/larp-gpu/src/rr/convert.rs, crates/larp-gpu/src/watch.rs)_
-- `d13f9d3ab1` 2026-12-20 20:02 [gpu] Merge branch 'v090-gems-gpu' (12 Opus-audited GPU/DStorage/DRED PRs)  _(files: crates/larp-gpu/src/cardmem.rs, crates/larp-gpu/src/draw.rs, crates/larp-gpu/src/host.rs, crates/larp-gpu/src/pipeline/manifest.rs …)_
-- `c0d1ec75c8` 2026-12-20 20:02 [gpu] Merge branch 'v090-vram4251' (#4053 placed/evicted fixes + clean #4251 RR menu & opt-in idle-low)  _(files: crates/larp-gpu/src/barriers.rs, crates/larp-gpu/src/cardmem.rs, crates/larp-gpu/src/dlss.rs, crates/larp-gpu/src/frame.rs …)_
-- `6d00c0c1e9` 2026-12-20 19:55 [hle] Merge branch 'v090-gems-launcher' (9 Opus-audited Launcher/Input/Linux PRs)  _(files: crates/larp-hle/src/modules/gameinput.rs, crates/larp-hle/src/modules/gameinput/playstation.rs, crates/larp-hle/src/modules/gameinput/sdl.rs)_
-- `b7408a0c71` 2026-12-20 19:53 [gpu] gpu: Add opt-in RT build logging and serialization for #1568 (#4781)  _(files: crates/larp-gpu/src/pipeline/manifest.rs, crates/larp-gpu/src/rt.rs)_
-- `081d84da33` 2026-12-20 19:53 [hle] hle: Accept saved upscaler mode names in the environment (#4642)  _(files: crates/larp-hle/src/settings.rs)_
-- `098ee80c27` 2026-12-20 19:53 [core] loader: Append concurrent crash records with intact launcher headers (#4641)  _(files: crates/larp-loader/src/crash.rs)_
-- `05152310fc` 2026-12-20 19:53 [gpu] gpu: Preserve the warm manifest across four runtime switches (#4759)  _(files: crates/larp-gpu/src/pipeline/manifest.rs)_
-- `0d3b116071` 2026-12-20 19:53 [gpu] gpu: Sign-extend truncated 48-bit DRED fault addresses (#4764)  _(files: crates/larp-gpu/src/host.rs)_
-- `7c5a5b35e1` 2026-12-20 19:53 [gpu] gpu: Saturate sparse buffer range arithmetic (#4762)  _(files: crates/larp-gpu/src/sparse.rs)_
-- `de38e0d845` 2026-12-20 19:53 [gpu] gpu: Sum rectangle vertex ranges in u64 before bounds checks (#4760)  _(files: crates/larp-gpu/src/draw.rs)_
-- `b114e8616c` 2026-12-20 19:53 [gpu] gpu: Begin in-place title reads in per-thread watch slots (#3431)  _(files: crates/larp-gpu/src/watch.rs)_
-- `04ae51ced0` 2026-12-20 19:47 [gpu] Opt in to lower WDDM priority for idle committed read-only textures  _(files: crates/larp-gpu/src/barriers.rs, crates/larp-gpu/src/cardmem.rs, crates/larp-gpu/src/frame.rs, crates/larp-gpu/src/host.rs …)_
-- `9aee883794` 2026-12-20 19:44 [hle] Add configurable aircraft roll and fire and separate yaw from phone actions  _(files: crates/larp-hle/src/modules/gameinput.rs, crates/larp-hle/src/modules/gameinput/mnk.rs, crates/larp-hle/src/native_actions.rs, crates/larp-hle/src/settings/menu/catalog.rs …)_
-- `16437d3237` 2026-12-20 19:44 [gpu] gpu: Avoid cascading tiled HDR alias detachments (#4803)  _(files: crates/larp-gpu/src/poolheap.rs)_
-- `ccc1da2a71` 2026-12-20 19:44 [gpu] gpu: Let streaming pressure backoff decay at any level (#3040)  _(files: crates/larp-gpu/src/cardmem.rs)_
-- `43ba8a2f09` 2026-12-20 19:44 [hle] hle: Bound DirectStorage retries under transient memory pressure (#4657)  _(files: crates/larp-hle/src/modules/dstorage.rs)_
-- `3004150f05` 2026-12-20 19:44 [gpu] gpu: Prepare the Ray Reconstruction conversion pass in the background (#4471)  _(files: crates/larp-gpu/src/rr/convert.rs)_
-- `3661ad38c8` 2026-12-20 19:43 [hle] Honor Native input when SDL lists a PlayStation controller (#4726)  _(files: crates/larp-hle/src/modules/gameinput.rs, crates/larp-hle/src/modules/gameinput/playstation.rs, crates/larp-hle/src/modules/gameinput/sdl.rs)_
-- `167cc7d866` 2026-12-20 19:43 [gpu] Use a bilinear menu pass for brief gaps in Ray Reconstruction guides  _(files: crates/larp-gpu/src/dlss.rs, crates/larp-gpu/src/pipeline/manifest.rs, crates/larp-gpu/src/rr.rs, crates/larp-gpu/src/sharpen.rs)_
-- `7fa4e93bb3` 2026-12-20 19:41 [gpu] Retire placed views with their last texture owner and reap fence pins each frame (#4053)  _(files: crates/larp-gpu/src/cardmem.rs, crates/larp-gpu/src/frame.rs, crates/larp-gpu/src/pipeline/manifest.rs, crates/larp-gpu/src/resource.rs)_
-- `0a525b1f8b` 2026-12-20 17:04 [gpu] Merge branch 'v090-benchmark' (PR #4733 VIrage Benchmark under System tab)  _(files: apps/larp/src/mods.rs, crates/larp-gpu/src/pipeline/manifest.rs)_
-- `8d4da75a20` 2026-12-20 17:04 [other] chore(benchmark): reset stopping flag on start, document LARP_MODS_DIR_ONLY, credit #4733  _(files: apps/larp/src/mods.rs)_
-- `0552f6e999` 2026-12-20 17:01 [gpu] Isolate benchmark mods and make benchmark startup, cancellation and errors reliable  _(files: apps/larp/src/mods.rs, crates/larp-gpu/src/pipeline/manifest.rs)_
-- `780e16166a` 2026-12-20 14:05 [other] chore(release): bump version to 0.9.0-beta.2 and update changelog  _(files: apps/larp/Cargo.toml)_
-- `9e062e9bd4` 2026-12-20 14:03 [gpu] Merge v090-fix4708: fix #4708 NVIDIA DXCache probe SRW deadlock & 30s watchdog hang (Fable PASS)  _(files: crates/larp-gpu/src/drivercache.rs, crates/larp-gpu/src/host.rs, crates/larp-gpu/src/pipeline/make.rs, crates/larp-gpu/src/pipeline/manifest.rs …)_
-- `e3beab5e81` 2026-12-20 14:02 [gpu] Check NVIDIA cache mappings before gating the startup probe on RAM  _(files: crates/larp-gpu/src/drivercache.rs)_
-- `a6312b8ab2` 2026-12-20 14:02 [gpu] Merge v090-shortlist: #2074, #4730, #3585, #1272 (Opus PASS)  _(files: crates/larp-gpu/src/descriptor/host.rs, crates/larp-hle/src/modules/files.rs, crates/larp-hle/src/modules/gameinput/playstation.rs)_
-- `b3f0dd079a` 2026-12-20 13:59 [gpu] gpu: preserve linear samplers beyond the title heap  _(files: crates/larp-gpu/src/descriptor/host.rs)_
-- `7ca57cb544` 2026-12-20 13:55 [gpu] Merge v090-extras: #3208, #3844+XeSS guard, texevents N5/N6, opt-in #4699 (Opus PASS)  _(files: crates/larp-gpu/src/heaps.rs, crates/larp-gpu/src/lib.rs, crates/larp-gpu/src/pipeline/manifest.rs, crates/larp-gpu/src/texevents.rs …)_
-- `54f97e26c6` 2026-12-20 13:55 [hle] fix(lifecycle): include XeSS FG in clean-exit teardown risk guard  _(files: crates/larp-hle/src/modules/lifecycle.rs)_
-- `32e57d2af1` 2026-12-20 13:54 [gpu] Merge v090-visualfixes: #4684+RR specular fix, #4057 /9 RT shadows, #4695, #3920 + manifest (Opus PASS)  _(files: crates/larp-gpu/src/rr/convert.rs, crates/larp-gpu/tests/v072_cache_compat.rs, crates/larp-shader/src/emit/bitcode/opt.rs, crates/larp-shader/src/emit/lower.rs …)_
-- `84db350ad5` 2026-12-20 13:53 [gpu] Merge v090-wine-vram: HostPolicy-adapted #3377 & #3517 + hardened #3351 (Opus PASS)  _(files: crates/larp-gpu/src/barriers.rs, crates/larp-gpu/src/cardmem.rs, crates/larp-gpu/src/dlss.rs, crates/larp-gpu/src/dlss/nr.rs …)_
-- `eebb4ccabd` 2026-12-20 13:53 [hle] hle: avoid doubled separators on drive-root mounts  _(files: crates/larp-hle/src/modules/files.rs)_
-- `130089cc30` 2026-12-20 13:53 [hle] hle: reject malformed DualSense lightbar hex before slicing  _(files: crates/larp-hle/src/modules/gameinput/playstation.rs)_
-- `635b010b3b` 2026-12-20 13:52 [gpu] fix(gpu): keep the configured VRAM floor and release unhealthy DLSS-G reserves  _(files: crates/larp-gpu/src/cardmem.rs, crates/larp-gpu/src/dlss/nr/timing.rs, crates/larp-gpu/src/dlssfg.rs)_
-- `e55a8b2717` 2026-12-20 13:50 [gpu] Keep world entry behind the NVIDIA cache probe and skip it under RAM pressure  _(files: crates/larp-gpu/src/drivercache.rs, crates/larp-gpu/src/host.rs, crates/larp-gpu/src/pipeline/make.rs, crates/larp-gpu/src/pipeline/manifest.rs …)_
-- `e81affa820` 2026-12-20 13:49 [core] Merge v090-perf-color: opt-in #4089 queue coalescing & #3069 live yellow-cast reduction (Opus PASS)  _(files: crates/larp-game/src/settings.rs, crates/larp-gpu/src/color_filter.rs, crates/larp-gpu/src/dlss/nr.rs, crates/larp-gpu/src/dlss/nr/shader.hlsl …)_
-- `7d3ebbb610` 2026-12-20 13:49 [gpu] perf(dstorage): opt-in reclaim decoded zlib cache under host RAM pressure  _(files: crates/larp-gpu/src/heaps.rs, crates/larp-gpu/src/lib.rs, crates/larp-gpu/src/pipeline/manifest.rs, crates/larp-hle/src/modules/dstorage.rs …)_
-- `095136c60e` 2026-12-20 13:46 [gpu] chore(shader): pin three rebuilt replacements and verify all five translation profiles  _(files: crates/larp-gpu/tests/v072_cache_compat.rs, crates/larp-shader/translation/manifest.txt)_
-- `3245c5dcde` 2026-12-20 13:44 [gpu] fix(texevents): saturate upload refunds and check publication epochs  _(files: crates/larp-gpu/src/texevents.rs)_
-- `ce38f2db84` 2026-12-20 13:44 [core] feat(gpu/ui): live yellow-cast reduction setting (default 0%)  _(files: crates/larp-game/src/settings.rs, crates/larp-gpu/src/color_filter.rs, crates/larp-gpu/src/dlss/nr.rs, crates/larp-gpu/src/dlss/nr/shader.hlsl …)_
-- `479e0dbff7` 2026-12-20 13:43 [gpu] fix(hle): allow Wine to persist the NVIDIA shader cache on exit  _(files: crates/larp-gpu/src/lib.rs, crates/larp-gpu/src/pipeline/manifest.rs, crates/larp-gpu/src/vendor.rs, crates/larp-hle/src/modules/lifecycle.rs)_
-- `2d9c4a55c3` 2026-12-20 13:42 [gpu] fix(gpu): reserve VRAM headroom for stacked NGX/FG features and tag Frame Warp allocations  _(files: crates/larp-gpu/src/cardmem.rs, crates/larp-gpu/src/dlss.rs, crates/larp-gpu/src/dlss/nr.rs, crates/larp-gpu/src/dlssfg.rs …)_
-- `8480d757d8` 2026-12-20 13:42 [gpu] fix(gpu): opt-in LARP_COMPUTE_RUN to break up long compute runs on NVIDIA under Wine  _(files: crates/larp-gpu/src/barriers.rs, crates/larp-gpu/src/draw.rs, crates/larp-gpu/src/host.rs, crates/larp-gpu/src/pipeline/manifest.rs …)_
-- `90732275de` 2026-12-20 13:42 [gpu] fix(gpu/samplers): opt-in Wine static sampler order via HostPolicy  _(files: crates/larp-gpu/src/host.rs, crates/larp-gpu/src/pipeline/manifest.rs, crates/larp-gpu/src/pipeline/samplers.rs, crates/larp-gpu/src/vendor.rs …)_
-- `220fbdcea1` 2026-12-20 13:42 [hle] fix(audio): warn with a repair hint when MMCSS registration fails  _(files: crates/larp-hle/src/modules/audio.rs)_
-- `f02c5f6ae4` 2026-12-20 13:40 [core] Merge v090-community-qol: #3589, #3656, #4702, #2557, #4407, #340, #3219, #4712 (Opus PASS)  _(files: apps/larp/src/hooks.rs, apps/larp/src/rain.rs, apps/larp/src/run.rs, crates/larp-core/src/logging.rs …)_
-- `3bfdc0f480` 2026-12-20 13:35 [gpu] fix(weather): keep rainy skies when the title restores only the preset  _(files: apps/larp/src/rain.rs, crates/larp-gpu/src/dlss/nr/runtime.rs, crates/larp-gpu/src/dlss/nr/runtime/caller.rs)_
-- `6319af14ef` 2026-12-20 13:29 [gpu] perf(gpu): opt-in coalesce adjacent ready Held::Run submissions in queue drain  _(files: crates/larp-gpu/src/host.rs, crates/larp-gpu/src/list.rs, crates/larp-gpu/src/pipeline/manifest.rs, crates/larp-gpu/src/queue.rs)_
-- `8c2ae10c07` 2026-12-20 13:19 [gpu] Merge v090-betafix: framepace hitch/FG fixes, PR #4678 texevents refunds, thin parser (Fable PASS)  _(files: crates/larp-gpu/src/dlssfg/live.rs, crates/larp-gpu/src/frame.rs, crates/larp-gpu/src/frame/framepace.rs, crates/larp-gpu/src/host.rs …)_
-- `e7687f36df` 2026-12-20 13:15 [gpu] Merge v090-surgical-b: #4719, #4687, #4686, #4689, #4696, #4683, hardened #4202 & #4691 (Opus PASS)  _(files: crates/larp-gpu/src/barriers.rs, crates/larp-gpu/src/cardmem/observed.rs, crates/larp-gpu/src/dlss.rs, crates/larp-gpu/src/mips.rs …)_
-- `5ee8feba6c` 2026-12-20 13:13 [core] Merge v090-surgical-a: #4716, #4703, #4704, #4710, #3200, #4564 (Opus PASS)  _(files: crates/larp-game/src/prompts.rs, crates/larp-gpu/src/dlss/nr/runtime.rs, crates/larp-hle/src/modules/gameinput/mnk.rs, crates/larp-hle/src/modules/gameinput/playstation.rs)_
-- `ac7cda8f9e` 2026-12-20 13:06 [gpu] dlss-nr: run NVIDIA's signed model directly on RTX 50 when NGX does not offer feature 18  _(files: crates/larp-gpu/src/dlss/nr/runtime.rs, crates/larp-gpu/src/dlss/nr/runtime/direct.rs)_
-- `a5c12d3ab2` 2026-12-20 13:04 [gpu] feat(hooks): opt-in remove cinematic letterboxing (LARP_NO_LETTERBOX)  _(files: apps/larp/src/hooks.rs, apps/larp/src/run.rs, crates/larp-gpu/src/pipeline/manifest.rs)_
-- `3f8b7d7852` 2026-12-20 13:02 [other] fix(weather): sync rainy atmosphere and precipitation intensity in Rain Fix  _(files: apps/larp/src/rain.rs)_
-- `a43e795c29` 2026-12-20 13:01 [gpu] Honor no in the default-on thin early-large flag  _(files: crates/larp-gpu/src/list/thin.rs)_
-- `4bda76b980` 2026-12-20 13:01 [gpu] fix(gpu): fix VirtualAlloc commit failure accounting in wcdemand LIVE map  _(files: crates/larp-gpu/src/wcdemand.rs)_
-- `9606f07256` 2026-12-20 13:01 [gpu] Refund cancelled and panicked texture worker upload reservations  _(files: crates/larp-gpu/src/texevents.rs)_
-- `8ba2f2cb5a` 2026-12-20 13:01 [gpu] fix(dlss): hold the last picture for a short Ray Reconstruction miss  _(files: crates/larp-gpu/src/dlss.rs, crates/larp-gpu/src/pipeline/manifest.rs)_
-- `9f600237fd` 2026-12-20 12:59 [other] fix(ultrawide): cfg-gate Win32 screen_size so tests link on Linux  _(files: crates/larp-ultrawide/src/options.rs)_
-- `377ad2fe29` 2026-12-20 12:59 [core] fix(core): keep draining a batch after an urgent error so flush acks land  _(files: crates/larp-core/src/logging.rs)_
-- `c9d12afbab` 2026-12-20 12:59 [hle] fix(input): drop queued wheel presses when the scroll direction reverses  _(files: crates/larp-hle/src/modules/gameinput/mnk.rs)_
-- `1b022a53ae` 2026-12-20 12:58 [shader] fix(shader): keep DXIL derivatives lane-dependent and quad mask rows dynamic  _(files: crates/larp-shader/src/emit/bitcode/opt.rs, crates/larp-shader/src/emit/lower.rs, crates/larp-shader/src/emit/mod.rs)_
-- `9bb13502b0` 2026-12-20 12:57 [gpu] dlss: recognize RTX PRO 5000 72GB Blackwell for Neural Rendering  _(files: crates/larp-gpu/src/dlss/nr/runtime.rs)_
-- `01a41319bb` 2026-12-20 12:57 [gpu] perf(gpu): reduce shadow-memory scan work with AVX2  _(files: crates/larp-gpu/src/shadow.rs)_
-- `92f2070edb` 2026-12-20 12:57 [gpu] fix(dlss): allow atomic settings saves while NR holds model directories open  _(files: crates/larp-gpu/src/dlss/nr/runtime.rs)_
-- `0474d9eb10` 2026-12-20 12:57 [gpu] perf(gpu): skip global PRIVATE lock when empty and remove by range on COM release  _(files: crates/larp-gpu/src/object.rs)_
-- `8b7934a419` 2026-12-20 12:57 [core] fix(prompts): keep the pad icon when a remapped key sprite is missing  _(files: crates/larp-game/src/prompts.rs)_
-- `2ee1ff222e` 2026-12-20 12:57 [hle] fix(gameinput): retry a failed DualSense trigger release once  _(files: crates/larp-hle/src/modules/gameinput/playstation.rs)_
-- `2e2d12bfab` 2026-12-20 12:57 [hle] fix(input): preserve the on-foot layout when rebinding a key in F10  _(files: crates/larp-hle/src/modules/gameinput/mnk.rs)_
-- `a5b88ddb21` 2026-12-20 12:57 [gpu] Reset adaptive flip pacing after loading gaps and during live frame generation  _(files: crates/larp-gpu/src/dlssfg/live.rs, crates/larp-gpu/src/frame.rs, crates/larp-gpu/src/frame/framepace.rs, crates/larp-gpu/src/host.rs)_
-- `de806819e0` 2026-12-20 12:57 [gpu] fix(mips): reject overflowing MiB overrides for the kept limit  _(files: crates/larp-gpu/src/cardmem/observed.rs, crates/larp-gpu/src/mips.rs)_
-- `4a770ce3b7` 2026-12-20 12:57 [gpu] fix(pipeline): retain the first history key in UTF-8 BOM files  _(files: crates/larp-gpu/src/pipeline/created.rs)_
-- `0494fe7b87` 2026-12-20 12:57 [gpu] fix(xefg): clear the reported multiplier on plain or failed presents  _(files: crates/larp-gpu/src/xefg.rs)_
-- `09726bb691` 2026-12-20 12:57 [gpu] fix(gpu): keep split barrier halves when merge is off  _(files: crates/larp-gpu/src/barriers.rs)_
-- `951bb6655f` 2026-12-20 12:56 [shader] fix(shader): normalize the nine local shadow samples before packing  _(files: shaders/replace/b1eb5db361c10621.compute.hlsl, shaders/replace/c07823591d4c66c0.compute.hlsl)_
-- `02b49c4c11` 2026-12-20 12:56 [gpu] fix(shader): match material mask and RR specular decoding to the title  _(files: crates/larp-gpu/src/rr/convert.rs, crates/larp-shader/tests/material_masks.rs, shaders/replace/f0c91b4d2578f5bf.compute.hlsl)_
-- `a436f8e2af` 2026-12-20 11:02 [other] chore(release): bump version to 0.9.0-beta.1 and update changelog  _(files: apps/larp/Cargo.toml)_
-- `c4a876352c` 2026-12-20 09:42 [gpu] feat(v0.9.0): enable benchmark-verified draw, scheduling & streaming defaults  _(files: crates/larp-gpu/src/descriptor.rs, crates/larp-gpu/src/descriptor/stage.rs, crates/larp-gpu/src/draw.rs, crates/larp-gpu/src/frame.rs …)_
-- `409b75c631` 2026-12-20 08:19 [gpu] Merge FPS-I1: precomputed indirect flags, transient stream keep, stand prefetch, coarse stripes & promoted content replay  _(files: crates/larp-gpu/src/descriptor.rs, crates/larp-gpu/src/descriptor/stage.rs, crates/larp-gpu/src/draw.rs, crates/larp-gpu/src/draw/water.rs …)_
-- `28f8fffc8e` 2026-12-20 08:17 [gpu] Fix promoted content replay scopes and batch coarse sampler copies  _(files: crates/larp-gpu/src/descriptor.rs, crates/larp-gpu/src/draw.rs)_
-- `6011c88c76` 2026-12-20 08:12 [gpu] Merge FPS-I3: title wake-boost priority fix, off-lock GPU drops & PR #3588/#4538/#3461  _(files: apps/larp/src/run.rs, crates/larp-gpu/src/heapfeed.rs, crates/larp-gpu/src/host.rs, crates/larp-gpu/src/host/sendprep.rs …)_
-- `a165752445` 2026-12-20 08:07 [gpu] Guard transient page reuse and keep GPU releases off the submission thread  _(files: apps/larp/src/heap_events.rs, crates/larp-gpu/src/directslab.rs, crates/larp-gpu/src/heaps.rs, crates/larp-gpu/src/host.rs …)_
-- `144e3aa239` 2026-12-20 07:54 [gpu] Filter known views before allocating write-watch intervals  _(files: crates/larp-gpu/src/watch.rs)_
-- `9e4d382b6e` 2026-12-20 07:53 [gpu] Stream disjoint heap snapshots directly into upload staging  _(files: crates/larp-gpu/src/heapfeed.rs)_
-- `db5ab17aeb` 2026-12-20 07:51 [gpu] Allow skipping redundant uploads of retired transient pages  _(files: apps/larp/src/heap_events.rs, crates/larp-gpu/src/pipeline/manifest.rs)_
-- `3d1091f410` 2026-12-20 07:51 [gpu] Replay steady promoted arguments by transient content on request  _(files: crates/larp-gpu/src/draw.rs, crates/larp-gpu/src/pipeline/host.rs, crates/larp-gpu/src/pipeline/manifest.rs)_
-- `c694c8a433` 2026-12-20 07:49 [gpu] Defer empty D3D12 heaps, upload arenas and ray tracing buffers  _(files: crates/larp-gpu/src/directslab.rs, crates/larp-gpu/src/heaps.rs, crates/larp-gpu/src/host.rs, crates/larp-gpu/src/host/sendprep.rs …)_
-- `48490e350e` 2026-12-20 07:47 [gpu] Release completed GPU holds outside recording and submission locks  _(files: crates/larp-gpu/src/host.rs, crates/larp-gpu/src/host/sendprep.rs, crates/larp-gpu/src/rt.rs, crates/larp-gpu/src/shadow.rs)_
-- `e0a93bd436` 2026-12-20 07:37 [gpu] Group descriptor sequence counters and copy writes on request  _(files: crates/larp-gpu/src/descriptor.rs, crates/larp-gpu/src/descriptor/stage.rs, crates/larp-gpu/src/pipeline/manifest.rs)_
-- `58237bee6d` 2026-12-20 07:35 [core] feat(ui): wire Smooth frame pacing toggle into F10 menu and launcher  _(files: apps/larp/src/evidence/settings.rs, crates/larp-game/src/settings.rs, crates/larp-gpu/src/frame.rs, crates/larp-gpu/src/frame/framepace.rs …)_
-- `74d2026c98` 2026-12-20 07:33 [gpu] Merge Workstream 2: opt-in texevents deferral, dstorage barrier prio, topology v2 & drain wait log  _(files: crates/larp-gpu/src/pipeline/manifest.rs, crates/larp-gpu/src/texevents.rs, crates/larp-hle/src/modules/dstorage.rs)_
-- `845279fef2` 2026-12-20 07:33 [gpu] Merge Workstream 1: opt-in adaptive thin shed, tail boost, 16T cap & high-res frame timer  _(files: crates/larp-gpu/src/frame.rs, crates/larp-gpu/src/frame/framepace.rs, crates/larp-gpu/src/host.rs, crates/larp-gpu/src/list.rs …)_
-- `7948ffeb14` 2026-12-20 07:33 [gpu] Reuse warm manifests when toggling compiler throttling  _(files: crates/larp-gpu/src/pipeline/manifest.rs)_
-- `d1bcdd2e4d` 2026-12-20 07:32 [gpu] Prefetch staged entries and memo sets on opt-in table builds  _(files: crates/larp-gpu/src/descriptor/stage.rs, crates/larp-gpu/src/draw.rs, crates/larp-gpu/src/pipeline/manifest.rs)_
-- `243ce9b516` 2026-12-20 07:31 [hle] Preserve wake boosts for off and report tracked title threads outside the lock  _(files: crates/larp-hle/src/modules/placement.rs)_
-- `5d661a04a2` 2026-12-20 07:31 [gpu] Revalidate transient tables across streaming changes on request  _(files: crates/larp-gpu/src/draw.rs, crates/larp-gpu/src/pipeline/manifest.rs)_
-- `59c056f589` 2026-12-20 07:27 [gpu] Precompute indirect execution decisions on finished pipelines  _(files: crates/larp-gpu/src/draw.rs, crates/larp-gpu/src/draw/water.rs, crates/larp-gpu/src/indirect.rs, crates/larp-gpu/src/pipeline/host.rs)_
-- `3ae468826e` 2026-12-20 07:24 [gpu] Add opt-in title-only Windows wake boost control  _(files: apps/larp/src/run.rs, crates/larp-gpu/src/pipeline/manifest.rs, crates/larp-hle/src/modules/placement.rs)_
-- `5f461e6759` 2026-12-20 07:17 [gpu] Guard inline compiles and preserve native frame wait accounting  _(files: crates/larp-gpu/src/frame.rs, crates/larp-gpu/src/host.rs, crates/larp-gpu/src/list.rs, crates/larp-gpu/src/list/thin.rs …)_
-- `ab92a484e9` 2026-12-20 07:03 [gpu] Preserve realtime read fairness and guard streaming workers  _(files: crates/larp-gpu/src/texevents.rs, crates/larp-hle/src/modules/dstorage.rs)_
-- `57cb75d7ca` 2026-12-20 06:56 [gpu] frame: separate cap attribution from the waitable timer experiment  _(files: crates/larp-gpu/src/frame.rs, crates/larp-gpu/src/pipeline/manifest.rs)_
-- `e0e64442c2` 2026-12-20 06:56 [gpu] frame: add an opt-in reusable Windows deadline timer  _(files: crates/larp-gpu/src/frame.rs, crates/larp-gpu/src/pipeline/manifest.rs)_
-- `ac4a427d2a` 2026-12-20 06:56 [gpu] test(frame): align disabled-clock coverage with the S4 pacing default  _(files: crates/larp-gpu/src/frame.rs, crates/larp-gpu/src/frame/framepace.rs)_
-- `9dfe76a051` 2026-12-20 06:56 [gpu] gpu: opt into a single timed-out submission owner priority boost  _(files: crates/larp-gpu/src/list/thin.rs, crates/larp-gpu/src/pipeline/manifest.rs)_
-- `4cfa97bbaf` 2026-12-20 06:56 [gpu] gpu: shed speculative translators in two steps during sustained streaming  _(files: crates/larp-gpu/src/list/thin.rs, crates/larp-gpu/src/pipeline/manifest.rs)_
-- `0c08d94588` 2026-12-20 06:43 [gpu] gpu: optionally report a stalled texture drain without releasing its read  _(files: crates/larp-gpu/src/pipeline/manifest.rs, crates/larp-gpu/src/texevents.rs)_
-- `6d7f053773` 2026-12-20 06:42 [gpu] dstorage: opt in to RAM-bounded worker sizing through 16 threads  _(files: crates/larp-gpu/src/pipeline/manifest.rs, crates/larp-hle/src/modules/dstorage.rs)_
-- `8c9925930e` 2026-12-20 06:39 [gpu] dstorage: protect polled realtime tails and aged mip landings on request  _(files: crates/larp-gpu/src/pipeline/manifest.rs, crates/larp-hle/src/modules/dstorage.rs)_
-- `949b7592b5` 2026-12-20 06:33 [gpu] gpu: opt in to per-address texture read deferral  _(files: crates/larp-gpu/src/pipeline/manifest.rs, crates/larp-gpu/src/texevents.rs)_
-- `f2b22c4868` 2026-12-20 06:30 [gpu] gpu: opt into six translators on 14–16 thread frame pools  _(files: crates/larp-gpu/src/list/thin.rs, crates/larp-gpu/src/pipeline/manifest.rs)_
-- `06fb0aed9a` 2026-12-20 04:29 [gpu] feat(pacing): enable S4-combo-all defaults (adaptive flip pacing, early-large, defer-wake) for playtest  _(files: apps/larp/src/subrender.rs, crates/larp-gpu/src/frame/framepace.rs, crates/larp-gpu/src/list/thin.rs)_
-- `bee17e643b` 2026-12-20 04:03 [gpu] Merge hardened opt-in adaptive blocking-flip pacer (PR #2566)  _(files: crates/larp-gpu/src/frame.rs, crates/larp-gpu/src/frame/framepace.rs, crates/larp-gpu/src/pipeline/manifest.rs)_
-- `627838a7ef` 2026-12-20 04:03 [gpu] Merge phase-aware thin background cap and PR #3164 early-large selection  _(files: apps/larp/src/subrender.rs, crates/larp-gpu/src/list.rs, crates/larp-gpu/src/list/thin.rs, crates/larp-gpu/src/pipeline/manifest.rs)_
-- `3db3959102` 2026-12-20 04:02 [gpu] Require the recording hook for phase-aware background translation  _(files: apps/larp/src/subrender.rs, crates/larp-gpu/src/list.rs, crates/larp-gpu/src/list/thin.rs)_
-- `8923bad32d` 2026-12-20 04:02 [gpu] fix(gpu): isolate adaptive flip holds from native cap timing  _(files: crates/larp-gpu/src/frame.rs)_
-- `47c8e38504` 2026-12-20 03:48 [gpu] feat(gpu): opt in to adaptive blocking-flip pacing  _(files: crates/larp-gpu/src/frame.rs, crates/larp-gpu/src/frame/framepace.rs, crates/larp-gpu/src/pipeline/manifest.rs)_
-- `55f4323daa` 2026-12-20 03:42 [gpu] Opt into bounded early translation of large speculative lists  _(files: crates/larp-gpu/src/list/thin.rs, crates/larp-gpu/src/pipeline/manifest.rs)_
-- `5f33dae007` 2026-12-20 03:42 [gpu] Gate the speculative thin worker cap on active recording waves  _(files: apps/larp/src/subrender.rs, crates/larp-gpu/src/list.rs, crates/larp-gpu/src/list/thin.rs, crates/larp-gpu/src/pipeline/manifest.rs)_
-- `a08bdd9a27` 2026-12-20 02:12 [gpu] fix(gpu): make secondary sampler mip bias opt-in to prevent fabric/surface moire (#3853)  _(files: crates/larp-gpu/src/perf_flags.rs, crates/larp-gpu/src/sampler.rs)_
-- `1ecd59879f` 2026-12-20 02:12 [gpu] Merge RR pressure-aware SR eviction (#4575) and refused raw SRV/heap_view nulling  _(files: crates/larp-gpu/src/byteviews.rs, crates/larp-gpu/src/descriptor/host.rs, crates/larp-gpu/src/dlss.rs, crates/larp-gpu/src/draw.rs)_
-- `3d96837870` 2026-12-20 02:12 [gpu] Merge LARP_THIN_BACKGROUND_MAX speculative background translator cap  _(files: crates/larp-gpu/src/list/thin.rs, crates/larp-gpu/src/pipeline/manifest.rs)_
-- `b66448fd90` 2026-12-20 02:12 [gpu] fix(shader): keep promoted graphics CBV rows dynamic on NVIDIA (#3894)  _(files: crates/larp-gpu/tests/v072_cache_compat.rs, crates/larp-shader/src/emit/lower.rs, crates/larp-shader/src/emit/shader.rs, crates/larp-shader/translation/manifest.txt …)_
-- `446fc38485` 2026-12-20 02:01 [gpu] GPU: respect SR headroom under pool pressure and reject refused heap views  _(files: crates/larp-gpu/src/descriptor/host.rs, crates/larp-gpu/src/dlss.rs)_
-- `3dc4401148` 2026-12-20 01:51 [gpu] perf(gpu): opt-in cap on speculative list translation (LARP_THIN_BACKGROUND_MAX)  _(files: crates/larp-gpu/src/list/thin.rs, crates/larp-gpu/src/pipeline/manifest.rs)_
-- `529f8084fd` 2026-12-20 01:44 [gpu] GPU: bind null buffer SRVs when byte-offset view creation fails  _(files: crates/larp-gpu/src/byteviews.rs, crates/larp-gpu/src/descriptor/host.rs, crates/larp-gpu/src/draw.rs)_
-- `a56a012263` 2026-12-20 01:43 [gpu] DLSS: release idle SR under memory pressure during RR holds  _(files: crates/larp-gpu/src/dlss.rs)_
-- `9a59dac3b5` 2026-12-20 00:35 [gpu] chore(shader): regenerate verified 5-profile shader manifests and pins for v0.9.0  _(files: crates/larp-gpu/tests/v072_cache_compat.rs, crates/larp-shader/translation/amd-rdna2.digests, crates/larp-shader/translation/amd-rdna4.digests, crates/larp-shader/translation/amd-wine.digests …)_
-- `7d50450553` 2026-12-20 00:35 [gpu] perf(gpu): skip diagnostics-only texevents::left lookup in release builds  _(files: crates/larp-gpu/src/descriptor.rs, crates/larp-gpu/src/texevents.rs)_
-- `f94405e789` 2026-12-19 23:53 [gpu] Merge Reflex foreign overlay marker handling (RTSS safety)  _(files: crates/larp-gpu/src/reflex.rs)_
-- `198f78972d` 2026-12-19 23:51 [gpu] Count GPU work attributed to overlay markers in Reflex readings  _(files: crates/larp-gpu/src/reflex.rs)_
-- `25578ec6bd` 2026-12-19 23:47 [shader] Merge PR #3916 wide lighting tiles for 5120x2160 ultrawide  _(files: crates/larp-shader/src/emit/by_hash.rs, crates/larp-shader/src/emit/by_hash/wide_tiles.rs, crates/larp-shader/src/lib.rs, crates/larp-shader/src/wide_tiles.rs …)_
-- `338c552c12` 2026-12-19 23:47 [shader] Merge PR #1566 road headlight speckles fix (SampleGrad on d4f7cbbbf181e452)  _(files: crates/larp-shader/src/emit/bitcode/opt.rs)_
-- `265de6ef8e` 2026-12-19 23:20 [gpu] Keep Reflex auto sleep usable with overlay latency markers  _(files: crates/larp-gpu/src/reflex.rs)_
-- `a1687e4f37` 2026-12-19 22:17 [gpu] Merge Wave 4 Lane 1 (title clwb skip, off-lock unlock copy, pieces in-place read)  _(files: apps/larp/src/heap_events.rs, crates/larp-gpu/src/pieces.rs, crates/larp-gpu/src/pipeline/manifest.rs, crates/larp-gpu/src/shadow.rs)_
-- `a78ed7035d` 2026-12-19 22:17 [gpu] fix(gpu): route inline_v2 dynamic graphics user-row check through vendor policy  _(files: crates/larp-gpu/src/pipeline/inline_v2.rs, crates/larp-gpu/src/vendor.rs)_
-- `a9ddea766c` 2026-12-19 22:13 [gpu] fix(gpu): zero a piece's upload that could not be read, and close a copy's uploads one after the other  _(files: crates/larp-gpu/src/pieces.rs, crates/larp-gpu/src/shadow.rs)_
-- `72b292148b` 2026-12-19 21:50 [gpu] perf(gpu): read a piece's system copy where it is, the kernel as fallback (LARP_PIECES_READ_IN_PLACE)  _(files: crates/larp-gpu/src/pieces.rs, crates/larp-gpu/src/pipeline/manifest.rs)_
-- `c54de2c3b8` 2026-12-19 21:46 [gpu] perf(gpu): copy a close's bytes outside the uploads' lock, and let unchanged objects stay (LARP_UNLOCK_COPY_OFFLOCK)  _(files: crates/larp-gpu/src/pipeline/manifest.rs, crates/larp-gpu/src/shadow.rs)_
-- `8eab316876` 2026-12-19 21:44 [gpu] Merge branch 'v090-w4-pr4360' into arch/v0.9.0-cpu60  _(files: crates/larp-gpu/src/barriers.rs, crates/larp-gpu/src/draw.rs, crates/larp-gpu/src/pipeline/manifest.rs)_
-- `354cb9c89f` 2026-12-19 21:44 [gpu] Merge branch 'v090-w4-translator' into arch/v0.9.0-cpu60  _(files: crates/larp-gpu/src/descriptor/stage.rs, crates/larp-gpu/src/draw.rs, crates/larp-gpu/src/pipeline/manifest.rs)_
-- `8b30b1410a` 2026-12-19 21:42 [gpu] Revalidate staged slots after streaming and retain shader-readable resting textures  _(files: crates/larp-gpu/src/descriptor/stage.rs, crates/larp-gpu/src/draw.rs)_
-- `105418feda` 2026-12-19 21:41 [gpu] fix: tighten streamed memory and inflate buffer release  _(files: crates/larp-gpu/src/pager.rs, crates/larp-hle/src/modules/dstorage/inflate_cache.rs)_
-- `eaee8e6661` 2026-12-19 21:30 [hle] perf(hle): reuse evicted inflate cache buffers for new outputs  _(files: crates/larp-hle/src/modules/dstorage/inflate_cache.rs)_
-- `a288e6c98c` 2026-12-19 21:30 [gpu] perf(gpu): keep streamed memory committed across reuse  _(files: crates/larp-gpu/src/pager.rs, crates/larp-gpu/src/pipeline/manifest.rs)_
-- `34f5be7550` 2026-12-19 21:30 [gpu] perf(hooks): leave the title's clwb write-back loop out while the heap is fed (LARP_SKIP_TITLE_CLWB)  _(files: apps/larp/src/heap_events.rs, crates/larp-gpu/src/pipeline/manifest.rs)_
-- `8385a72d01` 2026-12-19 21:30 [gpu] Trim sparse list resets and reuse table offsets, fed ranges and staged shifts  _(files: crates/larp-gpu/src/draw.rs)_
-- `ae220087fe` 2026-12-19 21:24 [gpu] fix(gpu): order the distant window culling before its indirect draws  _(files: crates/larp-gpu/src/barriers.rs, crates/larp-gpu/src/draw.rs, crates/larp-gpu/src/pipeline/manifest.rs)_
-- `4a50ea759f` 2026-12-19 21:22 [gpu] Keep ordinary depth SRV reads ready until writes and exclude resting textures  _(files: crates/larp-gpu/src/draw.rs, crates/larp-gpu/src/pipeline/manifest.rs)_
-- `8c3a92e9d4` 2026-12-19 21:20 [gpu] Isolate staged memo and transient carry from unrelated streaming  _(files: crates/larp-gpu/src/descriptor/stage.rs, crates/larp-gpu/src/draw.rs, crates/larp-gpu/src/pipeline/manifest.rs)_
-- `c326d146e0` 2026-12-19 21:16 [gpu] Merge branch 'v090-w3-polish' into arch/v0.9.0-cpu60  _(files: crates/larp-gpu/src/cardmem.rs, crates/larp-gpu/src/mips.rs)_
-- `eaa5b0b8e4` 2026-12-19 20:18 [gpu] fix(gpu): keep legacy v1 inline fingerprint stable across headroom module wiring  _(files: crates/larp-gpu/src/pipeline/inline_v2.rs)_
-- `7b6aca2981` 2026-12-19 20:13 [gpu] fix(gpu): follow the card's budget within a long frame, and treat zero as none  _(files: crates/larp-gpu/src/cardmem.rs, crates/larp-gpu/src/mips.rs)_
-- `0abd15d7ef` 2026-12-19 20:12 [gpu] Merge branch 'v090-w3-inline' into arch/v0.9.0-cpu60  _(files: crates/larp-gpu/src/draw.rs, crates/larp-gpu/src/draw/inline_bind.rs, crates/larp-gpu/src/pipeline.rs, crates/larp-gpu/src/pipeline/host.rs …)_
-- `a6b21f2228` 2026-12-19 20:12 [gpu] Merge branch 'v090-w3-copy-srv' into arch/v0.9.0-cpu60  _(files: crates/larp-gpu/src/byteviews.rs, crates/larp-gpu/src/descriptor/host.rs, crates/larp-gpu/src/draw.rs, crates/larp-gpu/src/host.rs …)_
-- `d6cfdf4982` 2026-12-19 20:12 [gpu] Merge branch 'v090-w3-cache-gc' into arch/v0.9.0-cpu60  _(files: crates/larp-gpu/src/cache_gc.rs, crates/larp-gpu/src/lib.rs, crates/larp-gpu/src/pipeline/blobs.rs, crates/larp-gpu/src/pipeline/manifest.rs …)_
-- `3edc3b2bb7` 2026-12-19 20:09 [gpu] fix(gpu): a refused fed-heap view is no steady binding  _(files: crates/larp-gpu/src/draw.rs)_
-- `23b7599bfe` 2026-12-19 20:09 [gpu] Share native inline variants by stage and harden runtime selection and fallback  _(files: crates/larp-gpu/src/draw.rs, crates/larp-gpu/src/draw/inline_bind.rs, crates/larp-gpu/src/pipeline/host.rs, crates/larp-gpu/src/pipeline/inline_v2.rs)_
-- `1cf1023070` 2026-12-19 20:07 [gpu] Require graphics history for blob eviction and reopen full stores with headroom  _(files: crates/larp-gpu/src/cache_gc.rs, crates/larp-gpu/src/pipeline/blobs.rs, crates/larp-gpu/src/pipeline/manifest.rs, crates/larp-hle/src/modules/dstorage/store.rs)_
-- `36c8b255ef` 2026-12-19 20:01 [gpu] fix(gpu): keep a refused view out of its callers' caches, and promote only sources that were copied  _(files: crates/larp-gpu/src/draw.rs, crates/larp-gpu/src/host.rs)_
-- `6ac9aaad70` 2026-12-19 19:53 [gpu] fix(gpu): keep refused views out of the host-keyed cache, and copy states apart across the whole call  _(files: crates/larp-gpu/src/byteviews.rs, crates/larp-gpu/src/descriptor/host.rs, crates/larp-gpu/src/draw.rs, crates/larp-gpu/src/host.rs)_
-- `6ab517fb65` 2026-12-19 19:50 [gpu] Bound DirectStorage retention and collect stale GPU cache entries after warmup  _(files: crates/larp-gpu/src/cache_gc.rs, crates/larp-gpu/src/lib.rs, crates/larp-gpu/src/pipeline/blobs.rs, crates/larp-gpu/src/pipeline/manifest.rs …)_
-- `d4bbdecb12` 2026-12-19 19:40 [gpu] fix(gpu): hold the pressure trial's second trim to the shared cooldown  _(files: crates/larp-gpu/src/drivercache.rs)_
-- `b28b04aaeb` 2026-12-19 19:34 [gpu] perf(gpu): find a host list's own view slots by what they show (LARP_VIEW_CACHE_HOST_KEY)  _(files: crates/larp-gpu/src/draw.rs, crates/larp-gpu/src/host.rs, crates/larp-gpu/src/pipeline/manifest.rs)_
-- `373a9e2d24` 2026-12-19 19:32 [gpu] Exercise graphics variant ownership and failed selection with fixed native profiles  _(files: crates/larp-gpu/src/pipeline/inline_v2.rs)_
-- `3b8f25bed4` 2026-12-19 19:30 [gpu] fix(gpu): fit each bulk phase and its warm workers to the memory free then  _(files: crates/larp-gpu/src/drivercache.rs, crates/larp-gpu/src/pipeline/make.rs)_
-- `6f36a0031d` 2026-12-19 19:27 [gpu] Preserve shared view-ID arrays when extending the user cbuffer  _(files: crates/larp-gpu/src/pipeline/inline_v2/dxil.rs)_
-- `643a8c3c9f` 2026-12-19 19:25 [shader] fix(shader): give the road material's normals gradients from where their coordinates join  _(files: crates/larp-shader/src/emit/bitcode/opt.rs)_
-- `6b7af0d6b8` 2026-12-19 19:22 [gpu] perf(gpu): leave the copy queue idle in a frame of play on one hardware queue (LARP_PRELUDE_UPLOADS=all)  _(files: crates/larp-gpu/src/host.rs, crates/larp-gpu/src/pipeline/manifest.rs, crates/larp-gpu/src/vendor.rs)_
-- `d43fc84156` 2026-12-19 19:21 [shader] Widen lighting tile columns for native 5120x2160 rendering  _(files: crates/larp-shader/src/emit/by_hash.rs, crates/larp-shader/src/emit/by_hash/wide_tiles.rs, crates/larp-shader/src/lib.rs, crates/larp-shader/src/wide_tiles.rs …)_
-- `5a4bc93b00` 2026-12-19 19:20 [gpu] fix(gpu): admit startup pipeline workers again once the driver cache is trimmed  _(files: crates/larp-gpu/src/drivercache.rs, crates/larp-gpu/src/pipeline.rs, crates/larp-gpu/src/pipeline/headroom.rs, crates/larp-gpu/src/pipeline/make.rs)_
-- `6210c3dd0a` 2026-12-19 19:16 [gpu] Exercise wave profiles, signature stability and cache isolation in the CPU census  _(files: crates/larp-gpu/src/pipeline/inline_v2.rs)_
-- `7ade7da3e7` 2026-12-19 19:13 [gpu] Select validated late heap carriers for mixed compute and native graphics pairs  _(files: crates/larp-gpu/src/draw.rs, crates/larp-gpu/src/draw/inline_bind.rs, crates/larp-gpu/src/pipeline.rs, crates/larp-gpu/src/pipeline/host.rs …)_
-- `4772f5f73d` 2026-12-19 18:56 [gpu] Isolate enabled inline carrier modes in warm manifest identity  _(files: crates/larp-gpu/src/pipeline/manifest.rs)_
-- `c52887f810` 2026-12-19 16:39 [gpu] fix(gpu): hold back the part before a wait while another submission is waited for  _(files: crates/larp-gpu/src/list/thin.rs)_
-- `7ffd323deb` 2026-12-19 16:39 [gpu] fix(gpu): place submissions in the order they are finished, and hold recordings until taken  _(files: crates/larp-gpu/src/host.rs, crates/larp-gpu/src/list.rs, crates/larp-gpu/src/list/thin.rs, crates/larp-gpu/src/queue.rs)_
-- `7ab20256c8` 2026-12-19 16:39 [gpu] fix(gpu): one placer per recording, and nothing stale across a carrier's segments  _(files: crates/larp-gpu/src/draw.rs, crates/larp-gpu/src/host.rs, crates/larp-gpu/src/list.rs, crates/larp-gpu/src/list/thin.rs)_
-- `73c7d8b6bd` 2026-12-19 16:39 [gpu] perf(gpu): ask which slots a wait named only where recordings are placed  _(files: crates/larp-gpu/src/list/thin.rs)_
-- `7e212c8062` 2026-12-19 16:39 [gpu] perf(gpu): let the title recordings of a submission share host lists (LARP_CARRIERS)  _(files: crates/larp-gpu/src/allocators.rs, crates/larp-gpu/src/draw.rs, crates/larp-gpu/src/host.rs, crates/larp-gpu/src/list.rs …)_
-- `c8a724fbad` 2026-12-19 16:08 [gpu] Refresh inline compute views and guard shader specialization on retries  _(files: crates/larp-gpu/src/draw/inline_bind.rs, crates/larp-gpu/src/pipeline.rs)_
-- `3b45a2f267` 2026-12-19 16:08 [gpu] Specialize uniform native compute table views into b0 behind an opt-in  _(files: crates/larp-gpu/src/draw.rs, crates/larp-gpu/src/draw/inline_bind.rs, crates/larp-gpu/src/pipeline.rs, crates/larp-gpu/src/pipeline/host.rs …)_
-- `259f05cf9c` 2026-12-19 15:58 [gpu] fix(gpu): send the fed heap's small writes again that had no upload memory  _(files: crates/larp-gpu/src/heapfeed.rs, crates/larp-gpu/src/heapfeed/direct.rs)_
-- `d1f9ef4177` 2026-12-19 15:58 [gpu] fix(gpu): decide a fed-heap announcement once, whole, on the card's ranges of now  _(files: crates/larp-gpu/src/heapfeed.rs, crates/larp-gpu/src/heapfeed/direct.rs, crates/larp-gpu/src/host.rs)_
-- `640814a3c2` 2026-12-19 15:58 [gpu] perf(gpu): take the CPU-mapped fed heap's copies in the upload prelude  _(files: crates/larp-gpu/src/host.rs)_
-- `eeed3cddbb` 2026-12-19 15:58 [gpu] perf(gpu): support sharded announcements in LARP_HEAP_DIRECT  _(files: crates/larp-gpu/src/heapfeed.rs, crates/larp-gpu/src/heapfeed/direct.rs, crates/larp-gpu/src/pipeline/manifest.rs)_
-- `51551e07fc` 2026-12-19 14:15 [gpu] fix(gpu): count deferred upload releases by the allocations they hold  _(files: crates/larp-gpu/src/host.rs)_
-- `93d865df59` 2026-12-19 14:15 [gpu] fix(gpu): bound deferred releases, sweep parked buffers under pressure, keep prelude uploads opt-in  _(files: crates/larp-gpu/src/heapfeed.rs, crates/larp-gpu/src/host.rs)_
-- `8dfa9ed24b` 2026-12-19 14:15 [gpu] perf(gpu): fold per-frame uploads into graphics-queue prelude (LARP_PRELUDE_UPLOADS)  _(files: crates/larp-gpu/src/host.rs, crates/larp-gpu/src/pipeline/manifest.rs)_
-- `6f7d9d7b4b` 2026-12-19 14:15 [gpu] fix(gpu): drop retired mapped buffer chunks off the landing thread and outside locks  _(files: crates/larp-gpu/src/heapfeed.rs, crates/larp-gpu/src/host.rs)_
-- `0fb344544f` 2026-12-19 14:14 [gpu] fix(gpu): make opening a carrier unsafe and bound the submit-ahead test waits  _(files: crates/larp-gpu/src/allocators.rs, crates/larp-gpu/src/queue.rs)_
-- `08a579b008` 2026-12-19 14:14 [gpu] fix(gpu): keep sent allocators until the fence, and close the submit-ahead review gaps  _(files: crates/larp-gpu/src/allocators.rs, crates/larp-gpu/src/list/thin.rs, crates/larp-gpu/src/queue.rs)_
-- `c859a8161c` 2026-12-19 14:14 [gpu] refactor(gpu): carrier-owned cross-thread allocator leases in allocators.rs  _(files: crates/larp-gpu/src/allocators.rs)_
-- `f20dbcb702` 2026-12-19 14:14 [gpu] perf(gpu): decouple Submit thin-wait / LARP_SUBMIT_AHEAD pipeline overlap  _(files: crates/larp-gpu/src/list/thin.rs, crates/larp-gpu/src/pipeline/manifest.rs, crates/larp-gpu/src/queue.rs)_
-- `f7f5f0004b` 2026-12-19 14:14 [gpu] perf(gpu): eliminate redundant translator priority drops in list/thin.rs  _(files: crates/larp-gpu/src/list/thin.rs, crates/larp-gpu/src/pipeline/manifest.rs)_
-- `60eb7f5c48` 2026-12-19 14:13 [gpu] Track late producer streaks by render invocation and report applied biases  _(files: apps/larp/src/subrender.rs, crates/larp-gpu/src/safecopy.rs)_
-- `ae805e0e90` 2026-12-19 14:13 [gpu] Favor ready split producers after consecutive observed consumer delays  _(files: apps/larp/src/subrender.rs, crates/larp-gpu/src/pipeline/manifest.rs)_
-- `2a8ce1a63e` 2026-12-19 14:13 [gpu] Route split wakes only to recorders whose dependency can advance  _(files: apps/larp/src/subrender.rs, crates/larp-gpu/src/pipeline/manifest.rs)_
-- `0a27c42615` 2026-12-19 14:13 [gpu] Release recording credits before priority drops and support wave-scoped boosts  _(files: apps/larp/src/subrender.rs, crates/larp-gpu/src/pipeline/manifest.rs)_
-- `a597aecec1` 2026-12-19 14:13 [gpu] Offer one-pass striped descriptor snapshots without batch scratch  _(files: crates/larp-gpu/src/descriptor.rs, crates/larp-gpu/src/pipeline/manifest.rs)_
-- `304bc04d9d` 2026-12-19 14:13 [gpu] Add a compact opt-in AVX2 loop for long guarded upload snapshots  _(files: crates/larp-gpu/src/pipeline/manifest.rs, crates/larp-gpu/src/safecopy.rs)_
-- `e9077e1600` 2026-12-19 14:13 [gpu] Trace steady pipeline activity separately from driver background work  _(files: crates/larp-gpu/src/pipeline/make.rs, crates/larp-gpu/src/pipeline/manifest.rs)_
-- `5da65a1ce0` 2026-12-19 14:13 [gpu] perf(gpu): gate clamp hoisting on telemetry and refine descriptor reuse  _(files: crates/larp-gpu/src/draw.rs, crates/larp-gpu/src/indirect.rs, crates/larp-gpu/src/tablefill.rs)_
-- `e3f5a2c36c` 2026-12-19 14:13 [gpu] perf(gpu): resolve-once unified descriptor table & promoted prep (LARP_BIND_UNIFIED)  _(files: crates/larp-gpu/src/draw.rs, crates/larp-gpu/src/pipeline/host.rs, crates/larp-gpu/src/pipeline/manifest.rs, crates/larp-gpu/src/tablefill.rs)_
-- `8ad9591765` 2026-12-19 14:13 [gpu] perf(gpu): eliminate indirect-clamp compute PSO thrashing (LARP_CLAMP_HOIST)  _(files: crates/larp-gpu/src/draw.rs, crates/larp-gpu/src/indirect.rs, crates/larp-gpu/src/pipeline/manifest.rs)_
-- `1ef442f574` 2026-12-19 14:13 [gpu] perf(gpu): add LARP_CARD_TIMES counters for clamp resets, forced root re-emits & CreateSRV  _(files: crates/larp-gpu/src/draw.rs, crates/larp-gpu/src/tablefill.rs)_
-- `f73299c3d9` 2026-12-19 12:32 [other] chore(release): release v0.8.2  _(files: apps/larp/Cargo.toml)_
-- `3c5020467e` 2026-12-19 10:07 [gpu] fix(gpu): keep mip-hole credit enabled by default after 8 GB regression  _(files: crates/larp-gpu/src/mips.rs)_
-- `a6563a881e` 2026-12-19 08:36 [other] fix(subrender): keep the tasks behind a wave's hoists in FIFO order  _(files: apps/larp/src/subrender.rs)_
-- `186799e066` 2026-12-19 08:36 [other] fix(subrender): keep Part A1's promotion in the hoist budget and wait out a running A1  _(files: apps/larp/src/subrender.rs)_
-- `0f7180ac80` 2026-12-19 08:36 [gpu] perf(subrender): add a switch to wake a wave's workers after its sentinels  _(files: apps/larp/src/subrender.rs, crates/larp-gpu/src/pipeline/manifest.rs)_
-- `d16acabf8f` 2026-12-19 08:36 [gpu] perf(subrender): add a switch to skip the title's Sleep(0) inside a recording task  _(files: apps/larp/src/subrender.rs, crates/larp-gpu/src/pipeline/manifest.rs, crates/larp-hle/src/modules/waits.rs)_
-- `a3d61e3d8a` 2026-12-19 08:36 [gpu] fix(subrender): hold lighting Part C until Part A1 has left the title  _(files: apps/larp/src/subrender.rs, crates/larp-gpu/src/pipeline/manifest.rs)_
-- `72a165b4cb` 2026-12-19 08:29 [gpu] Preserve RR title masks, limit SR churn and expose the TLAS override  _(files: crates/larp-gpu/src/dlss.rs, crates/larp-gpu/src/pipeline/manifest.rs, crates/larp-gpu/src/rr/convert.rs, crates/larp-gpu/src/vendor.rs)_
-- `2d46a581d0` 2026-12-19 08:29 [gpu] Combine RR transparency guides, correct specular decode and adjust mip credit  _(files: crates/larp-gpu/src/dlss.rs, crates/larp-gpu/src/host.rs, crates/larp-gpu/src/mips.rs, crates/larp-gpu/src/pipeline/manifest.rs …)_
-- `5f2120ca0e` 2026-12-19 08:29 [gpu] Keep fresh RR bindings on cuts and bound SR retention  _(files: crates/larp-gpu/src/dlss.rs, crates/larp-gpu/src/rr/gbuffer.rs)_
-- `c7ea37076f` 2026-12-19 08:29 [gpu] Rebuild Radeon TLAS and settle pending BLAS before submission  _(files: crates/larp-gpu/src/pipeline/manifest.rs, crates/larp-gpu/src/rt.rs, crates/larp-gpu/src/vendor.rs)_
-- `a38d381d32` 2026-12-19 08:29 [gpu] Disable automatic prebuilt RT compaction on Blackwell and protect pinned readers  _(files: crates/larp-gpu/src/rt.rs, crates/larp-gpu/src/vendor.rs)_
-- `e061d58fc3` 2026-12-19 08:17 [gpu] Keep DLSS 5 running at the highest affordable pass count  _(files: crates/larp-gpu/src/dlss/nr.rs)_
-- `10616aaf8c` 2026-12-19 08:17 [core] Port live DLSS 5 Neural Rendering controls from @amazedturnip (#2531)  _(files: crates/larp-game/src/settings.rs, crates/larp-gpu/src/dlss/nr.rs, crates/larp-gpu/src/dlss/nr/shader.hlsl, crates/larp-gpu/src/vram.rs …)_
-- `faade5099c` 2026-12-19 08:17 [gpu] fix(gpu): tighten the timed-run counters and the first bind test  _(files: crates/larp-gpu/src/draw.rs, crates/larp-gpu/src/pipeline/host.rs, crates/larp-gpu/src/tablefill.rs)_
-- `c8753476ec` 2026-12-19 08:17 [gpu] feat(gpu): count who reads transient table entries in timed runs  _(files: crates/larp-gpu/src/draw.rs, crates/larp-gpu/src/tablefill.rs)_
-- `da0e088c63` 2026-12-19 08:17 [gpu] fix(gpu): hide faint fades while their mask variant is being made  _(files: crates/larp-gpu/src/draw.rs, crates/larp-gpu/src/pipeline/host.rs, crates/larp-gpu/src/pipeline/make.rs)_
-- `42d8d1285e` 2026-12-19 08:17 [gpu] fix(gpu): serialize the first bind of each pipeline  _(files: crates/larp-gpu/src/draw.rs, crates/larp-gpu/src/pipeline/host.rs, crates/larp-gpu/src/pipeline/make/prebind.rs, crates/larp-gpu/src/pipeline/manifest.rs)_
-- `560f2bdf67` 2026-12-19 08:17 [gpu] fix(gpu): keep one descriptor slot per fed table range and list  _(files: crates/larp-gpu/src/draw.rs)_
-- `bb71ae2ffc` 2026-12-19 08:00 [gpu] fix(gpu): never leave older bytes in the fed heap  _(files: crates/larp-gpu/src/heapfeed.rs)_
-- `53c629f815` 2026-12-19 07:43 [hle] perf(dstorage): rotate the decoded zlib cache by least recently used segment  _(files: crates/larp-hle/src/modules/dstorage/store.rs)_
-- `ec055d6b34` 2026-12-19 07:43 [gpu] fix(reflex): judge the CPU limit by a sustained GPU share  _(files: crates/larp-gpu/src/reflex.rs)_
+- `6da520bdfe` 2026-12-21 23:20 [other] fix(launcher): find new releases when GitHub's API limit is used up  _(files: tools/test_launcher_releases.ps1)_
+- `890baf22e5` 2026-12-21 23:22 [other] fix(shaders): finish precompilation without repacking the entire cache  _(files: apps/jaxe/src/main.rs, crates/jaxe-gpu/src/shader_cache.rs, tools/test_launcher_responsiveness.ps1, tools/test_precompile_cache.py)_
+- `5040a63830` 2026-12-22 00:05 [other] perf(launcher): reduce startup work and keep tab changes responsive  _(files: tools/Export-Launcher.ps1, tools/check_release_zip.py, tools/stage-irradiance-limit.ps1, tools/test_auto_profile.ps1 …)_
+- `2e33d5f53e` 2026-12-22 00:06 [other] fix(gpu): keep stale lighting masks out of FSR history  _(files: crates/jaxe-gpu/src/dlss.rs, crates/jaxe-gpu/src/fsr.rs)_
+- `7a287c1e4b` 2026-12-22 00:09 [other] fix(gpu): order copied textures before FSR samples them  _(files: crates/jaxe-gpu/src/barriers.rs, crates/jaxe-gpu/src/fsr.rs)_
+- `bea1c2417a` 2026-12-22 00:13 [other] fix(shaders): bound in-game startup waits and recover cached shaders  _(files: crates/jaxe-gpu/src/pipeline/make.rs, crates/jaxe-gpu/src/pipeline/make/startup_tests.rs, crates/jaxe-gpu/src/shader_cache.rs, crates/jaxe-gpu/src/shader_cache/packed.rs …)_
+- `e36e68f899` 2026-12-22 00:33 [shader] fix(shaders): improve blocky/powdery vehicle shadows  _(files: apps/jaxe/build.rs, crates/jaxe-gpu/src/shader_replace.rs, shaders/replace/README.md, shaders/replace/fast-cs/34fb51b8a0312e82.compute.hlsl …)_
+- `1f145466b9` 2026-12-22 00:59 [other] fix(gpu): stabilize headlight highlights on FSR 4  _(files: crates/jaxe-gpu/src/fsr.rs, crates/jaxe-gpu/src/fsr/highlights.rs)_
+- `ab032dda1a` 2026-12-22 01:58 [other] fix(settings): wait for the next start on fields the game makes once  _(files: crates/jaxe-game/src/settings.rs)_
+- `34d399cce3` 2026-12-22 02:00 [other] fix(shaders): skip an empty shader-replace folder, and look two levels up only in the build tree  _(files: crates/jaxe-gpu/src/shader_replace.rs)_
+- `bbec09ab93` 2026-12-22 02:04 [other] fix(gpu): turn away three title calls D3D12 refuses  _(files: crates/jaxe-gpu/src/list.rs)_
+- `628b138db9` 2026-12-22 02:06 [other] feat(input): the triggers' own vibration on Xbox One and Series pads  _(files: crates/jaxe-hle/src/modules/gameinput.rs, crates/jaxe-hle/src/modules/gameinput/sdl.rs, crates/jaxe-hle/src/modules/gameinput/steam_input.rs)_
+- `345688b52f` 2026-12-22 02:10 [other] feat(settings): 12 more of the game's graphics fields on the Untested page  _(files: crates/jaxe-game/src/settings.rs)_
+- `ce0e2eefe3` 2026-12-22 02:12 [other] feat(settings): a Game options page in F10 with 99 of the game's own options  _(files: crates/jaxe-game/src/settings.rs, crates/jaxe-hle/src/settings/file.rs, crates/jaxe-hle/src/settings/menu.rs, crates/jaxe-hle/src/settings/menu/shortcuts.rs)_
+- `44e965fd87` 2026-12-22 02:15 [other] feat(display): JAXE_GAME_HZ tells the title of a 120 Hz screen  _(files: crates/jaxe-gpu/src/dxgi.rs)_
+- `02c98d7ab6` 2026-12-22 07:54 [other] fix(camera): let V and F10 restore third person when the view sticks  _(files: apps/jaxe/src/hooks.rs, crates/jaxe-game/src/hooks.rs, crates/jaxe-game/src/settings.rs, crates/jaxe-hle/src/firstperson.rs …)_
+- `70ddf06a0b` 2026-12-22 08:13 [other] fix(shader): keep RX 6000 texture indices uniform after discard  _(files: crates/jaxe-shader/src/emit/bitcode.rs, crates/jaxe-shader/src/emit/live_lanes.rs, crates/jaxe-shader/tests/rx6000_live.rs)_
+- `22df060e97` 2026-12-22 09:41 [shader] fix(shaders): reduce powdery trails on shaded pavement  _(files: shaders/replace/README.md, shaders/replace/fast-cs/34fb51b8a0312e82.compute.hlsl, shaders/replace/lighting-history/34fb51b8a0312e82.compute.hlsl, shaders/replace/motion_denoise.hlsli …)_
+- `62f9b93fee` 2026-12-22 10:20 [shader] fix(shaders): recover shaded pavement behind moving vehicles  _(files: shaders/replace/README.md, shaders/replace/fast-cs/34fb51b8a0312e82.compute.hlsl, shaders/replace/lighting-history/34fb51b8a0312e82.compute.hlsl, shaders/replace/motion_denoise.hlsli …)_
+- `b5d2df0553` 2026-12-22 11:28 [other] Merge pull request #546 from SovietBearz0r/fix/rx6000-texture-derivatives  _(files: crates/jaxe-shader/src/emit/bitcode.rs, crates/jaxe-shader/src/emit/live_lanes.rs, crates/jaxe-shader/tests/rx6000_live.rs)_
+- `949f74ff22` 2026-12-22 11:56 [other] fix(launcher): tie crash reports to the run that failed  _(files: tools/report-relay/README.md, tools/report-relay/src/worker.js, tools/report-relay/test/worker.test.mjs, tools/test_auto_tune.ps1 …)_
+- `1f42bfabf6` 2026-12-22 12:06 [other] fix(gpu): drop idle descriptor resources after unlocking the heap  _(files: crates/jaxe-gpu/src/descriptor/host.rs, crates/jaxe-gpu/src/host.rs)_
+- `6fdffd11b8` 2026-12-22 12:06 [other] fix(gpu): allocate mip read buffers before locking the registry  _(files: crates/jaxe-gpu/src/mips.rs)_
+- `860476b531` 2026-12-22 12:06 [other] test(gpu): wait for asynchronous tile returns before checking reuse  _(files: crates/jaxe-gpu/src/host/mip_tiles/tests.rs)_
+- `1bfaa3a8a0` 2026-12-22 12:06 [other] fix(diagnostics): use the read lock for loose buffer inspection  _(files: crates/jaxe-gpu/src/shadow.rs)_
+- `c400156a74` 2026-12-22 12:19 [shader] fix(gpu): filter indirect light before the opaque resolve  _(files: crates/jaxe-gpu/src/draw.rs, crates/jaxe-gpu/src/reflection.rs, crates/jaxe-gpu/src/reflection/despeckle.hlsl, crates/jaxe-gpu/src/shader_replace.rs …)_
+- `d5f01977f4` 2026-12-22 12:23 [other] Merge pull request #509 from SovietBearz0r/fix/finish-shader-precompile  _(files: apps/jaxe/src/main.rs, crates/jaxe-gpu/src/shader_cache.rs, tools/test_launcher_responsiveness.ps1, tools/test_precompile_cache.py)_
+- `b9312fb768` 2026-12-22 12:23 [other] Merge pull request #544 from SovietBearz0r/fix/recover-third-person  _(files: apps/jaxe/src/hooks.rs, crates/jaxe-game/src/hooks.rs, crates/jaxe-game/src/settings.rs, crates/jaxe-hle/src/firstperson.rs …)_
+- `011f2ed93d` 2026-12-22 12:23 [other] Merge pull request #548 from SovietBearz0r/fix/crash-report-session  _(files: tools/report-relay/README.md, tools/report-relay/src/worker.js, tools/report-relay/test/worker.test.mjs, tools/test_auto_tune.ps1 …)_
+- `cca7c3ad7c` 2026-12-22 12:24 [other] Merge pull request #512 from SovietBearz0r/perf/responsive-launcher  _(files: tools/Export-Launcher.ps1, tools/check_release_zip.py, tools/stage-irradiance-limit.ps1, tools/test_auto_profile.ps1 …)_
+- `d501b51faa` 2026-12-22 12:27 [other] Merge pull request #513 from SovietBearz0r/fix/game-shader-startup  _(files: crates/jaxe-gpu/src/pipeline/make.rs, crates/jaxe-gpu/src/pipeline/make/startup_tests.rs, crates/jaxe-gpu/src/shader_cache.rs, crates/jaxe-gpu/src/shader_cache/packed.rs …)_
+- `d546a76bbb` 2026-12-22 12:27 [other] Merge pull request #514 from SovietBearz0r/fix/fsr-lighting-masks  _(files: crates/jaxe-gpu/src/barriers.rs, crates/jaxe-gpu/src/dlss.rs, crates/jaxe-gpu/src/fsr.rs, crates/jaxe-gpu/src/fsr/highlights.rs)_
+- `5a86b09cb4` 2026-12-22 12:28 [shader] Merge pull request #515 from JaxeMaster/fix/denoise-vehicle-shadows  _(files: apps/jaxe/build.rs, crates/jaxe-gpu/src/draw.rs, crates/jaxe-gpu/src/reflection.rs, crates/jaxe-gpu/src/reflection/despeckle.hlsl …)_
+- `303b01c7f9` 2026-12-22 12:28 [other] Merge pull request #550 from SovietBearz0r/fix/release-resources-outside-heap-lock  _(files: crates/jaxe-gpu/src/descriptor/host.rs, crates/jaxe-gpu/src/host.rs, crates/jaxe-gpu/src/host/mip_tiles/tests.rs, crates/jaxe-gpu/src/mips.rs …)_
+- `e52ee6a070` 2026-12-22 13:02 [other] Merge pull request #531 from Dexterzoo/feat/game-hz  _(files: crates/jaxe-gpu/src/dxgi.rs)_
+- `a7aedc96b8` 2026-12-22 13:03 [other] Merge pull request #528 from Dexterzoo/fix/d3d12-call-guards  _(files: crates/jaxe-gpu/src/list.rs)_
+- `89c15587b4` 2026-12-22 13:03 [other] Merge pull request #508 from Nahkaisukki/fix/update-check-rate-limit  _(files: tools/test_launcher_releases.ps1)_
+- `6de60d69fc` 2026-12-22 13:17 [other] Merge pull request #533 from Dexterzoo/feat/f10-more-graphics-rows  _(files: crates/jaxe-game/src/settings.rs)_
+- `ff8ce4f777` 2026-12-22 13:18 [other] fix(input): restore WASD and Alt controls for break-ins  _(files: crates/jaxe-game/src/prompts.rs, crates/jaxe-game/src/prompts/hook.rs, crates/jaxe-hle/src/drillhook.rs, crates/jaxe-hle/src/lib.rs …)_
+- `8fa757a97c` 2026-12-22 13:21 [other] fix(shaders): keep a mask's lanes known across a plain jump  _(files: crates/jaxe-shader/key-sources/v2026.12.22.2/structure.rs.txt, crates/jaxe-shader/src/key_sources.rs, crates/jaxe-shader/src/structure.rs)_
+- `7012161a12` 2026-12-22 14:19 [other] fix(input): restore Xarty's mouse controls for break-ins  _(files: crates/jaxe-game/src/prompts.rs, crates/jaxe-game/src/prompts/hook.rs, crates/jaxe-hle/src/drillhook.rs, crates/jaxe-hle/src/lib.rs …)_
+- `07fe19e768` 2026-12-22 14:29 [other] fix(input): let drivers hold and fine-tune partial throttle  _(files: crates/jaxe-hle/src/modules/gameinput/analog.rs, crates/jaxe-hle/src/modules/gameinput/mnk.rs, crates/jaxe-hle/src/modules/gameinput/native_mouse.rs, tools/test_launcher_turkish.ps1)_
+- `c36a103636` 2026-12-22 17:23 [other] fix(settings): queue the same valid bookmark shown in Quick  _(files: crates/jaxe-hle/src/benchfly.rs, crates/jaxe-hle/src/settings/activity.rs)_
+- `293c1f9b75` 2026-12-22 17:23 [other] fix(gpu): keep FSR advice when the drive flag is zero  _(files: crates/jaxe-gpu/src/frame_lab.rs)_
+- `44a50f9f58` 2026-12-22 17:23 [other] test(gpu): wait for asynchronous copy page retirement  _(files: crates/jaxe-gpu/src/heaps/copies.rs)_
+- `565b8cf0d2` 2026-12-22 17:23 [other] fix(gpu): retain timestamped lists during sampled empty list skipping  _(files: crates/jaxe-gpu/src/cardzones.rs, crates/jaxe-gpu/src/host.rs)_
+- `7b60dcc100` 2026-12-22 17:23 [other] fix(tools): reject missing shader inputs and repeated soak samples  _(files: tools/drive_soak.py, tools/shader_corpus.py, tools/test_frame_work.py)_
+- `3a852687bc` 2026-12-22 17:23 [other] test(launcher): stop offscreen fixtures at the startup window call  _(files: tools/test_flicker_launcher.ps1, tools/test_launcher_responsiveness.ps1)_
+- `983a16dba0` 2026-12-22 17:23 [other] fix(launcher): install shader packs from both PowerShell ZIP writers  _(files: tools/test_launcher_shaders.ps1)_
+- `3b4c054bce` 2026-12-22 18:06 [other] fix(weather): blend late season changes after spawn and cutscenes  _(files: apps/jaxe/src/rain.rs, apps/jaxe/src/weather.rs, crates/jaxe-gpu/src/capture.rs)_
+- `db55cbeb91` 2026-12-22 18:16 [other] fix(gpu): rebuild Radeon TLAS and validate bottom-level refits  _(files: crates/jaxe-gpu/src/rt.rs)_
+- `bc224bb731` 2026-12-22 18:16 [other] fix(shader): discard killed lanes on tinted Radeon vehicle glass  _(files: crates/jaxe-gpu/src/host.rs, crates/jaxe-gpu/src/rt.rs, crates/jaxe-shader/key-sources/v2026.12.22.3/emit/mod.rs.txt, crates/jaxe-shader/key-sources/v2026.12.22.3/lib.rs.txt …)_
+- `4e6406aa0b` 2026-12-22 18:17 [other] fix(shader): fold the repeated pedestrian search on RDNA 3 and 3.5  _(files: crates/jaxe-gpu/src/host.rs, crates/jaxe-shader/src/emit/bitcode/opt.rs, crates/jaxe-shader/src/emit/bitcode/opt/ped_search.rs, crates/jaxe-shader/src/emit/by_hash.rs …)_
+- `c5e453c16f` 2026-12-22 18:21 [other] fix(gpu): select red-dot sights automatically on supported Radeons  _(files: crates/jaxe-gpu/src/pipeline/host/ret_b.rs, crates/jaxe-gpu/src/pipeline/make.rs, crates/jaxe-shader/key-sources/v2026.12.22.3/emit/lower.rs.txt, crates/jaxe-shader/src/emit/lower.rs …)_
+- `f054e053b6` 2026-12-22 18:42 [other] Merge pull request #567 from SovietBearz0r/fix/transfer-audit  _(files: crates/jaxe-gpu/src/cardzones.rs, crates/jaxe-gpu/src/frame_lab.rs, crates/jaxe-gpu/src/heaps/copies.rs, crates/jaxe-gpu/src/host.rs …)_
+- `e74bdcb234` 2026-12-22 18:42 [other] Merge pull request #568 from SovietBearz0r/fix/smooth-weather-handoffs  _(files: apps/jaxe/src/rain.rs, apps/jaxe/src/weather.rs, crates/jaxe-gpu/src/capture.rs)_
+- `6572f5b31e` 2026-12-22 18:42 [other] Merge pull request #570 from JaxeMaster/fix/auto-radeon-reticles  _(files: crates/jaxe-gpu/src/pipeline/host/ret_b.rs, crates/jaxe-gpu/src/pipeline/make.rs, crates/jaxe-shader/key-sources/v2026.12.22.3/emit/lower.rs.txt, crates/jaxe-shader/src/emit/lower.rs …)_
+- `e2108da5d7` 2026-12-22 18:43 [other] fix(shader): merge main and retain both sets of cache entries  _(files: apps/jaxe/src/rain.rs, apps/jaxe/src/weather.rs, crates/jaxe-gpu/src/capture.rs, crates/jaxe-gpu/src/cardzones.rs …)_
+- `8a28f10475` 2026-12-22 18:44 [other] Merge pull request #569 from SovietBearz0r/fix/radeon-rt-and-shaders  _(files: crates/jaxe-gpu/src/host.rs, crates/jaxe-gpu/src/rt.rs, crates/jaxe-shader/key-sources/v2026.12.22.3/emit/mod.rs.txt, crates/jaxe-shader/key-sources/v2026.12.22.3/lib.rs.txt …)_
+- `84e67089da` 2026-12-22 18:47 [shader] Merge current main into #525 for integration  _(files: apps/jaxe/build.rs, apps/jaxe/src/hooks.rs, apps/jaxe/src/main.rs, apps/jaxe/src/rain.rs …)_
+- `f06ef8a176` 2026-12-22 18:51 [other] fix(launcher): keep deferred F10 shadow settings across Play  _(files: crates/jaxe-hle/src/settings/menu.rs, tools/test_reflections_launcher.ps1)_
+- `750f5904ea` 2026-12-22 18:51 [other] Merge pull request #525 from Dexterzoo/fix/settings-made-once  _(files: crates/jaxe-game/src/settings.rs, crates/jaxe-hle/src/settings/menu.rs, tools/test_reflections_launcher.ps1)_
+- `e9498ba099` 2026-12-22 18:52 [shader] Merge current main into #526 for integration  _(files: apps/jaxe/build.rs, apps/jaxe/src/hooks.rs, apps/jaxe/src/main.rs, apps/jaxe/src/rain.rs …)_
+- `3315b92b69` 2026-12-22 18:55 [other] fix(shaders): load the selected pack before checking the bundle  _(files: crates/jaxe-gpu/src/shader_replace.rs)_
+- `a4a887d200` 2026-12-22 18:55 [other] Merge pull request #526 from Dexterzoo/fix/shader-replace-folder  _(files: crates/jaxe-gpu/src/shader_replace.rs)_
+- `a38a410ef1` 2026-12-22 18:55 [shader] Merge current main into #534 for integration  _(files: apps/jaxe/build.rs, apps/jaxe/src/hooks.rs, apps/jaxe/src/main.rs, apps/jaxe/src/rain.rs …)_
+- `c003f9f8b2` 2026-12-22 18:59 [other] fix(settings): connect Game navigation and defer world budgets to startup  _(files: crates/jaxe-game/src/settings.rs, crates/jaxe-hle/src/settings/menu.rs, crates/jaxe-hle/src/settings/menu/quick.rs)_
+- `fa85eadd6b` 2026-12-22 18:59 [other] Merge pull request #534 from Dexterzoo/feat/f10-game-options  _(files: crates/jaxe-game/src/settings.rs, crates/jaxe-hle/src/settings/file.rs, crates/jaxe-hle/src/settings/menu.rs, crates/jaxe-hle/src/settings/menu/quick.rs …)_
+- `5995841261` 2026-12-22 19:00 [shader] Merge current main into #529 for integration  _(files: apps/jaxe/build.rs, apps/jaxe/src/hooks.rs, apps/jaxe/src/main.rs, apps/jaxe/src/rain.rs …)_
+- `93ec1679ac` 2026-12-22 19:02 [other] fix(input): detect trigger support separately from rumble sends  _(files: crates/jaxe-hle/src/modules/gameinput.rs, crates/jaxe-hle/src/modules/gameinput/sdl.rs)_
+- `e2a810319d` 2026-12-22 19:02 [other] Merge pull request #529 from Dexterzoo/feat/xbox-trigger-rumble  _(files: crates/jaxe-hle/src/modules/gameinput.rs, crates/jaxe-hle/src/modules/gameinput/sdl.rs, crates/jaxe-hle/src/modules/gameinput/steam_input.rs)_
+- `be9d9b9c87` 2026-12-22 19:02 [other] fix(shader): preserve complete EXEC masks across straight jumps  _(files: apps/jaxe/src/rain.rs, apps/jaxe/src/weather.rs, crates/jaxe-game/src/settings.rs, crates/jaxe-gpu/src/capture.rs …)_
+- `034c8fecf8` 2026-12-22 19:02 [other] Merge current main into #554 for integration  _(files: crates/jaxe-game/src/settings.rs, crates/jaxe-gpu/src/shader_replace.rs, crates/jaxe-hle/src/modules/gameinput.rs, crates/jaxe-hle/src/modules/gameinput/sdl.rs …)_
+- `518a8c66eb` 2026-12-22 19:08 [other] Merge pull request #554 from Dexterzoo/fix/lane-masks-after-a-split-block  _(files: crates/jaxe-shader/key-sources/v2026.12.22.2/structure.rs.txt, crates/jaxe-shader/src/key_sources.rs, crates/jaxe-shader/src/structure.rs)_
+- `43cfa5adb2` 2026-12-22 19:19 [other] perf(gpu): reuse static geometry and track texture and draw outcomes  _(files: apps/jaxe/src/subrender.rs, crates/jaxe-formats/src/bcpack.rs, crates/jaxe-gpu/src/draw.rs, crates/jaxe-gpu/src/gpu_decode.rs …)_
+- `870bf86714` 2026-12-22 19:47 [other] Merge pull request #575 from SovietBearz0r/perf/transfer-runtime  _(files: apps/jaxe/src/subrender.rs, crates/jaxe-formats/src/bcpack.rs, crates/jaxe-gpu/src/draw.rs, crates/jaxe-gpu/src/gpu_decode.rs …)_
+- `ff9b8b0445` 2026-12-22 19:51 [other] perf(gpu): enable static BLAS reuse and long BC1 chains by default  _(files: crates/jaxe-gpu/src/gpu_decode.rs, crates/jaxe-gpu/src/rt/static_reuse.rs)_
+- `fe5aa25952` 2026-12-22 19:52 [other] Merge pull request #576 from SovietBearz0r/perf/enable-geometry-decode  _(files: crates/jaxe-gpu/src/gpu_decode.rs, crates/jaxe-gpu/src/rt/static_reuse.rs)_
+- `19d3953950` 2026-12-22 20:43 [other] perf(runtime): stage texture uploads and pace GPU submissions  _(files: crates/jaxe-core/src/config.rs, crates/jaxe-formats/src/bcpack.rs, crates/jaxe-formats/src/bcpack/avx2.rs, crates/jaxe-gpu/src/barriers.rs …)_
+- `d9ba955e76` 2026-12-22 20:56 [other] perf(runtime): enable streaming and submission paths by default  _(files: crates/jaxe-core/src/config.rs, crates/jaxe-formats/src/bcpack/avx2.rs, crates/jaxe-gpu/src/host.rs)_
+- `d4f9815cd5` 2026-12-22 21:48 [other] fix(gpu): check the direct upload mapping once for AVX2 writes  _(files: crates/jaxe-gpu/src/heapfeed.rs, crates/jaxe-gpu/src/safecopy.rs)_
+- `2b74534016` 2026-12-22 22:15 [other] fix(gpu): defer optional NVIDIA mesh builds when Windows memory runs low  _(files: crates/jaxe-gpu/src/pipeline/make.rs, crates/jaxe-gpu/src/pipeline/make/startup_tests.rs, tools/test_auto_profile.ps1, tools/test_lighting_launcher.ps1)_
+- `cccca04a66` 2026-12-22 22:19 [other] fix(formats): keep small BC7 requests on the fast decoder  _(files: crates/jaxe-formats/src/bcpack.rs)_
+- `c81754009a` 2026-12-22 22:19 [other] fix(gpu): refill descriptor lanes and cache fragmented misses  _(files: crates/jaxe-gpu/src/descriptor/host.rs)_
+- `bbc2f9b172` 2026-12-22 22:19 [other] fix(storage): retain staged destination ranges through completion  _(files: crates/jaxe-hle/src/modules/dstorage.rs)_
+- `d3782e4d19` 2026-12-22 22:19 [other] fix(gpu): avoid redundant submission and presentation work  _(files: crates/jaxe-gpu/src/barriers.rs, crates/jaxe-gpu/src/host.rs, crates/jaxe-gpu/src/host/frame_schedule.rs, crates/jaxe-gpu/src/host/mip_tiles/tests.rs …)_
+- `898418ea8a` 2026-12-22 22:26 [shader] fix(gpu): guard invalid ray binning inputs on Navi 44 and Navi 48  _(files: apps/jaxe/build.rs, crates/jaxe-gpu/src/host.rs, crates/jaxe-gpu/src/shader_replace.rs, crates/jaxe-gpu/src/shader_replace/updates.rs …)_
+- `9f9a88e76a` 2026-12-22 22:48 [other] Merge pull request #577 from SovietBearz0r/perf/stream-and-submit  _(files: crates/jaxe-core/src/config.rs, crates/jaxe-formats/src/bcpack.rs, crates/jaxe-formats/src/bcpack/avx2.rs, crates/jaxe-gpu/src/barriers.rs …)_
+- `5744d79581` 2026-12-22 22:48 [other] Merge pull request #581 from SovietBearz0r/fix/nvidia-mesh-warmup  _(files: crates/jaxe-gpu/src/pipeline/make.rs, crates/jaxe-gpu/src/pipeline/make/startup_tests.rs, tools/test_auto_profile.ps1, tools/test_lighting_launcher.ps1)_
+- `edf3c670b9` 2026-12-22 22:48 [shader] Merge pull request #582 from SovietBearz0r/fix/radeon-ray-binning  _(files: apps/jaxe/build.rs, crates/jaxe-gpu/src/host.rs, crates/jaxe-gpu/src/shader_replace.rs, crates/jaxe-gpu/src/shader_replace/updates.rs …)_
+- `f66ddb4bb7` 2026-12-22 22:59 [other] fix(launcher): enable the low-memory guard on NVIDIA Play profiles  _(files: tools/test_auto_profile.ps1)_
 
-## VGLALALA/vodka-rdna — 28 new code commit(s) (compare)
+## gabztoo/LumeGX-RDNA1 — 2 new code commit(s) (compare)
 
-- `4dd5136350` 2026-12-18 20:15 [hle] feat(hle): save Snapmatic phone photos to Pictures\VODKA Snapmatic  _(files: crates/larp-hle/src/modules/display.rs, crates/larp-hle/src/modules/xgamesave.rs)_
-- `b7e0e2c093` 2026-12-18 20:29 [hle] fix(hle): export Snapmatic photos after the save commits, collision-safe  _(files: crates/larp-hle/src/modules/xgamesave.rs)_
-- `558c4e854d` 2026-12-18 23:05 [hle] fix(hle): snapmatic export switch, dedupe, no empty file  _(files: crates/larp-hle/src/modules/xgamesave.rs)_
-- `16aba3e615` 2026-12-18 23:18 [hle] fix(hle): snapmatic export off the save lock + tests  _(files: crates/larp-hle/src/modules/xgamesave.rs)_
-- `4e7d2d2e42` 2026-12-19 06:02 [hle] fix(hle): export Snapmatic photos from the title's storage files  _(files: crates/larp-hle/src/modules/display.rs, crates/larp-hle/src/modules/files.rs, crates/larp-hle/src/modules/mod.rs, crates/larp-hle/src/modules/snapmatic.rs …)_
-- `2a37677da6` 2026-12-19 07:00 [hle] fix(hle): export Snapmatic photos after the title closes them, never poll the live file  _(files: crates/larp-hle/src/modules/files.rs, crates/larp-hle/src/modules/snapmatic.rs)_
-- `cd3a6a926b` 2026-12-19 11:07 [other] fix(ultrawide): patch an unlisted Resolution at its size again  _(files: crates/larp-ultrawide/src/options.rs)_
-- `af6183ef42` 2026-12-19 12:03 [other] test(ultrawide): make the hosted-start test hermetic  _(files: crates/larp-ultrawide/src/options.rs)_
-- `120146b733` 2026-12-19 12:17 [hle] fix(hle): see photo opens on untranslated paths and log which API opens GA4xx/GA8xx files  _(files: crates/larp-hle/src/modules/files.rs, crates/larp-hle/src/modules/snapmatic.rs)_
-- `e202140eb7` 2026-12-19 12:33 [hle] fix(hle): serve CloseHandle from the handle API set, export late if the close is never seen  _(files: crates/larp-hle/src/modules/files.rs, crates/larp-hle/src/modules/snapmatic.rs)_
-- `be5828e87c` 2026-12-19 13:05 [hle] feat(hle): crop the blurred side padding off exported Snapmatic photos  _(files: crates/larp-hle/Cargo.toml, crates/larp-hle/src/modules/snapmatic.rs)_
-- `204c44c631` 2026-12-19 13:48 [hle] fix(hle): track Snapmatic photo handles by id, gate the hooks, crop both sides or none  _(files: crates/larp-hle/Cargo.toml, crates/larp-hle/src/modules/files.rs, crates/larp-hle/src/modules/snapmatic.rs)_
-- `11fafeb7ea` 2026-12-19 17:44 [hle] fix(hle): keep the title's last error, let the close export after a late one  _(files: crates/larp-hle/src/modules/files.rs, crates/larp-hle/src/modules/snapmatic.rs)_
-- `c020da70c4` 2026-12-20 19:53 [gpu] fix(gpu): split placed alias-pool heaps to <= 512 MiB to prevent WDDM VRAM spills  _(files: crates/larp-gpu/src/pipeline/manifest.rs, crates/larp-gpu/src/poolheap.rs)_
-- `d5ba7116d1` 2026-12-20 23:54 [gpu] perf(gpu): expand LARP_HITCH_MS breakdown slots and add slow GPU frame logging  _(files: apps/larp/src/hooks.rs, crates/larp-gpu/src/antilag.rs, crates/larp-gpu/src/cardzones.rs, crates/larp-gpu/src/fence.rs …)_
-- `eb53758d55` 2026-12-21 02:22 [gpu] fix(gpu): gate fine-grained hitch timers on LARP_HITCH_DETAIL and separate slots  _(files: apps/larp/src/hooks.rs, crates/larp-gpu/src/antilag.rs, crates/larp-gpu/src/cardzones.rs, crates/larp-gpu/src/fence.rs …)_
-- `1a93d0cb84` 2026-12-21 03:31 [gpu] Add temporary launcher profile sessions  _(files: apps/larp/src/main.rs, crates/larp-gpu/src/pipeline/manifest.rs, crates/larp-hle/src/runtime.rs)_
-- `ee57c4545b` 2026-12-21 13:55 [gpu] Link oversized mesh stages to their pixel stage before PSO creation  _(files: crates/larp-gpu/src/pipeline/host.rs)_
-- `8a29ae9d96` 2026-12-21 15:06 [gpu] Apply post-FX strips to mesh relinks, add LARP_MESH_LINK, skip quad masks  _(files: crates/larp-gpu/src/pipeline/host.rs, crates/larp-gpu/src/pipeline/manifest.rs, crates/larp-shader/src/emit/mod.rs, crates/larp-shader/src/emit/postfx.rs)_
-- `33abfdeaf2` 2026-12-21 23:55 [other] Merge pull request #375: Ultrawide: patch an unlisted Resolution (3440x1440) at its size again  _(files: crates/larp-ultrawide/src/options.rs)_
-- `f3b1c8ff6d` 2026-12-21 23:55 [hle] Merge pull request #342: feat(hle): save in-game phone camera photos to Pictures\VODKA Snapmatic  _(files: crates/larp-hle/Cargo.toml, crates/larp-hle/src/modules/display.rs, crates/larp-hle/src/modules/files.rs, crates/larp-hle/src/modules/mod.rs …)_
-- `8f70f3c262` 2026-12-21 23:55 [gpu] Merge pull request #441: fix(gpu): split placed alias-pool heaps to <= 512 MiB to prevent WDDM VRAM spills  _(files: crates/larp-gpu/src/pipeline/manifest.rs, crates/larp-gpu/src/poolheap.rs)_
-- `f8e42ed8d7` 2026-12-21 23:55 [gpu] Merge pull request #468: Launcher: play one session with a named settings profile (--profile, --profile-temp)  _(files: apps/larp/src/main.rs, crates/larp-gpu/src/pipeline/manifest.rs, crates/larp-hle/src/runtime.rs)_
-- `71b7ad8f36` 2026-12-21 23:55 [gpu] Merge pull request #462: perf(gpu): expand LARP_HITCH_MS breakdown slots and add slow GPU frame logging  _(files: apps/larp/src/hooks.rs, crates/larp-gpu/src/antilag.rs, crates/larp-gpu/src/cardzones.rs, crates/larp-gpu/src/fence.rs …)_
-- `7d728c247c` 2026-12-21 23:56 [gpu] Merge pull request #482: Link oversized mesh stages to their pixel stage before pipeline creation (85 refused mesh pipelines)  _(files: crates/larp-gpu/src/pipeline/host.rs, crates/larp-gpu/src/pipeline/manifest.rs, crates/larp-shader/src/emit/mod.rs, crates/larp-shader/src/emit/postfx.rs)_
-- `24cd3ea4be` 2026-12-22 00:09 [gpu] Merge pull request #499 from VGLALALA/sting/serene-bell-6ys5qu  _(files: apps/larp/src/hooks.rs, apps/larp/src/main.rs, crates/larp-gpu/src/antilag.rs, crates/larp-gpu/src/cardzones.rs …)_
-- `752ad2fa32` 2026-12-22 00:13 [gpu] Reject a warm manifest recorded with another LARP_MESH_LINK  _(files: crates/larp-gpu/src/pipeline/manifest.rs)_
-- `db1ed58ba9` 2026-12-22 00:18 [gpu] Merge pull request #501 from VGLALALA/sting/serene-bell-6ys5qu  _(files: crates/larp-gpu/src/pipeline/manifest.rs)_
+- `7c28257929` 2026-12-22 22:44 [other] Refresh console picker illustrations in the launcher  _(files: apps/larp-launcher/CREDITS.md, apps/larp-launcher/assets/console/picker.png, apps/larp-launcher/assets/console/ps5-pro-colour.svg, apps/larp-launcher/assets/console/xbox-series-s-colour.svg …)_
+- `7498e53dd5` 2026-12-22 23:32 [other] Merge pull request #227 from gabztoo/ticklect/launcher-console-icons  _(files: apps/larp-launcher/CREDITS.md, apps/larp-launcher/assets/console/picker.png, apps/larp-launcher/assets/console/ps5-pro-colour.svg, apps/larp-launcher/assets/console/xbox-series-s-colour.svg …)_
 
-## recompdev/tequila — 14 new code commit(s) (compare)
+## WERFESR/PANDIK-WERFESR-SHADDER — 10 new code commit(s) (compare)
 
-- `b46acf278a` 2026-12-21 03:57 [other] subrender: bind shared mirror weights after the lighting handoff and make P11 opt-in  _(files: apps/larp/src/subrender.rs)_
-- `80ebc6ce1b` 2026-12-21 03:57 [gpu] gpu: reject promoted stage entries invalidated during binding and recheck UAVs  _(files: crates/larp-gpu/src/draw.rs)_
-- `24d09388c9` 2026-12-21 03:57 [gpu] gpu: bound fixed promoted CBV reads by the actual descriptor size  _(files: crates/larp-gpu/src/draw.rs)_
-- `4c2fc50d21` 2026-12-21 03:57 [gpu] gpu: preserve untouched destination bytes in boxed texture readbacks  _(files: crates/larp-gpu/src/host.rs, crates/larp-gpu/src/host/sendprep.rs, crates/larp-gpu/src/list.rs, crates/larp-gpu/src/resource.rs)_
-- `0f20cf2f1f` 2026-12-21 03:57 [gpu] gpu: bound cached texture shapes and release evicted footprints outside the lock  _(files: crates/larp-gpu/src/texevents.rs)_
-- `5f62b8b32c` 2026-12-21 03:57 [hle] dstorage: account for large two-stage inflates and reclaim optional cache copies before retrying  _(files: crates/larp-hle/src/modules/dstorage.rs, crates/larp-hle/src/modules/dstorage/inflate_cache.rs, crates/larp-hle/src/modules/dstorage/store.rs)_
-- `fd7a1c7981` 2026-12-21 03:57 [gpu] gpu: preserve virtual tile offsets across alias-pool holes and repeated pages  _(files: crates/larp-gpu/src/poolheap.rs)_
-- `bf175f3e95` 2026-12-21 03:57 [gpu] gpu: retry promoted fallback texture views after mip handle exchanges  _(files: crates/larp-gpu/src/descriptor/stage.rs, crates/larp-gpu/src/draw.rs)_
-- `e4d58639d2` 2026-12-21 03:57 [gpu] gpu: keep cold mip maintenance running through refusal bursts and DXGI budget cuts  _(files: crates/larp-gpu/src/cardmem/trim.rs)_
-- `8dc460009c` 2026-12-21 03:57 [gpu] gpu: report shared memory and retained PSOs accurately in F9 and VRAM diagnostics  _(files: crates/larp-gpu/src/cardmem.rs, crates/larp-gpu/src/descriptor/host.rs, crates/larp-gpu/src/framewarp/field.rs, crates/larp-gpu/src/hostmem.rs …)_
-- `8451a731df` 2026-12-21 03:58 [gpu] gpu: keep active staged views through sudden VRAM pressure  _(files: crates/larp-gpu/src/descriptor/stage.rs)_
-- `702ab48985` 2026-12-21 03:58 [gpu] gpu: honor destination coordinates and source mip extents in texture readbacks  _(files: crates/larp-gpu/src/list.rs, crates/larp-gpu/src/resource.rs)_
-- `e62f0c2195` 2026-12-21 03:58 [gpu] gpu: account for overlay buffers and attribute visible descriptor and query heaps  _(files: crates/larp-gpu/src/cardzones.rs, crates/larp-gpu/src/descriptor/host.rs, crates/larp-gpu/src/dlss/mask_combine.rs, crates/larp-gpu/src/dlss/nr.rs …)_
-- `6e6c3fdf35` 2026-12-21 16:56 [shader] shaders: average the nine local shadow samples before packing  _(files: shaders/replace/b1eb5db361c10621.compute.hlsl, shaders/replace/c07823591d4c66c0.compute.hlsl)_
-
-## JaxeMaster/Jaxe — 65 new code commit(s) (compare)
-
-- `d8c70582db` 2026-12-21 03:45 [other] feat(hud): move the performance panel back to F3 and free F9 for mods  _(files: crates/jaxe-game/src/settings.rs, crates/jaxe-gpu/src/overlay.rs, crates/jaxe-gpu/src/overlay/perf.rs, crates/jaxe-gpu/src/overlay/threads.rs …)_
-- `253ac877f5` 2026-12-21 07:01 [other] feat(hud): use F1 for the performance panel  _(files: crates/jaxe-game/src/settings.rs, crates/jaxe-gpu/src/overlay.rs, crates/jaxe-gpu/src/overlay/perf.rs, crates/jaxe-gpu/src/overlay/threads.rs …)_
-- `017b544bac` 2026-12-21 07:02 [other] fix(launcher): show shader size separately from total cache usage  _(files: tools/test_launcher_responsiveness.ps1)_
-- `01f68901be` 2026-12-21 09:40 [other] feat(launcher): offer GPU-specific Radeon flicker tests  _(files: tools/test_auto_tune.ps1, tools/test_flicker_launcher.ps1)_
-- `5cbbfaf2d5` 2026-12-21 10:27 [other] feat(diagnostics): capture frame context for stalls and player marks  _(files: apps/jaxe/src/main.rs, apps/jaxe/src/run.rs, crates/jaxe-gpu/src/capture.rs, crates/jaxe-gpu/src/dlssfg.rs …)_
-- `fe0e2e9bf5` 2026-12-21 10:44 [other] fix(saves): retry sharing failures before publishing a save  _(files: crates/jaxe-hle/src/modules/xgamesave.rs)_
-- `a9bfac93fd` 2026-12-21 10:45 [other] fix(launcher): test medium GI first for Radeon flicker  _(files: tools/test_auto_tune.ps1, tools/test_flicker_launcher.ps1)_
-- `57ac06c390` 2026-12-21 10:57 [other] feat(diagnostics): capture relative spikes and report hitch signals  _(files: crates/jaxe-gpu/src/frame_trace.rs, crates/jaxe-gpu/src/host.rs, crates/jaxe-gpu/src/host/hitches.rs, tools/test_report_bundle.ps1)_
-- `66ae10d189` 2026-12-21 10:57 [other] feat(launcher): isolate damaged pipeline blobs for rebuilding  _(files: apps/jaxe/src/main.rs, crates/jaxe-gpu/src/pipeline.rs, crates/jaxe-gpu/src/pipeline/blobs.rs, crates/jaxe-gpu/src/pipeline/blobs/repair.rs …)_
-- `7884395fca` 2026-12-21 10:57 [other] feat(gpu): let active waits raise compiler thread priority  _(files: crates/jaxe-gpu/src/pipeline.rs, crates/jaxe-gpu/src/pipeline/inherit.rs, crates/jaxe-gpu/src/pipeline/make.rs)_
-- `0f062fa7f2` 2026-12-21 10:57 [other] feat(gpu): rank prewarming by saved foreground pipeline waits  _(files: crates/jaxe-gpu/src/pipeline.rs, crates/jaxe-gpu/src/pipeline/blobs.rs, crates/jaxe-gpu/src/pipeline/make.rs, crates/jaxe-gpu/src/pipeline/wait_rank.rs)_
-- `efe7c87e76` 2026-12-21 10:58 [other] feat(storage): schedule independent reads under staging pressure  _(files: crates/jaxe-hle/src/modules/dstorage.rs, crates/jaxe-hle/src/modules/dstorage/stats.rs)_
-- `5a46208af4` 2026-12-21 10:58 [other] feat(launcher): offer one Play with last working graphics settings  _(files: crates/jaxe-hle/src/runtime.rs, tools/test_auto_tune.ps1)_
-- `bf2ac2c8b8` 2026-12-21 11:04 [other] feat(runtime): enable all three scheduling options by default  _(files: crates/jaxe-gpu/src/pipeline/inherit.rs, crates/jaxe-gpu/src/pipeline/make.rs, crates/jaxe-gpu/src/pipeline/wait_rank.rs, crates/jaxe-hle/src/modules/dstorage.rs)_
-- `71a69d1e7e` 2026-12-21 11:29 [other] fix(launcher): preserve unrelated DLLs when managing VISE  _(files: tools/test_auto_tune.ps1, tools/test_vise_menu_key.ps1)_
-- `0761896685` 2026-12-21 11:36 [other] feat(runtime): add input safeguards, streaming history and save profiles  _(files: apps/jaxe/src/main.rs, crates/jaxe-gpu/src/frame_trace.rs, crates/jaxe-gpu/src/overlay/perf.rs, crates/jaxe-hle/src/modules/dstorage.rs …)_
-- `fc12413830` 2026-12-21 12:37 [other] perf(runtime): prepare textures and pipelines and add player controls  _(files: apps/jaxe/src/mods.rs, crates/jaxe-formats/src/texture.rs, crates/jaxe-gpu/src/capture.rs, crates/jaxe-gpu/src/dlssfg.rs …)_
-- `62d4406cbb` 2026-12-21 13:07 [other] feat(shader): enable both screen probe passes in Auto on all GPUs  _(files: crates/jaxe-gpu/src/host.rs, crates/jaxe-shader/src/emit/mod.rs, crates/jaxe-shader/src/emit/probe.rs, crates/jaxe-shader/src/key_sources.rs …)_
-- `9a3455338b` 2026-12-21 13:41 [other] fix(gpu): refund cancelled reads and queue texture work by address  _(files: crates/jaxe-gpu/src/frame_trace.rs, crates/jaxe-gpu/src/host/hitches.rs, crates/jaxe-gpu/src/list.rs, crates/jaxe-gpu/src/texevents.rs …)_
-- `609969aa4b` 2026-12-21 13:41 [other] perf(gpu): adapt capped Radeon flips to sustained uneven pacing  _(files: crates/jaxe-gpu/src/frame.rs, crates/jaxe-gpu/src/frame/adaptive.rs)_
-- `69e970e12e` 2026-12-21 13:41 [other] fix(gpu): order position copies and stage RT sizes on RDNA2  _(files: crates/jaxe-gpu/src/host.rs, crates/jaxe-gpu/src/rt.rs)_
-- `dd7de50c89` 2026-12-21 13:41 [other] fix(gpu): order distant window draws after compute writes on Radeon  _(files: crates/jaxe-gpu/src/barriers.rs, crates/jaxe-gpu/src/draw.rs)_
-- `241356e724` 2026-12-21 13:41 [other] fix(shader): use explicit gradients for Radeon road normals  _(files: crates/jaxe-shader/src/emit/bitcode/opt.rs, crates/jaxe-shader/src/emit/bitcode/opt/road.rs, crates/jaxe-shader/src/emit/by_hash.rs, crates/jaxe-shader/src/key_sources.rs …)_
-- `ffa88e1004` 2026-12-21 13:41 [other] perf(loader): handle eligible SSE4a fields on CPUs without SSE4a  _(files: crates/jaxe-loader/src/console_insn.rs, crates/jaxe-loader/src/console_insn/fields.rs)_
-- `b7586e9ce4` 2026-12-21 13:41 [other] fix(benchmark): isolate standard drives and check camera movement  _(files: crates/jaxe-gpu/src/dlssfg.rs, crates/jaxe-gpu/src/host.rs, crates/jaxe-hle/src/benchfly.rs, tools/test_cpu_benchmark.ps1)_
-- `37b9d6191e` 2026-12-21 13:44 [other] perf(runtime): rank GPU work and reuse scene data during streaming  _(files: apps/jaxe/src/run.rs, apps/jaxe/src/run/shadows.rs, crates/jaxe-formats/src/bcpack.rs, crates/jaxe-formats/src/bcpack/avx2.rs …)_
-- `284452c264` 2026-12-21 13:58 [other] Merge pull request #449 from JaxeMaster/fix/launcher-cache-breakdown  _(files: tools/test_launcher_responsiveness.ps1)_
-- `c336776647` 2026-12-21 13:59 [other] Merge pull request #451 from JaxeMaster/feat/adaptive-flicker-protection  _(files: tools/test_auto_tune.ps1, tools/test_flicker_launcher.ps1)_
-- `c3ae02c195` 2026-12-21 14:01 [other] Merge pull request #453 from JaxeMaster/feat/session-diagnostics  _(files: apps/jaxe/src/main.rs, apps/jaxe/src/run.rs, crates/jaxe-gpu/src/capture.rs, crates/jaxe-gpu/src/dlssfg.rs …)_
-- `a831a6325a` 2026-12-21 14:02 [other] Merge pull request #454 from JaxeMaster/feat/hitch-analysis-and-recovery  _(files: apps/jaxe/src/main.rs, crates/jaxe-gpu/src/frame_trace.rs, crates/jaxe-gpu/src/host.rs, crates/jaxe-gpu/src/host/hitches.rs …)_
-- `aa148b82c8` 2026-12-21 14:03 [other] Merge pull request #457 from JaxeMaster/feat/input-streaming-and-profiles  _(files: apps/jaxe/src/main.rs, crates/jaxe-gpu/src/frame_trace.rs, crates/jaxe-gpu/src/overlay/perf.rs, crates/jaxe-hle/src/modules/dstorage.rs …)_
-- `9d8a5c72bd` 2026-12-21 14:03 [other] Merge pull request #456 from JaxeMaster/fix/preserve-vise-conflicts  _(files: tools/test_auto_tune.ps1, tools/test_vise_menu_key.ps1)_
-- `07d0c55820` 2026-12-21 14:04 [other] Merge pull request #459 from JaxeMaster/perf/streaming-and-pipeline-preparation  _(files: apps/jaxe/src/mods.rs, crates/jaxe-formats/src/texture.rs, crates/jaxe-gpu/src/capture.rs, crates/jaxe-gpu/src/dlssfg.rs …)_
-- `d3b3b1d25a` 2026-12-21 14:04 [other] Merge pull request #465 from JaxeMaster/perf/radeon-streaming-and-cpu  _(files: crates/jaxe-gpu/src/barriers.rs, crates/jaxe-gpu/src/dlssfg.rs, crates/jaxe-gpu/src/draw.rs, crates/jaxe-gpu/src/frame.rs …)_
-- `2bc8c0873f` 2026-12-21 14:06 [other] Merge pull request #466 from JaxeMaster/perf/scene-diagnostics-and-rendering  _(files: apps/jaxe/src/run.rs, apps/jaxe/src/run/shadows.rs, crates/jaxe-formats/src/bcpack.rs, crates/jaxe-formats/src/bcpack/avx2.rs …)_
-- `cde403e767` 2026-12-21 14:12 [other] Merge pull request #438 from JaxeMaster/feat/perf-panel-f3  _(files: crates/jaxe-game/src/settings.rs, crates/jaxe-gpu/src/fsrfg.rs, crates/jaxe-gpu/src/nr.rs, crates/jaxe-gpu/src/overlay.rs …)_
-- `07ee75cec8` 2026-12-21 14:15 [other] Merge pull request #437 from JaxeMaster/fix/launcher-default-height  _(files: tools/test_launcher_responsiveness.ps1, tools/test_launcher_startup.ps1)_
-- `57505f95df` 2026-12-21 15:25 [other] feat(gpu): reuse shader translations and inspect frame stalls  _(files: apps/jaxe/src/main.rs, apps/jaxe/src/run.rs, crates/jaxe-gpu/src/barriers.rs, crates/jaxe-gpu/src/draw.rs …)_
-- `8d9284291f` 2026-12-21 17:01 [other] feat(runtime): diagnose slow frames and recover failed launcher updates  _(files: apps/jaxe/src/run.rs, crates/jaxe-gpu/src/barriers.rs, crates/jaxe-gpu/src/cardzones.rs, crates/jaxe-gpu/src/flash.rs …)_
-- `80898adc2d` 2026-12-21 17:51 [other] feat(input): steer break-in puzzles with the mouse without Alt  _(files: apps/jaxe/src/run.rs, crates/jaxe-game/src/prompts.rs, crates/jaxe-game/src/prompts/hook.rs, crates/jaxe-hle/src/lib.rs …)_
-- `df478f7ce5` 2026-12-21 18:55 [other] perf(gpu): pool tiles for incomplete texture mip chains  _(files: crates/jaxe-gpu/src/host.rs, crates/jaxe-gpu/src/host/diagnostic_tests.rs, crates/jaxe-gpu/src/host/mip_tiles.rs, crates/jaxe-gpu/src/host/mip_tiles/arena.rs …)_
-- `0fe6a67ade` 2026-12-21 19:49 [other] perf(gpu): trace frame work and reuse streaming resources  _(files: apps/jaxe/src/subrender.rs, apps/jaxe/src/translate.rs, crates/jaxe-core/src/config.rs, crates/jaxe-gpu/src/barriers.rs …)_
-- `ad7796e6d5` 2026-12-21 19:59 [other] perf(gpu): enable frame scheduling and streaming by default  _(files: crates/jaxe-core/src/config.rs, crates/jaxe-gpu/src/frame_work.rs, crates/jaxe-gpu/src/host/feedback_probe.rs, crates/jaxe-gpu/src/host/frame_schedule.rs …)_
-- `d2b1a9c47e` 2026-12-21 21:17 [other] fix(benchmark): fly a detached camera along the route  _(files: apps/jaxe/src/run.rs, crates/jaxe-gpu/src/dlssfg.rs, crates/jaxe-hle/src/benchfly.rs, crates/jaxe-hle/src/benchfly/camera.rs …)_
-- `7da7970f91` 2026-12-21 21:23 [other] feat(overlay): draw the F10 menu and F1 panel as frosted glass  _(files: crates/jaxe-gpu/src/overlay.rs, crates/jaxe-gpu/src/overlay/font.rs, crates/jaxe-gpu/src/overlay/glass.rs, crates/jaxe-gpu/src/overlay/perf.rs …)_
-- `c8ba5daffc` 2026-12-21 21:42 [other] build(release): require jaxe Launcher.exe in the release ZIP  _(files: tools/check_release_zip.py, tools/test_release_zip.py)_
-- `fcf088ca65` 2026-12-21 21:46 [other] fix(benchmark): keep the detached camera in focus  _(files: crates/jaxe-gpu/src/nodof.rs, crates/jaxe-gpu/src/pipeline.rs, crates/jaxe-gpu/src/pipeline/created.rs, crates/jaxe-hle/src/benchfly.rs …)_
-- `cee78259d6` 2026-12-21 22:17 [other] perf(gpu): batch texture updates and prepare heaps for shootouts  _(files: crates/jaxe-gpu/src/copyheaps.rs, crates/jaxe-gpu/src/copyheaps/reserve.rs, crates/jaxe-gpu/src/descriptor.rs, crates/jaxe-gpu/src/descriptor/host.rs …)_
-- `6abcd62201` 2026-12-21 22:22 [other] Merge pull request #468 from JaxeMaster/feat/shader-cache-and-frame-analysis  _(files: apps/jaxe/src/main.rs, apps/jaxe/src/run.rs, crates/jaxe-gpu/src/barriers.rs, crates/jaxe-gpu/src/draw.rs …)_
-- `1b7ed62f9b` 2026-12-21 22:23 [other] Merge pull request #476 from JaxeMaster/feat/frame-diagnostics-and-recovery  _(files: apps/jaxe/src/run.rs, crates/jaxe-gpu/src/barriers.rs, crates/jaxe-gpu/src/cardzones.rs, crates/jaxe-gpu/src/flash.rs …)_
-- `e00d2cefe6` 2026-12-21 22:23 [other] Merge pull request #487 from JaxeMaster/perf/hybrid-mip-allocation  _(files: crates/jaxe-gpu/src/host.rs, crates/jaxe-gpu/src/host/diagnostic_tests.rs, crates/jaxe-gpu/src/host/mip_tiles.rs, crates/jaxe-gpu/src/host/mip_tiles/arena.rs …)_
-- `35a9048396` 2026-12-21 22:23 [other] feat(launcher): keep settings usable while shaders compile  _(files: tools/test_launcher_responsiveness.ps1)_
-- `7edbc46d73` 2026-12-21 22:24 [other] Merge pull request #490 from JaxeMaster/perf/frame-work-and-streaming  _(files: apps/jaxe/src/run.rs, apps/jaxe/src/subrender.rs, apps/jaxe/src/translate.rs, crates/jaxe-core/src/config.rs …)_
-- `c277c6180e` 2026-12-21 22:25 [other] fix(gpu): integrate streaming batches with frame scheduling  _(files: apps/jaxe/src/main.rs, apps/jaxe/src/run.rs, apps/jaxe/src/subrender.rs, apps/jaxe/src/translate.rs …)_
-- `0b3ab5866e` 2026-12-21 22:26 [other] Merge pull request #502 from JaxeMaster/perf/aim-and-shootout-streaming  _(files: crates/jaxe-gpu/src/copyheaps.rs, crates/jaxe-gpu/src/copyheaps/reserve.rs, crates/jaxe-gpu/src/descriptor.rs, crates/jaxe-gpu/src/descriptor/host.rs …)_
-- `270b7aeb2c` 2026-12-21 22:31 [other] Merge pull request #496 from Nahkaisukki/fix/ship-launcher-exe  _(files: tools/check_release_zip.py, tools/test_release_zip.py)_
-- `8e0176fb3b` 2026-12-21 22:36 [other] Merge pull request #503 from Nahkaisukki/feat/settings-while-compiling  _(files: tools/test_launcher_responsiveness.ps1)_
-- `4203cf7305` 2026-12-21 22:38 [other] Merge pull request #478 from xarty-develop/feat/mouse-steered-breakins  _(files: crates/jaxe-game/src/prompts.rs, crates/jaxe-game/src/prompts/hook.rs, crates/jaxe-hle/src/drillhook.rs, crates/jaxe-hle/src/lib.rs …)_
-- `460c0e8541` 2026-12-21 22:41 [other] fix(shader): add RDNA2 RX6000 Anti-Crash pack v1  _(files: crates/jaxe-gpu/src/host.rs, crates/jaxe-gpu/src/pipeline.rs, crates/jaxe-gpu/src/shader_cache.rs, crates/jaxe-shader/src/emit/bitcode.rs …)_
-- `f6e093d586` 2026-12-21 22:41 [other] Merge pull request #495 from Nahkaisukki/feat/glass-menu  _(files: crates/jaxe-gpu/src/overlay.rs, crates/jaxe-gpu/src/overlay/font.rs, crates/jaxe-gpu/src/overlay/glass.rs, crates/jaxe-gpu/src/overlay/perf.rs …)_
-- `b906ee4eda` 2026-12-21 22:46 [other] Merge pull request #504 from JaxeMaster/fix/rx6000-live-lanes  _(files: crates/jaxe-gpu/src/host.rs, crates/jaxe-gpu/src/pipeline.rs, crates/jaxe-gpu/src/shader_cache.rs, crates/jaxe-shader/src/emit/bitcode.rs …)_
-- `c5f7a4adb3` 2026-12-21 22:47 [other] fix(overlay): keep the Memory auto status clear of its label  _(files: crates/jaxe-gpu/src/cardmem/auto.rs, crates/jaxe-gpu/src/overlay/perf.rs)_
-- `a7c9b8c23b` 2026-12-21 22:52 [other] Merge pull request #505 from Nahkaisukki/fix/f1-memory-status-overlap  _(files: crates/jaxe-gpu/src/cardmem/auto.rs, crates/jaxe-gpu/src/overlay/perf.rs)_
-- `08b657a1d8` 2026-12-21 22:53 [other] fix(launcher): report the mod menus Play installed in the summary  _(files: tools/test_auto_tune.ps1)_
-- `c331517955` 2026-12-21 22:59 [other] Merge pull request #507 from Nahkaisukki/fix/multiplayer-mod-menu-summary  _(files: tools/test_auto_tune.ps1)_
-
-## gabztoo/LumeGX-RDNA1 — 40 new code commit(s) (compare)
-
-- `f85525a266` 2026-12-21 21:15 [gpu] gpu: skip diagnostic footprint and overlap queries in ordinary builds  _(files: crates/larp-gpu/src/mips.rs, crates/larp-gpu/src/pieces.rs, crates/larp-gpu/src/texevents.rs)_
-- `9af61414f5` 2026-12-21 21:15 [gpu] gpu: gate per-worker refresh timing on diagnostics  _(files: crates/larp-gpu/src/host.rs)_
-- `aaf2469884` 2026-12-21 21:36 [gpu] Merge pull request #188 from Ticklect/perf/skip-resource-diagnostics  _(files: crates/larp-gpu/src/mips.rs, crates/larp-gpu/src/pieces.rs, crates/larp-gpu/src/texevents.rs)_
-- `a0989865c0` 2026-12-21 21:38 [gpu] Merge pull request #189 from Ticklect/perf/skip-wide-refresh-timing  _(files: crates/larp-gpu/src/host.rs)_
-- `60261ca780` 2026-12-22 00:12 [gpu] achievements: the game's 55 are unlocked, kept and shown in the game  _(files: apps/larp/src/run.rs, crates/larp-achievements/Cargo.toml, crates/larp-achievements/art/00.png, crates/larp-achievements/art/01.png …)_
-- `f0bc47a844` 2026-12-22 00:12 [gpu] Discord Rich Presence: the game on the player's profile  _(files: apps/larp-launcher/src/highlights.rs, apps/larp-launcher/src/interior.rs, apps/larp-launcher/src/play.rs, apps/larp-launcher/src/settings.rs …)_
-- `8e692af1f5` 2026-12-22 00:12 [other] launcher: an Achievements page, and the game in the Steam library  _(files: apps/larp-launcher/CREDITS.md, apps/larp-launcher/Cargo.toml, apps/larp-launcher/THIRD-PARTY.txt, apps/larp-launcher/src/highlights.rs …)_
-- `a0e5311b61` 2026-12-22 00:12 [gpu] Merge branch 'claude/discord-rich-presence' into the achievements branch  _(files: apps/larp-launcher/src/highlights.rs, apps/larp-launcher/src/interior.rs, apps/larp-launcher/src/play.rs, apps/larp-launcher/src/settings.rs …)_
-- `af4a5c7f2c` 2026-12-22 00:12 [gpu] Merge LumeGX main (#189) into the achievements branch  _(files: crates/larp-gpu/src/host.rs, crates/larp-gpu/src/mips.rs, crates/larp-gpu/src/pieces.rs, crates/larp-gpu/src/texevents.rs)_
-- `b82a913ca6` 2026-12-22 00:21 [other] launcher: the Achievements page in all ten languages  _(files: apps/larp-launcher/src/texts_more.rs, apps/larp-launcher/src/trophies.rs)_
-- `25354d1d12` 2026-12-22 02:32 [other] launcher: every build knows the log intake, so a release offers automated logs  _(files: apps/larp-launcher/src/interior.rs, apps/larp-launcher/src/support.rs)_
-- `1fecf624a1` 2026-12-22 02:39 [other] launcher: no update channel of its own unless a build names one  _(files: apps/larp-launcher/src/center.rs, apps/larp-launcher/src/texts_more.rs, apps/larp-launcher/src/update.rs)_
-- `152ad5c8ee` 2026-12-22 02:57 [other] launcher: leave the translation tables as they were  _(files: apps/larp-launcher/src/texts_more.rs)_
-- `0ae0c44dd7` 2026-12-22 06:12 [shader] Shaders: sun shadow tiles, far lamps, hair and sampler fixes; faster translation  _(files: crates/larp-shader/src/emit/bitcode.rs, crates/larp-shader/src/emit/buffer_tests.rs, crates/larp-shader/src/emit/by_hash.rs, crates/larp-shader/src/emit/by_hash/code.rs …)_
-- `a42d5c358a` 2026-12-22 06:12 [core] Pipelines: shorter first starts, less memory, a shipped list of those play needs  _(files: crates/larp-game/src/early_pipelines/b99f876b74d4a77f.txt, crates/larp-game/src/hot_pipelines/b99f876b74d4a77f.txt, crates/larp-gpu/src/perf_flags.rs, crates/larp-gpu/src/phases.rs …)_
-- `3fb65527f9` 2026-12-22 06:12 [gpu] Streaming and memory: textures made ahead, cheaper copies, upload heaps before Windows 24H2  _(files: crates/larp-gpu/d3d12ma/shim.cpp, crates/larp-gpu/src/cardmem.rs, crates/larp-gpu/src/cardzones.rs, crates/larp-gpu/src/copyback.rs …)_
-- `d3f415d2f7` 2026-12-22 06:12 [gpu] F9: compact meter with processor and graphics card use  _(files: crates/larp-gpu/src/overlay.rs, crates/larp-gpu/src/overlay/cpu.rs, crates/larp-gpu/src/overlay/gpu.rs, crates/larp-gpu/src/overlay/perf.rs …)_
-- `18401489e3` 2026-12-22 06:12 [gpu] Recording: list lifetimes, barriers, late frames told apart; unused switches removed  _(files: crates/larp-gpu/Cargo.toml, crates/larp-gpu/src/allocators.rs, crates/larp-gpu/src/antilag.rs, crates/larp-gpu/src/antilag/trial.rs …)_
-- `f2231b7f04` 2026-12-22 06:12 [core] Recording threads by the PC's processors; the title's async compute off by default  _(files: apps/larp/build.rs, apps/larp/src/copyback.rs, apps/larp/src/hooks.rs, apps/larp/src/main.rs …)_
-- `3b9f1c489b` 2026-12-22 06:12 [hle] Sound and storage: Opus on threads of its own, a faster reverb, archive reads through the cache  _(files: crates/larp-formats/src/xma.rs, crates/larp-hle/src/modules/apu.rs, crates/larp-hle/src/modules/audio.rs, crates/larp-hle/src/modules/d3d12x.rs …)_
-- `3a90ecd853` 2026-12-22 06:12 [hle] Input: every key press, click and wheel notch reaches the game  _(files: crates/larp-hle/src/modules/gameinput.rs, crates/larp-hle/src/modules/gameinput/events.rs, crates/larp-hle/src/modules/gameinput/mnk.rs, crates/larp-hle/src/modules/gameinput/mouse.rs …)_
-- `74be6174ce` 2026-12-22 06:12 [hle] F10 menu: five tabs, mouse, restore, picture effects; a check of the settings files  _(files: crates/larp-hle/src/lib.rs, crates/larp-hle/src/screenfx.rs, crates/larp-hle/src/settings.rs, crates/larp-hle/src/settings/check.rs …)_
-- `d15e124763` 2026-12-22 06:12 [other] Launcher: console and quality profile, settings check, Developer Mode hint  _(files: apps/larp-launcher/CREDITS.md, apps/larp-launcher/Cargo.toml, apps/larp-launcher/src/interior.rs, apps/larp-launcher/src/main.rs …)_
-- `7ebbddf06c` 2026-12-22 06:12 [other] Docs: launcher profiles, switches, credits and NOTICE  _(files: tools/rat-speed/package.ps1, tools/rat-speed/prepare.py)_
-- `0df859c31a` 2026-12-22 06:12 [gpu] Screen probes: the lamps' level held steady  _(files: crates/larp-gpu/src/screenprobes.rs, crates/larp-gpu/src/screenprobes_lamps.hlsli)_
-- `615744be4c` 2026-12-22 06:12 [gpu] Screen probes: a ray outside is not blocked by the occupancy grid's cells of its own surface (LARP_PROBE_OCC_OWN=1 turns it on; off by default)  _(files: crates/larp-gpu/src/screenprobes.rs, crates/larp-gpu/src/screenprobes_sky.hlsli, crates/larp-gpu/src/screenprobes_sky.rs)_
-- `449c95b4b6` 2026-12-22 06:12 [gpu] Screen probes: our pass follows the title's probe grid at every global illumination quality  _(files: apps/larp/src/hooks.rs, apps/larp/src/run.rs, crates/larp-gpu/src/screenprobes.hlsl, crates/larp-gpu/src/screenprobes.rs …)_
-- `ddb890717e` 2026-12-22 06:12 [shader] Reflections at the ultra global illumination quality: full-size resolve and filters, ranges with a length, shared tile lists freed once  _(files: apps/larp/src/hooks.rs, apps/larp/src/run.rs, crates/larp-shader/src/emit/by_hash.rs, crates/larp-shader/src/emit/by_hash/code.rs …)_
-- `91615a6066` 2026-12-22 06:12 [gpu] Screen probes: textures kept from an earlier dispatch are known by our copy alone (a frame reset froze the game)  _(files: crates/larp-gpu/src/list.rs, crates/larp-gpu/src/screenprobes.rs, crates/larp-gpu/src/screenprobes/lampterm.rs, crates/larp-gpu/src/screenprobes_sky.rs)_
-- `df8a76cee8` 2026-12-22 06:12 [gpu] Screen probes: no dark streaks behind vehicles in shade  _(files: crates/larp-gpu/src/screenprobes.rs, crates/larp-gpu/src/screenprobes/histfill.rs, crates/larp-gpu/src/screenprobes/worldcache.rs, crates/larp-gpu/src/screenprobes_sky.hlsli …)_
-- `55f550bc5d` 2026-12-22 06:12 [gpu] launcher 3.1.1: safer updates, an install-by-itself option, and fixes  _(files: apps/larp-launcher/Cargo.toml, apps/larp-launcher/build.rs, apps/larp-launcher/src/center.rs, apps/larp-launcher/src/community.rs …)_
-- `5a365a3aae` 2026-12-22 06:27 [gpu] Screen probes: a room's level from places in the room  _(files: crates/larp-gpu/src/screenprobes.hlsl, crates/larp-gpu/src/screenprobes.rs, crates/larp-gpu/src/screenprobes/room.rs, crates/larp-gpu/src/screenprobes/worldcache.rs …)_
-- `52c0540fb0` 2026-12-22 06:58 [other] launcher: "Last Exit Before Dawn" is the menu's music  _(files: apps/larp-launcher/CREDITS.md, apps/larp-launcher/assets/sound/lumegx_song5_last_exit_before_dawn.ogg, apps/larp-launcher/src/launcher_audio.rs)_
-- `e5418cc3e6` 2026-12-22 07:04 [core] Merge lumegx-1.0.11 into the achievements and launcher 3.1.1 branch  _(files: apps/larp-launcher/CREDITS.md, apps/larp-launcher/Cargo.toml, apps/larp-launcher/src/center.rs, apps/larp-launcher/src/interior.rs …)_
-- `7d41643219` 2026-12-22 07:04 [other] Merge commit 'refs/pr/201' into claude/release-1.0.11-junto  _(files: apps/larp-launcher/src/interior.rs, apps/larp-launcher/src/support.rs)_
-- `e130e66a33` 2026-12-22 07:21 [other] Merge PR 202: no update channel of its own  _(files: apps/larp-launcher/src/center.rs, apps/larp-launcher/src/paths.rs, apps/larp-launcher/src/update.rs)_
-- `ec5b21ebcd` 2026-12-22 07:27 [core] Merge pull request #207 from gabztoo/lumegx-1.0.11  _(files: apps/larp-launcher/CREDITS.md, apps/larp-launcher/Cargo.toml, apps/larp-launcher/src/interior.rs, apps/larp-launcher/src/main.rs …)_
-- `bfc5134301` 2026-12-22 07:27 [other] Merge pull request #201 from gabztoo/fix/logs-intake-address  _(files: apps/larp-launcher/src/interior.rs, apps/larp-launcher/src/support.rs)_
-- `6989e0c110` 2026-12-22 07:27 [other] Merge pull request #202 from gabztoo/launcher/no-own-update-channel  _(files: apps/larp-launcher/src/center.rs, apps/larp-launcher/src/update.rs)_
-- `a4a7518cfd` 2026-12-22 07:29 [gpu] Merge pull request #206 from gabztoo/claude/launcher-status-presets  _(files: apps/larp-launcher/CREDITS.md, apps/larp-launcher/Cargo.toml, apps/larp-launcher/THIRD-PARTY.txt, apps/larp-launcher/assets/sound/lumegx_song5_last_exit_before_dawn.ogg …)_
-
-## apxllxz/Aetos — 4 new code commit(s) (compare)
-
-- `67d994994a` 2026-12-21 13:13 [other] release: Aetos 1.9.19 — restore host D3D12 async compute queue (fix 1.9.16-1.9.18 FPS regression)  _(files: tools/dist/bin/launch.ps1, tools/dist/launcher.cmd, tools/launcher.ps1)_
-- `ca5b289ea2` 2026-12-21 21:42 [core] release: Aetos 1.9.20 — port vignette and aim_vignette removal from skuza-oss/vodka  _(files: apps/larp/src/hooks.rs, apps/larp/src/run.rs, crates/larp-game/src/hooks.rs, crates/larp-game/src/settings.rs …)_
-- `8f6f4833cc` 2026-12-21 22:15 [core] release: Aetos 1.9.21 — port first_person_fov, crowd_density, traffic_density, draw_scale and rain_fix from skuza-oss/vodka  _(files: apps/larp/src/first_person_fov.rs, apps/larp/src/hooks.rs, apps/larp/src/main.rs, apps/larp/src/rain.rs …)_
-- `2a08c9bd69` 2026-12-21 22:51 [gpu] release: Aetos 1.9.22 — fix 4.5x global barrier fallback on heapfeed aliases, cap XeMFG 4x backpressure, port vodka PR #5190  _(files: apps/larp/src/aim_selection.rs, apps/larp/src/main.rs, apps/larp/src/run.rs, crates/larp-gpu/src/barriers.rs …)_
+- `10b02394ab` 2026-12-22 15:14 [core] NVIDIA NIS sharpening on DLSS's picture (third sharpener choice, from VODKA v0.8)  _(files: crates/larp-game/src/settings.rs, crates/larp-gpu/src/nis/LICENSE.txt, crates/larp-gpu/src/nis/NIS_Main.hlsl, crates/larp-gpu/src/nis/NIS_Scaler.h …)_
+- `ac56576494` 2026-12-22 15:14 [gpu] Opt-in RAM protection: a hard working-set floor for the game (LARP_WORKING_SET_MIN_MB)  _(files: apps/larp/src/run.rs, crates/larp-gpu/src/pipeline/manifest.rs, crates/larp-hle/src/runtime.rs)_
+- `e1bc4c3ed5` 2026-12-22 15:14 [gpu] Achievements (opt-in): the title's own unlock reports, and a Başarımlar page (launcher 2.4)  _(files: apps/larp/src/run.rs, crates/larp-gpu/src/pipeline/manifest.rs, crates/larp-hle/src/werfesr/basarim.rs, crates/larp-hle/src/werfesr/mod.rs)_
+- `edc18ebf18` 2026-12-22 15:14 [gpu] System watcher in the log, log analysis reads it, achievements matched to trophies  _(files: apps/larp/src/run.rs, crates/larp-gpu/src/pipeline/manifest.rs, crates/larp-hle/src/werfesr/mod.rs, crates/larp-hle/src/werfesr/sistem.rs)_
+- `daaa450b2d` 2026-12-22 15:14 [core] SHADDER v11.5's crash/hang guards and RAM saving, both opt-in  _(files: apps/larp/Cargo.toml, apps/larp/src/main.rs, apps/larp/src/poolfix.rs, apps/larp/src/poolfull.rs …)_
+- `b9d1f2ed89` 2026-12-22 15:14 [gpu] Audit fixes: no cash scan, no file writes on hot threads, device-creation watch, launcher bugs  _(files: crates/larp-gpu/src/drivercache.rs, crates/larp-gpu/src/featlog.rs, crates/larp-gpu/src/host.rs, crates/larp-gpu/src/pipeline/manifest.rs …)_
+- `23b7744b97` 2026-12-22 15:14 [gpu] ram_lean: less RAM held by the engine and the driver (opt-in)  _(files: apps/larp/Cargo.toml, apps/larp/src/heapprof.rs, apps/larp/src/main.rs, crates/larp-gpu/src/heaps.rs …)_
+- `7200fa4649` 2026-12-22 15:14 [gpu] ram_prefetch: read the game's paged-out memory back in the background (opt-in)  _(files: apps/larp/src/run.rs, crates/larp-gpu/src/pipeline/manifest.rs, crates/larp-hle/src/werfesr/mod.rs, crates/larp-hle/src/werfesr/ramgeri.rs)_
+- `f4310130e4` 2026-12-22 15:30 [gpu] Mouse in the F10 settings menu and the F4 menu  _(files: crates/larp-gpu/src/overlay.rs, crates/larp-gpu/src/overlay/modern.rs, crates/larp-hle/src/menumouse.rs, crates/larp-hle/src/modules/gameinput.rs …)_
+- `6146304aab` 2026-12-22 15:30 [gpu] Two picture fixes from VODKA 0.9, both opt-in  _(files: crates/larp-gpu/src/barriers.rs, crates/larp-gpu/src/draw.rs, crates/larp-gpu/src/hairtables.rs, crates/larp-gpu/src/host.rs …)_
 
 ## Latest heads
 
 | Repo | Head |
 |---|---|
-| skuza-oss/vodka | `e71f45ab58` |
-| VGLALALA/vodka-rdna | `db1ed58ba9` |
 | recompdev/tequila | `d2f9bf172d` |
 | larp-more-better/larp-more-better | `82a3657af3` |
-| JaxeMaster/Jaxe | `c331517955` |
-| VictoryX-dev/Revive | `af7240ea51` |
+| JaxeMaster/Jaxe | `f66ddb4bb7` |
+| VictoryX-dev/Revive | `629f4dd08f` |
 | sanzaru-js/BedLarp | `2b2bba8e23` |
-| gabztoo/LumeGX-RDNA1 | `639af729ff` |
+| gabztoo/LumeGX-RDNA1 | `7498e53dd5` |
 | wizard369op/wizardslop | `5ec975fd09` |
 | LadrilloEnBici/Allan | `b31fca6d32` |
 | fabionfsc/sixseven | `14785f5e8f` |
-| WERFESR/PANDIK-WERFESR-SHADDER | `5632898ff3` |
+| WERFESR/PANDIK-WERFESR-SHADDER | `4295461fad` |
 | apxllxz/Aetos | `2a08c9bd69` |
 
