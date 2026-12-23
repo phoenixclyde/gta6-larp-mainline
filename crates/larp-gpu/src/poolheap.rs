@@ -547,7 +547,19 @@ fn retire(due: Vec<Heaps>) {
     for heaps in due {
         #[cfg(test)]
         HANDED.fetch_add(1, Relaxed);
+        rest_heaps(&heaps);
         crate::host::retire(Evicted(heaps));
+    }
+}
+
+/// Returns retired alias-pool heaps to WDDM's default residency priority,
+/// outside the layout lock: lists and pending evictions can still name them.
+///
+/// Adapted from VODKA `7ace602e` (GPL-3.0-or-later).
+fn rest_heaps(heaps: &[ID3D12Heap]) {
+    let Some(host) = crate::host::host() else { return };
+    for heap in heaps {
+        crate::residency::heap_priority(&host.device, heap, false);
     }
 }
 
@@ -631,6 +643,9 @@ impl Ended {
         let Replaced { placement, heaps, slots, looks, .. } = self.layout;
         // SAFETY: plain queries of live heaps.
         let bytes: u64 = heaps.iter().map(|heap| unsafe { heap.GetDesc() }.SizeInBytes).sum();
+        // Retired layouts' heaps stop outranking live data
+        // (adapted from VODKA `7ace602e`, GPL-3.0-or-later).
+        rest_heaps(&heaps);
         drop(heaps);
         tracing::info!(
             "alias pool: the title replaced its placement {placement}, {} MB shared: {slots} view slots let go of what they \
@@ -1644,8 +1659,11 @@ fn lay_out(
         // `crate::resource` (`residency::for_texture_flags`), placed here
         // they take their heap's priority, which is theirs (high) unless
         // turned off (`residency::alias_pool`, LARP_RESIDENCY_ALIAS_POOL=0).
+        // Adapted from VODKA `7ace602e` (GPL-3.0-or-later): high while the
+        // layout is live; [`retire`] and [`Ended::say`] return retired heaps
+        // to WDDM's default priority.
         if crate::residency::alias_pool() {
-            crate::residency::set_heap(&host.device, &heap, crate::residency::Priority::Critical);
+            crate::residency::heap_priority(&host.device, &heap, true);
         }
         crate::host::name(&heap, || format!("the alias pool {:#x}+{:#x}, heap {n}", range.0, range.1 - range.0));
         held += desc.SizeInBytes;
