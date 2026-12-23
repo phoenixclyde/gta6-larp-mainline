@@ -185,7 +185,8 @@ pub const SETTINGS: &[Setting] = &[
         "Frame rate target",
         GROUP_DISPLAY,
         Target::Options,
-        Kind::Choice(&[("30", "30"), ("40", "40"), ("60", "60")]),
+        // Adapted from VODKA `e4c1445` (GPL-3.0-or-later): 120 FPS cap choice.
+        Kind::Choice(&[("30", "30"), ("40", "40"), ("60", "60"), ("120", "120")]),
         "60 in a new package",
         "Frames a second the game aims for. Wins over the cap in the in-game menu (F10).",
     ),

@@ -551,6 +551,20 @@ mod tests {
         *clock() = None;
     }
 
+    /// Adapted from VODKA `e4c1445` (GPL-3.0-or-later): a 120 FPS cap paces
+    /// at 8_333 us and is not undone by the title's 60 Hz display commits.
+    #[test]
+    fn a_120_cap_paces_at_8_333_us_whatever_interval_the_title_asks_for() {
+        let tick = Duration::from_nanos(8_333_333);
+        assert_eq!(paced(Duration::from_micros(16_667), 120, || Duration::ZERO).interval, tick);
+        assert_eq!(paced(Duration::from_micros(33_333), 120, || Duration::ZERO).interval, tick);
+        // The title's own interval only shows without a cap.
+        assert_eq!(
+            paced(Duration::from_micros(33_333), 0, || Duration::ZERO).interval,
+            Duration::from_micros(33_333)
+        );
+    }
+
     #[test]
     fn uncapped_and_default_high_cap_waits_keep_plain_sleep() {
         let wait = Duration::from_millis(2);
