@@ -1840,8 +1840,7 @@ pub extern "system" fn query(context: *mut *mut c_void, desc: *mut u8) -> u32 {
             if render == 0 || out.is_null() {
                 return FFX_PARAMETER;
             }
-            // As FSR: 8 times the ratio of pixel areas.
-            let count = (8.0f32 * (display as f32 / render as f32).powf(2.0)) as i32;
+            let count = jitter_phase_count(render, display);
             // SAFETY: the title's out pointer.
             unsafe { out.write(count) };
             FFX_OK
@@ -1881,6 +1880,17 @@ pub extern "system" fn query(context: *mut *mut c_void, desc: *mut u8) -> u32 {
             FFX_UNKNOWN_DESCTYPE
         }
     }
+}
+
+/// Halton jitter phase count for a render-to-display width ratio, matching
+/// NVIDIA DLSS Programming Guide section 3.7.1 and FidelityFX FSR2/FSR3:
+/// `ceil(8 * (display / render)^2)`, clamped to at least 1.
+fn jitter_phase_count(render: u32, display: u32) -> i32 {
+    if render == 0 || display == 0 {
+        return 1;
+    }
+    let ratio = f64::from(display) / f64::from(render);
+    (8.0 * ratio * ratio).ceil().clamp(1.0, f64::from(i32::MAX)) as i32
 }
 
 fn once_unknown(call: &str, kind: u64) {
@@ -2352,6 +2362,7 @@ struct Upscaled {
 
 /// What ray reconstruction alone takes of a dispatch.
 struct RrInputs {
+    scene: usize,
     /// The title's type of the list the dispatch is in (`crate::list::kind_of`).
     list_kind: Option<u32>,
     frame: u64,
@@ -2401,7 +2412,17 @@ fn ray_reconstruct(pass: &Pass, state: &mut crate::draw::State, rr: &RrInputs, m
         Ok(guides) => guides,
         Err(why) => return without(why, made_here),
     };
-    evaluate_guided(pass, state, &feature, &guides, view, mask)
+    let water = crate::rr::water::enabled().then(|| {
+        rr.depth_inverted && !pass.title_reset && crate::rr::water::apply(
+            list, state, &guides, view.as_ref(), rr.scene, inputs.depth, inputs.render, rr.frame,
+        ).is_some()
+    });
+    let outcome = evaluate_guided(pass, state, &feature, &guides, view, mask);
+    if water.is_some() {
+        let prelude = list.rr.prelude();
+        crate::rr::water::evaluated(water, outcome.reset.is_some(), prelude.as_ref().map(|p| &p.pending_water));
+    }
+    outcome
 }
 
 /// Computes the `Reset` flag for one RR evaluation of `feature`, consuming
@@ -2741,6 +2762,8 @@ fn retire(ctx: &Context, holders: &AtomicUsize, contexts: &AtomicUsize) {
 /// title's list stands.
 pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u32 {
     let _zone = larp_tracy::zone!("upscaler: evaluate");
+    let water = (crate::rr::active() && crate::rr::water::enabled())
+        .then(|| crate::rr::water::Evaluation(crate::frame::current()));
     if context.is_null() || desc.is_null() {
         return FFX_PARAMETER;
     }
@@ -2868,8 +2891,9 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
     // Read before the title's list is locked: the card's room is a system
     // query under a lock of its own.
     let rr = crate::rr::active().then(|| RrInputs {
+        scene: depth as usize,
         list_kind: crate::list::kind_of(title_list),
-        frame: crate::frame::current(),
+        frame: water.as_ref().map_or_else(crate::frame::current, |w| w.0),
         headroom: crate::cardmem::headroom(),
         planes,
         fov,
@@ -3593,7 +3617,7 @@ mod tests {
     }
 
     fn rr_inputs(list_kind: Option<u32>) -> super::RrInputs {
-        super::RrInputs { list_kind, frame: 10, headroom: None, planes: [0.1, 0.0], fov: 1.0, depth_inverted: true }
+        super::RrInputs { scene: 0, list_kind, frame: 10, headroom: None, planes: [0.1, 0.0], fov: 1.0, depth_inverted: true }
     }
 
     const NO_MASK: super::Mask =
@@ -3937,6 +3961,22 @@ mod tests {
         for stated in [WRITTEN, COMPUTE_READ] {
             assert_eq!(mask(title(6), stated, Placed::No, true), MaskUse::Left, "stated {stated:#x}");
         }
+    }
+
+    #[test]
+    fn jitter_phase_count_rounds_up_per_dlss_spec() {
+        assert_eq!(super::jitter_phase_count(2560, 2560), 8);
+        // Quality 2560/1707 => 8 * 1.4997^2 = 17.993 -> 18 (not truncated to 17).
+        assert_eq!(super::jitter_phase_count(1707, 2560), 18);
+        // Ultra Quality 2560/1972 => 8 * 1.2982^2 = 13.482 -> 14 (not 13).
+        assert_eq!(super::jitter_phase_count(1972, 2560), 14);
+        // Balanced 2560/1484 => 8 * 1.725^2 = 23.80 -> 24 (not 23).
+        assert_eq!(super::jitter_phase_count(1484, 2560), 24);
+        // Performance 2560/1280 => 32.
+        assert_eq!(super::jitter_phase_count(1280, 2560), 32);
+        // Supersampling / zero guards clamp to >= 1.
+        assert_eq!(super::jitter_phase_count(8192, 1080), 1);
+        assert_eq!(super::jitter_phase_count(0, 2560), 1);
     }
 
     #[test]

@@ -45,7 +45,21 @@ Install **Proton - Experimental** through Steam (or set `PROTONPATH=/path/to/pro
 
 ---
 
-## Quickstart
+## Playing a Release Package
+
+You need Steam, a Proton, and `umu-launcher` from your distribution. Nothing has to be built.
+
+1. Unpack `larp-<version>-linux-FULL.zip` to a Linux drive and open a terminal in the `Larp` folder.
+2. Run `./linux/setup.sh` once. It makes the Proton prefix and says what is missing (`./linux/setup.sh --check` only looks).
+3. Start the launcher with `./larpcity-launcher`, or the game itself with `./linux/run.sh /path/to/game/game_scarlett_master.exe`. The launcher runs the same script, so both use the same settings and saves. If the launcher cannot open its window (on NixOS: `NoGlutinConfigs`, no OpenGL driver found), `run.sh` works without it.
+
+Leave `PROTONPATH` unset at first: `run.sh` looks through the installed Protons, passes over builds known to crash the graphics driver on this game's shaders, and prefers one with FSR 4 on AMD. If it warns about the Proton it found, install GE-Proton 11-16 or newer into `~/.local/share/Steam/compatibilitytools.d`. `./linux/run.sh --print-env` shows which one it takes.
+
+NVIDIA's shader heap setting (`larp.exe nv-profile`) and Windows' hardware-accelerated GPU scheduling are settings of the Windows driver. There is nothing to set for them under Proton.
+
+---
+
+## Quickstart from Source
 
 1. **Cross-compile `larp.exe` and replacement DXIL shaders:**
 
@@ -130,7 +144,7 @@ Choose the upscaler and its mode in F10 or `settings.ini`. With no saved choice,
 ### NVIDIA
 
 - Enables `PROTON_FORCE_NVAPI=1`, `VKD3D_FILTER_DEVICE_NAME=NVIDIA`, `DXVK_FILTER_DEVICE_NAME=NVIDIA`, and persistent NVIDIA GL/Vulkan shader caches outside the repo.
-- Sets `LARP_DLSS_PATH` and enables `LARP_REFLEX=boost` when `nvngx_dlss.dll` is present, plus `LARP_FRAME_GENERATION=2x` when `nvngx_dlssg.dll` is linked. The frame generator is deliberately left unnamed: DLSS frame generation needs an RTX 40 or newer card (NGX answers `0xBAD00001` `FeatureNotSupported` on RTX 20/30), and a generator named there is never replaced when it fails, so naming DLSS's leaves frame generation off for the whole run. Unnamed, DLSS's generates where it can and FSR's where it cannot; set `LARP_FRAME_GENERATOR` to pin one.
+- Sets `LARP_DLSS_PATH` and enables `LARP_REFLEX=boost` when `nvngx_dlss.dll` is present, plus `LARP_FRAME_GENERATION=2x` when `nvngx_dlssg.dll` is linked and `nvidia-smi` reports a card with 10 GB of memory or more. On smaller cards frame generation takes memory the game needs, so there, and where the memory is not known, it stays as set in F10 or `settings.ini` (off at first). The frame generator is deliberately left unnamed: DLSS frame generation needs an RTX 40 or newer card (NGX answers `0xBAD00001` `FeatureNotSupported` on RTX 20/30), and a generator named there is never replaced when it fails, so naming DLSS's leaves frame generation off for the whole run. Unnamed, DLSS's generates where it can and FSR's where it cannot; set `LARP_FRAME_GENERATOR` to pin one.
 - `VKD3D_CONFIG=pipeline_library_app_cache` keeps compiled pipelines in `larp`'s own disk cache instead of duplicating them in `vkd3d-proton.cache`.
 
 ### AMD
@@ -189,7 +203,7 @@ If you run `larp.exe zip-logs` directly, set `LARP_DATA_DIR` to the same Wine pa
 - **Host ray tracing disabled / shader compile errors**: The Wine builtin compiler supports the RT helper shaders. If another shader pass still fails to compile, run `./linux/setup.sh --force-d3dcompiler` to install the optional native Microsoft `d3dcompiler_47.dll` override. The old 2013 Microsoft DLL can fail with `X3506: unrecognized compiler target 'cs_5_1'` or `vs_5_1`; setup upgrades that exact version to Windows SDK 10.0.28000.2705 and saves the original as `d3dcompiler_47.dll.old-2013`. Other native DLL versions are left untouched. Check `play.log` for `host ray tracing: on` after startup; DLL presence alone does not confirm shader compilation.
 - **`int3` / `0x80000003` crash at startup (`+0x247af2d`) with a custom resolution**: the output size is one the build has no UI pool for. Use one of the sizes F10 lists under Picture → **Resolution** (`LARP_RESOLUTION` takes the same sizes and the `720p`-style aliases), or leave `LARP_RESOLUTION` and `resolution` unset.
 - **Blank/frozen window under X11 compositors (`picom`, etc.) or tiling WMs**: toggle fullscreen with your window manager or `Alt+Enter` so the compositor unredirects the swap chain window.
-- **NVIDIA: the same long stalls every session although larp's pipelines load from its cache** (#1841): `linux/run.sh` turns on the NVIDIA driver's own shader disk cache in `$LARP_LINUX_CACHE/gl-shader-cache` (with `__GL_SHADER_DISK_CACHE_SKIP_CLEANUP=1`). If `play.log` shows the pipeline blobs loading with nothing refused or missing, but stalls of several seconds come back at the same places every session, check that cache: when its index files (`*.toc`) stop changing after a session while its data file keeps growing, the driver writes new shaders without indexing them and compiles them again next time. Quit larp, move the `gl-shader-cache` folder aside (or delete it) and start again; the driver rebuilds it during the next session. One report went from stalls of up to 90 s to a longest stall of 3.5 s after doing this.
+- **NVIDIA: the same long stalls every session although larp's pipelines load from its cache** (#1841): `linux/run.sh` turns on the NVIDIA driver's own shader disk cache in `$LARP_LINUX_CACHE/gl-shader-cache` (with `__GL_SHADER_DISK_CACHE_SKIP_CLEANUP=1`). If `play.log` shows the pipeline blobs loading with nothing refused or missing, but stalls of several seconds come back at the same places every session, check that cache: when its index files (`*.toc`) stop changing after a session while its data file keeps growing, the driver writes new shaders without indexing them and compiles them again next time. Quit larp, move the `gl-shader-cache` folder aside (or delete it) and start again; the driver rebuilds it during the next session. One report went from stalls of up to 90 s to a longest stall of 3.5 s after doing this. The driver writes the index only when larp exits cleanly. To try that, start with `LARP_CLEAN_EXIT=1` and frame generation off; if larp then does not close, end it by hand and leave the variable out.
 - **No picture at all, then a crash at `+0x2215c35` after 20 to 30 s (frame 0)** (#4000): seen on one NVIDIA machine with Proton Experimental `experimental-11.0-20261123b`, with fresh prefixes and empty caches, where GE-Proton 11-17 presents. `play.log` has `stall: no frame begun for 20 s (frame 1)` and no `swap chain: presenting` line. The cause is not known yet; `linux/run.sh` prints a note after such a run and names an installed GE-Proton 11-16+ to try (`PROTONPATH=/path/to/GE-Proton11-17 ./linux/run.sh ...`).
 - **`[larp exited with code 3]` while pipelines compile**, often with `thread 'larp-pipelines-N' has overflowed its stack`: the Proton's vkd3d-proton translates some shaders wrongly and the graphics driver crashes on them, on NVIDIA and AMD. Use GE-Proton 11-16 or newer (`PROTONPATH=/path/to/GE-Proton11-17 ./linux/run.sh ...`). Seen with proton-cachyos `cachyos-11.0-20261015` and a Proton Experimental from before November 2026. A larger `LARP_WORKER_STACK_MB` does not help.
 - **Debugging stalls or black frames**: launch with `LARP_STALL_S=5` (dumps all thread stacks on stalls) or `LARP_CAPTURE=/tmp/larp-capture` (saves presented PNGs), e.g. `LARP_STALL_S=5 ./linux/run.sh`.

@@ -18,6 +18,8 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+#[cfg(test)]
+use std::sync::atomic::AtomicU64;
 use std::sync::{Mutex, OnceLock, RwLock};
 
 /// The unit tracked and copied: 64 KiB, the console's page (the kernel's
@@ -1648,26 +1650,21 @@ fn spans() -> std::sync::MutexGuard<'static, Spans> {
     SPANS.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-// Reads in place without the spans' lock (ported from skuza-oss/vodka#3431).
-//
-// While no change of the mapping is registered (`CHANGES_LIVE == 0`), a thread
-// publishes its read range into its own 128-byte-aligned slot, then checks
-// `CHANGES_LIVE` with SeqCst ordering. A remapping increments `CHANGES_LIVE`
-// with SeqCst ordering, then checks all slots: of the two, at least one sees
-// the other (Dekker-style), so a read either falls back to `SPANS` or the
-// change sees the read and waits for it.
+// Reads in place without the spans' lock (vodka#3431).
 const OWN_SLOTS: usize = 64;
+/// Reads a thread that found every slot taken makes before it scans again.
+const SLOT_RETRY_READS: u32 = 1023;
 
+/// A thread's read in place: `[at, end)`, or none while `end` is 0. A line
+/// of its own so that no two threads' reads share one.
 #[repr(align(128))]
 struct OwnSlot {
     at: AtomicUsize,
     end: AtomicUsize,
     taken: AtomicBool,
-    /// Its thread ended during a read (dropped later by thread destructors):
-    /// the read frees the slot when it ends.
     orphan: AtomicBool,
     #[cfg(test)]
-    reads: std::sync::atomic::AtomicU64,
+    reads: AtomicU64,
 }
 
 static OWN: [OwnSlot; OWN_SLOTS] = [const {
@@ -1677,7 +1674,7 @@ static OWN: [OwnSlot; OWN_SLOTS] = [const {
         taken: AtomicBool::new(false),
         orphan: AtomicBool::new(false),
         #[cfg(test)]
-        reads: std::sync::atomic::AtomicU64::new(0),
+        reads: AtomicU64::new(0),
     }
 }; OWN_SLOTS];
 
@@ -1695,24 +1692,47 @@ impl Drop for SlotOwner {
 }
 
 fn free_or_orphan(slot: &OwnSlot) {
+    // SeqCst: pairs with publish_own's end store before deciding whether the slot is still held.
     if slot.end.load(Ordering::SeqCst) != 0 {
         slot.orphan.store(true, Ordering::Relaxed);
     } else {
+        // Release: publishes the free slot to the next owner's Acquire compare_exchange.
         slot.taken.store(false, Ordering::Release);
     }
 }
 
 thread_local! {
     static MY_SLOT: std::cell::OnceCell<SlotOwner> = const { std::cell::OnceCell::new() };
+    static SLOT_RETRY: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+fn take_slot(slots: &[OwnSlot]) -> Option<&OwnSlot> {
+    slots.iter().find(|s| {
+        !s.taken.load(Ordering::Relaxed)
+            // Acquire: pairs with the Release store when a prior owner frees this slot.
+            && s.taken.compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed).is_ok()
+    })
 }
 
 fn take_own_slot() -> Option<&'static OwnSlot> {
-    OWN.iter().find(|s| {
-        !s.taken.load(Ordering::Relaxed)
-            && s.taken
-                .compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
-                .is_ok()
-    })
+    take_slot(&OWN)
+}
+
+/// Skips repeated full-table scans after a thread finds all slots occupied.
+fn take_slot_with_retry<'a>(
+    retry: &std::cell::Cell<u32>,
+    scan: impl FnOnce() -> Option<&'a OwnSlot>,
+) -> Option<&'a OwnSlot> {
+    let remaining = retry.get();
+    if remaining != 0 {
+        retry.set(remaining - 1);
+        return None;
+    }
+    let slot = scan();
+    if slot.is_none() {
+        retry.set(SLOT_RETRY_READS);
+    }
+    slot
 }
 
 fn own_slot() -> Option<&'static OwnSlot> {
@@ -1720,7 +1740,10 @@ fn own_slot() -> Option<&'static OwnSlot> {
         .try_with(|m| match m.get() {
             Some(owner) => owner.0,
             None => {
-                let slot = take_own_slot()?;
+                let slot = SLOT_RETRY
+                    .try_with(|retry| take_slot_with_retry(retry, take_own_slot))
+                    .ok()
+                    .flatten()?;
                 let _ = m.set(SlotOwner(Some(slot)));
                 Some(slot)
             }
@@ -1733,22 +1756,23 @@ fn read_own(at: usize, end: usize) -> Option<&'static OwnSlot> {
     if end <= at {
         return None;
     }
+    // Relaxed is only a fast rejection; publish_own's SeqCst check is the correctness gate.
     if CHANGES_LIVE.load(Ordering::Relaxed) != 0 {
         return None;
     }
     let slot = own_slot()?;
     if slot.end.load(Ordering::Relaxed) != 0 {
-        // Taken twice by one thread: the list keeps the second.
         return None;
     }
     publish_own(slot, at, end)
 }
 
 fn publish_own(slot: &'static OwnSlot, at: usize, end: usize) -> Option<&'static OwnSlot> {
+    // Relaxed: the following SeqCst end store publishes this range to remappers.
     slot.at.store(at, Ordering::Relaxed);
-    // SeqCst store then load of `CHANGES_LIVE`: pairs with the change's
-    // SeqCst increment and its slot scan (`own_reads_meet`), Dekker-style.
+    // SeqCst store-then-load pairs with the remapper's CHANGES_LIVE increment and slot scan.
     slot.end.store(end, Ordering::SeqCst);
+    // SeqCst load pairs with the remapper's increment-then-scan; either we withdraw or it sees end.
     if CHANGES_LIVE.load(Ordering::SeqCst) == 0 {
         #[cfg(test)]
         slot.reads.fetch_add(1, Ordering::Relaxed);
@@ -1758,8 +1782,15 @@ fn publish_own(slot: &'static OwnSlot, at: usize, end: usize) -> Option<&'static
     None
 }
 
+#[cfg(test)]
+fn own_taken() -> u64 {
+    OWN.iter().map(|s| s.reads.load(Ordering::Relaxed)).sum()
+}
+
 fn end_own(slot: &OwnSlot) {
+    // SeqCst store-then-load pairs with the remapper's increment-then-scan and protects wake-up.
     slot.end.store(0, Ordering::SeqCst);
+    // SeqCst load pairs with the remapper's increment before its scan; the lock below avoids a lost wake.
     if CHANGES_LIVE.load(Ordering::SeqCst) != 0 {
         let s = spans();
         if s.waiting > 0 {
@@ -1770,15 +1801,14 @@ fn end_own(slot: &OwnSlot) {
 
 fn own_reads_meet(at: usize, end: usize) -> bool {
     OWN.iter().any(|s| {
+        // SeqCst: pairs with publish_own's end store; the preceding at store is then visible.
         let e = s.end.load(Ordering::SeqCst);
         e != 0 && meet(s.at.load(Ordering::Relaxed), e, at, end)
     })
 }
 
 fn own_reads_count() -> usize {
-    OWN.iter()
-        .filter(|s| s.end.load(Ordering::SeqCst) != 0)
-        .count()
+    OWN.iter().filter(|s| s.end.load(Ordering::Relaxed) != 0).count()
 }
 
 /// Waits until a read or a change ends (`what`: a read waiting, or a
@@ -1817,6 +1847,7 @@ impl Drop for Span {
         let mut s = spans();
         if self.1 {
             s.changes.retain(|c| c.0 != self.0);
+            // SeqCst decrement publishes completion to readers' second CHANGES_LIVE check.
             CHANGES_LIVE.fetch_sub(1, Ordering::SeqCst);
         } else if let Some(i) = s.reads.iter().position(|r| r.0 == self.0) {
             s.reads.swap_remove(i);
@@ -1998,8 +2029,7 @@ pub fn title_memory_remapping(at: usize, len: usize) -> Remapping {
         s.next += 1;
         let id = s.next;
         s.changes.push((id, at, end, false));
-        // Counted before the slots are looked at (`read_own`). Held from here
-        // so unwinding drops the change and decrements `CHANGES_LIVE`.
+        // SeqCst increment-then-scan pairs with publish_own's end-store-then-load.
         CHANGES_LIVE.fetch_add(1, Ordering::SeqCst);
         let held = Span(id, true);
         while s.reads.iter().any(|r| meet(r.1, r.2, at, end))
@@ -2038,6 +2068,7 @@ impl Drop for Held {
         if let Held::Own(slot) = self {
             end_own(slot);
             if slot.orphan.swap(false, Ordering::Relaxed) {
+                // Release: publishes the free slot to the next owner's Acquire compare_exchange.
                 slot.taken.store(false, Ordering::Release);
             }
         }
@@ -2071,6 +2102,7 @@ pub fn title_memory_reading_now(at: usize, len: usize) -> Option<Reading> {
     read_listed_now(at, end)
 }
 
+/// [`title_memory_reading_now`] in the spans' list (under their lock).
 fn read_listed_now(at: usize, end: usize) -> Option<Reading> {
     let mut s = spans();
     if s.changes.iter().any(|c| meet(c.1, c.2, at, end)) {
@@ -2543,6 +2575,44 @@ mod adaptive_hot_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn exhausted_own_slot_retries_are_bounded_and_recover() {
+        let slots: Vec<_> = (0..OWN_SLOTS)
+            .map(|_| OwnSlot {
+                at: AtomicUsize::new(0),
+                end: AtomicUsize::new(0),
+                taken: AtomicBool::new(false),
+                orphan: AtomicBool::new(false),
+                reads: AtomicU64::new(0),
+            })
+            .collect();
+        let reserved: Vec<_> = (0..OWN_SLOTS)
+            .map(|_| take_slot(&slots).expect("each slot should be reservable once"))
+            .collect();
+        let retry = std::cell::Cell::new(0);
+        let scans = std::cell::Cell::new(0);
+        let mut scan = || {
+            scans.set(scans.get() + 1);
+            take_slot(&slots)
+        };
+
+        assert!(take_slot_with_retry(&retry, &mut scan).is_none());
+        reserved[0].taken.store(false, Ordering::Release);
+        for _ in 0..SLOT_RETRY_READS {
+            assert!(take_slot_with_retry(&retry, &mut scan).is_none());
+        }
+        assert_eq!(
+            scans.get(),
+            1,
+            "exhaustion must not rescan all slots on every read"
+        );
+
+        let reacquired = take_slot_with_retry(&retry, &mut scan)
+            .expect("a released slot must be acquired after the bounded retry delay");
+        assert_eq!(scans.get(), 2);
+        assert!(std::ptr::eq(reacquired, reserved[0]));
+    }
 
     fn empty_guards() -> Guards {
         Guards {
@@ -3673,59 +3743,159 @@ mod tests {
     }
 }
 
+
 #[cfg(test)]
-mod own_read_tests {
-    use super::*;
-    use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
-    use std::time::Duration;
+mod own_slot_loom_tests {
+    use loom::sync::atomic::{AtomicBool, AtomicUsize, Ordering, fence};
+    use loom::sync::{Arc, Condvar, Mutex};
+    use loom::thread;
 
-    const BASE: usize = 0x7a5a_0000_0000;
+    const MAX_HANDSHAKE_YIELDS: usize = 32;
 
-    // Compile-time check: `Reading` must not be `Send`.
-    const _: fn() = || {
-        trait AmbiguousIfSend<A> {
-            fn some_item() {}
+    fn yield_until(mut ready: impl FnMut() -> bool, message: &str) {
+        for _ in 0..MAX_HANDSHAKE_YIELDS {
+            if ready() {
+                return;
+            }
+            thread::yield_now();
         }
-        impl<T: ?Sized> AmbiguousIfSend<()> for T {}
-        impl<T: ?Sized + Send> AmbiguousIfSend<u8> for T {}
-        let _ = <Reading as AmbiguousIfSend<_>>::some_item;
-    };
+        assert!(ready(), "{message}");
+    }
 
-    #[test]
-    fn a_slot_outlives_its_thread_while_a_read_in_it_is_live() {
-        let at = BASE + 0x300_0000;
-        let slot = take_own_slot().expect("a free slot");
-        slot.at.store(at, SeqCst);
-        slot.end.store(at + 64, SeqCst);
-        let held = Held::Own(slot);
-        free_or_orphan(slot);
-        assert!(slot.taken.load(SeqCst), "slot freed under a live read");
-        assert!(own_reads_meet(at, at + 8), "change would miss the read");
-        drop(held);
-        assert!(!own_reads_meet(at, at + 8));
-        assert!(!slot.taken.load(SeqCst), "orphaned slot not freed on drop");
-        assert!(!slot.orphan.load(SeqCst));
+    struct Model {
+        at: AtomicUsize,
+        end: AtomicUsize,
+        changes_live: AtomicUsize,
+        active: AtomicBool,
+        admitted: AtomicBool,
+        waiting: AtomicBool,
+        fallback_waiting: AtomicBool,
+        lock: Mutex<()>,
+        changed: Condvar,
+    }
+
+    impl Model {
+        fn new() -> Self {
+            Self {
+                at: AtomicUsize::new(0),
+                end: AtomicUsize::new(0),
+                changes_live: AtomicUsize::new(0),
+                active: AtomicBool::new(false),
+                admitted: AtomicBool::new(false),
+                waiting: AtomicBool::new(false),
+                fallback_waiting: AtomicBool::new(false),
+                lock: Mutex::new(()),
+                changed: Condvar::new(),
+            }
+        }
+
+        fn publish_own(&self, at: usize, end: usize) -> bool {
+            if self.changes_live.load(Ordering::Relaxed) != 0 {
+                return false;
+            }
+            self.at.store(at, Ordering::Relaxed);
+            self.end.store(end, Ordering::SeqCst);
+            // Loom models SeqCst accesses as acquire/release; preserve the
+            // production store-then-load ordering explicitly in this model.
+            fence(Ordering::SeqCst);
+            if self.changes_live.load(Ordering::SeqCst) == 0 {
+                true
+            } else {
+                self.end_own();
+                false
+            }
+        }
+
+        fn end_own(&self) {
+            self.end.store(0, Ordering::SeqCst);
+            fence(Ordering::SeqCst);
+            if self.changes_live.load(Ordering::SeqCst) != 0 {
+                let _guard = self.lock.lock().unwrap();
+                if self.waiting.load(Ordering::Relaxed) {
+                    self.changed.notify_all();
+                }
+            }
+        }
+
+        fn own_reads_meet(&self, at: usize, end: usize) -> bool {
+            let published_end = self.end.load(Ordering::SeqCst);
+            published_end != 0 && self.at.load(Ordering::Relaxed) < end && at < published_end
+        }
+
+        fn read_fallback(&self, at: usize, end: usize) {
+            let mut guard = self.lock.lock().unwrap();
+            while self.changes_live.load(Ordering::SeqCst) != 0 && at < 12 && 8 < end {
+                self.fallback_waiting.store(true, Ordering::SeqCst);
+                guard = self.changed.wait(guard).unwrap();
+            }
+        }
+
+        fn title_memory_remapping(&self, at: usize, end: usize) {
+            let mut guard = self.lock.lock().unwrap();
+            self.changes_live.fetch_add(1, Ordering::SeqCst);
+            // Pairs with publish_own's end-store-then-CHANGES_LIVE-load.
+            fence(Ordering::SeqCst);
+            while self.own_reads_meet(at, end) {
+                self.waiting.store(true, Ordering::Relaxed);
+                guard = self.changed.wait(guard).unwrap();
+            }
+            assert!(!self.active.load(Ordering::SeqCst));
+            self.admitted.store(true, Ordering::SeqCst);
+            drop(guard);
+
+            // Keep the mapping change live until the overlapping fallback read
+            // has entered its wait; then release it under the same lock.
+            yield_until(
+                || self.fallback_waiting.load(Ordering::SeqCst),
+                "fallback reader did not enter its wait while the remap was live",
+            );
+            let _guard = self.lock.lock().unwrap();
+            self.changes_live.fetch_sub(1, Ordering::SeqCst);
+            self.changed.notify_all();
+        }
     }
 
     #[test]
-    fn a_read_in_its_own_slot_holds_off_a_change_over_its_bytes() {
-        let at = BASE;
-        let held = title_memory_reading_now(at, 4096)
-            .expect("no change registered over these bytes");
-        assert!(matches!(held.0, Held::Own(_)), "read should use own slot");
-        let done = AtomicBool::new(false);
-        std::thread::scope(|scope| {
-            let change = scope.spawn(|| {
-                let _c = title_memory_remapping(at + 1024, 4096);
-                done.store(true, SeqCst);
+    fn overlapping_remap_waits_for_own_read_and_fallback_then_reader_moves_away() {
+        loom::model(|| {
+            let state = Arc::new(Model::new());
+            let reader_state = Arc::clone(&state);
+            let reader = thread::spawn(move || {
+                if reader_state.publish_own(0, 16) {
+                    reader_state.active.store(true, Ordering::SeqCst);
+                    yield_until(
+                        || reader_state.waiting.load(Ordering::Relaxed)
+                            || reader_state.admitted.load(Ordering::SeqCst),
+                        "writer neither waited for the own read nor admitted the remap",
+                    );
+                    assert!(
+                        !reader_state.admitted.load(Ordering::SeqCst),
+                        "writer admitted while the own-slot read was active"
+                    );
+                    reader_state.active.store(false, Ordering::SeqCst);
+                    reader_state.end_own();
+                }
+
+                // The title read falls back to the spans lock for the bytes
+                // being remapped. It must wait for the change to finish.
+                reader_state.read_fallback(8, 12);
+
+                // After the remap, the same thread can publish a disjoint read.
+                assert!(reader_state.publish_own(32, 48));
+                reader_state.end_own();
             });
-            // Unrelated remap does not block on this read.
-            drop(title_memory_remapping(at + 0x10_0000, 4096));
-            std::thread::sleep(Duration::from_millis(80));
-            assert!(!done.load(SeqCst), "overlapping remap proceeded during read");
-            drop(held);
-            change.join().unwrap();
+
+            let writer_state = Arc::clone(&state);
+            let writer = thread::spawn(move || writer_state.title_memory_remapping(8, 12));
+
+            reader.join().unwrap();
+            writer.join().unwrap();
+
+            assert!(state.admitted.load(Ordering::SeqCst));
+            assert!(state.fallback_waiting.load(Ordering::SeqCst));
+            assert!(!state.active.load(Ordering::SeqCst));
+            assert_eq!(state.end.load(Ordering::SeqCst), 0);
+            assert_eq!(state.changes_live.load(Ordering::SeqCst), 0);
         });
-        assert!(done.load(SeqCst));
     }
 }

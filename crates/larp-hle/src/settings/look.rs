@@ -87,7 +87,7 @@ const LAYOUT: &[(&str, &[(&str, &[&str])])] = &[
             ("look.section.output", &["*console", "+display_mode", "resolution", "frame_rate", "sync_interval"]),
             ("look.section.image", &["gamma", "exposure"]),
             ("look.section.hdr", &["hdr", "hdr_paper_white", "hdr_peak_nits"]),
-            ("look.section.effects", &["vignette", "film_grain", "lens_flares"]),
+            ("look.section.effects", &["vignette", "screen_gradient", "film_grain", "lens_flares"]),
             ("look.section.fov", &["fov_third_on_foot", "fov_third_vehicle", "fov_first_on_foot", "fov_first_vehicle"]),
             ("look.section.language", &["language"]),
             ("look.section.weather", &["weather_fix"]),
@@ -125,7 +125,7 @@ const LAYOUT: &[(&str, &[(&str, &[&str])])] = &[
         "look.tab.upscaling",
         &[
             ("look.section.upscaler", &["upscaler", "scaling_mode", "upscaler_mode", "upscaler_stabilise", "upscaler_sharpening", "ray_reconstruction"]),
-            ("look.section.detail", &["taa", "texture_detail", "+graphics_preset"]),
+            ("look.section.detail", &["taa", "texture_detail", "shadow_sharpness", "+graphics_preset"]),
         ],
     ),
     (
@@ -470,7 +470,7 @@ pub(super) fn act_on(s: &mut State, act: u32) {
                 }
             }
             Some(&Item::Start(i)) if super::extra::fixed(i) => {
-                s.menu.note = Some(t("look.start.fixed").to_owned());
+                s.menu.note = Some(super::fixed_note(super::extra::STARTS[i].first.unwrap_or_default()));
             }
             Some(&Item::Start(i)) => {
                 let n = super::extra::STARTS[i].values.len();
@@ -504,7 +504,7 @@ pub(super) fn act_on(s: &mut State, act: u32) {
                 }
             }
             Some(&Item::Opt(o)) => match s.opts[o].def.env.filter(|_| s.opts[o].env.is_some()) {
-                Some(var) => s.menu.note = Some(larp_core::i18n::format("menu.note.fixed_by_env", &[&var])),
+                Some(var) => s.menu.note = Some(super::fixed_note(var)),
                 None if act & RESET != 0 => menu::change(s, o, None),
                 None => {
                     let count = s.opts[o].def.choices.len() + 1;
@@ -945,7 +945,8 @@ fn view(s: &mut State) -> View {
                 vec![t("look.console.next").to_owned()]
             };
             if super::extra::fixed(i) {
-                notes.push(larp_core::i18n::format("look.start.fixed_by", &[&o.first.unwrap_or("")]));
+                let first = o.first.unwrap_or("");
+                notes.push(format!("{}\t{}", larp_core::i18n::format("look.start.fixed_by", &[&first]), super::fixed_note(first)));
             }
             (
                 t(&format!("look.start.{}.label", o.key)).to_owned(),
@@ -999,7 +1000,7 @@ fn view(s: &mut State) -> View {
                 }
             }
             match (&opt.env, opt.def.env) {
-                (Some((text, _)), Some(var)) => notes.push(larp_core::i18n::format("menu.effect.env", &[&var, text])),
+                (Some((text, _)), Some(var)) => notes.push(format!("{}\t{}", larp_core::i18n::format("menu.effect.env", &[&var, text]), super::fixed_note(var))),
                 _ => {
                     let when = opt.when(s.live);
                     let soon = matches!(when, When::Now | When::Reset);
@@ -1030,6 +1031,7 @@ fn view(s: &mut State) -> View {
     let foot_note = match &s.menu.note {
         Some(note) => Some(note.clone()),
         None if pending_any => Some(t("look.pending_restart").to_owned()),
+        None if super::safe_mode() => Some(t("look.safe_mode").to_owned()),
         None => None,
     };
     s.menu.look.scroll.resize(tabs.len(), 0.0);
@@ -2229,8 +2231,8 @@ pub(super) mod tests {
         let display = LAYOUT.iter().find(|(tab, _)| *tab == "look.tab.display").expect("display tab");
         let section = |title: &str| display.1.iter().find(|(t, _)| *t == title).map(|(_, keys)| *keys);
         assert_eq!(section("look.section.hdr"), Some(&["hdr", "hdr_paper_white", "hdr_peak_nits"][..]));
-        assert_eq!(section("look.section.effects"), Some(&["vignette", "film_grain", "lens_flares"][..]));
-        for key in ["hdr", "hdr_paper_white", "hdr_peak_nits", "vignette", "film_grain", "lens_flares", "motion_blur"] {
+        assert_eq!(section("look.section.effects"), Some(&["vignette", "screen_gradient", "film_grain", "lens_flares"][..]));
+        for key in ["hdr", "hdr_paper_white", "hdr_peak_nits", "vignette", "screen_gradient", "film_grain", "lens_flares", "motion_blur"] {
             assert!(larp_game::settings::SETTINGS.iter().any(|s| s.key == key), "{key} is no option");
             assert!(
                 LAYOUT.iter().flat_map(|(_, sections)| sections.iter()).any(|(_, keys)| keys.contains(&key)),

@@ -349,10 +349,12 @@ fn piece_bounds(layout: &larp_formats::texture::Layout, new: (u32, u32)) -> (std
     (new.0..new.1.min(layout.desc.mips), slices)
 }
 
-/// Small changes need at most one word of coverage. Keep the sparse
-/// representation for larger arrays without allocating for absent pieces.
+/// Small changes need at most one word of coverage. For larger ordinary
+/// arrays, group the completed levels by slice without allocating for absent
+/// slices. Retain the general sparse representation for other ranges.
 enum DonePieces {
     Inline { first: u32, slices: u32, missing: u64 },
+    SliceMasks(BTreeMap<u32, u16>),
     Many(BTreeSet<(u32, u32)>),
 }
 
@@ -360,7 +362,11 @@ impl DonePieces {
     fn new(levels: std::ops::Range<u32>, slices: u32) -> Self {
         let count = u64::from(levels.end.saturating_sub(levels.start)) * u64::from(slices);
         if count > 64 {
-            return Self::Many(BTreeSet::new());
+            return if levels.end <= u16::BITS {
+                Self::SliceMasks(BTreeMap::new())
+            } else {
+                Self::Many(BTreeSet::new())
+            };
         }
         let missing = if count == 64 { u64::MAX } else { (1u64 << count) - 1 };
         Self::Inline { first: levels.start, slices, missing }
@@ -381,6 +387,13 @@ impl DonePieces {
                     }
                 }
             }
+            Self::SliceMasks(done) => {
+                for (level, slice) in pieces {
+                    if let Some(bit) = 1u16.checked_shl(level) {
+                        *done.entry(slice).or_default() |= bit;
+                    }
+                }
+            }
             Self::Many(done) => done.extend(pieces),
         }
     }
@@ -388,6 +401,18 @@ impl DonePieces {
     fn missing(&self, levels: std::ops::Range<u32>, slices: u32) -> usize {
         match self {
             Self::Inline { missing, .. } => missing.count_ones() as usize,
+            Self::SliceMasks(done) => {
+                // Both construction and completion use the change's fixed
+                // piece_bounds. In particular a range ending at 16 includes
+                // the highest bit, not a wrapped shift.
+                debug_assert!(levels.end <= u16::BITS);
+                let from = |level| u16::MAX.checked_shl(level).unwrap_or(0);
+                let mask = from(levels.start) & !from(levels.end);
+                let expected = levels.len() * slices as usize;
+                let present = done.range(..slices)
+                    .map(|(_, bits)| (*bits & mask).count_ones() as usize).sum::<usize>();
+                expected - present
+            }
             Self::Many(done) => {
                 // Distinct pairs only. A shifted layout may contribute
                 // pieces outside the original change's level interval.
@@ -4926,8 +4951,17 @@ thread_local! {
 /// (`Host::mips_send`, after its list is on the graphics queue): a loaded
 /// handle's levels are read on the card from here on ([`level_image`]),
 /// and its upload memory goes.
-pub(crate) fn sent(handle: u64) {
-    with_mips(|m| {
+pub(crate) fn sent(handles: &[u64]) {
+    if handles.is_empty() {
+        return;
+    }
+    // Submission has already put these uploads on the queue. Mark the
+    // batch synchronously under one handle lock, in original order.
+    with_mips(|m| mark_sent(m, handles));
+}
+
+fn mark_sent(m: &mut Mips, handles: &[u64]) {
+    for &handle in handles {
         if let Ok(r) = record(m, handle)
             && let Some(l) = r.loaded.as_mut()
         {
@@ -4935,7 +4969,7 @@ pub(crate) fn sent(handle: u64) {
             l.moved_from = None;
             l.sent = true;
         }
-    });
+    }
 }
 
 /// A reader's plain image of title level `level` of loaded handle
@@ -5532,7 +5566,10 @@ mod upload_image_tests {
 
     #[test]
     fn piece_coverage_matches_the_level_slice_grid_across_reads() {
-        for (start, end, slices) in [(7, 3, 5), (1, 2, 0), (3, 4, 1), (2, 8, 6), (4, 12, 8), (2, 7, 13)] {
+        for (start, end, slices) in [
+            (7, 3, 5), (1, 2, 0), (3, 4, 1), (2, 8, 6), (4, 12, 8),
+            (2, 7, 13), (2, 16, 2048), (15, 16, 2048), (16, 18, 40),
+        ] {
             let levels = start..end;
             let mut pieces = DonePieces::new(levels.clone(), slices);
             let mut seen = BTreeSet::new();
@@ -5545,12 +5582,27 @@ mod upload_image_tests {
                     .count();
                 assert_eq!(pieces.missing(levels.clone(), slices), expected);
             };
-            check(vec![(0, 0), (start, slices), (end, 0), (u32::MAX, 0)]);
+            check(vec![(0, 0), (start, slices), (end, 0), (u32::MAX, 0), (start, u32::MAX)]);
             for level in levels.clone().rev() {
                 check((0..slices).rev().map(|slice| (level, slice)).collect());
                 check(vec![(level, 0), (level, 0)]);
             }
         }
+    }
+
+    #[test]
+    fn large_piece_coverage_stores_one_mask_per_present_slice() {
+        let mut pieces = DonePieces::new(0..16, 2048);
+        let DonePieces::SliceMasks(empty) = &pieces else { panic!("large array uses sparse masks") };
+        assert!(empty.is_empty());
+        pieces.extend(vec![(0, 2047), (15, 2047), (15, 2047), (16, 2047), (0, u32::MAX)]);
+        assert_eq!(pieces.missing(0..16, 2048), 2048 * 16 - 2);
+        let DonePieces::SliceMasks(masks) = &pieces else { panic!("mask variant is retained") };
+        assert_eq!(masks.len(), 2);
+        assert_eq!(masks[&2047], 0x8001);
+        assert_eq!(masks[&u32::MAX], 1);
+        assert!(matches!(DonePieces::new(16..18, 40), DonePieces::Many(_)));
+        assert!(matches!(DonePieces::new(0..8, 8), DonePieces::Inline { .. }));
     }
 
     /// cargo test -p larp-gpu --lib mip_piece_cost -- --ignored --nocapture
@@ -5949,8 +6001,8 @@ mod upload_image_tests {
         assert_eq!(place_detile_part(u64::MAX - 10, &mut align_overflow, 32, 8_064), None);
     }
 
-    fn insert_synthetic_loaded(prefix: &[u8]) -> u64 {
-        let record = Record {
+    fn synthetic_loaded_record(prefix: &[u8]) -> Record {
+        Record {
             range: Range {
                 kind: Kind::Whole,
                 texinfo: 0,
@@ -5984,8 +6036,63 @@ mod upload_image_tests {
                 sent: false,
                 moved_from: None,
             })),
+        }
+    }
+
+    fn insert_synthetic_loaded(prefix: &[u8]) -> u64 {
+        with_mips(|m| insert(m, synthetic_loaded_record(prefix)))
+    }
+
+    #[test]
+    fn sent_batch_marks_only_live_loaded_generations_and_releases_upload_once() {
+        use std::sync::atomic::Ordering::Relaxed;
+
+        let mut m = Mips::default();
+        let pending = || {
+            let (buffer, refs) = crate::pieces::test_support::counted_resource();
+            let mut r = synthetic_loaded_record(&[1, 2, 3, 4]);
+            r.loaded.as_mut().unwrap().unsent = Some(Unsent {
+                buffer,
+                base: std::ptr::null(),
+                copies: Vec::new(),
+                _pin: None,
+            });
+            (r, refs)
         };
-        with_mips(|m| insert(m, record))
+        let (first, first_refs) = pending();
+        let first = insert(&mut m, first);
+        let (second, second_refs) = pending();
+        let second = insert(&mut m, second);
+        let (reused, reused_refs) = pending();
+        let old = insert(&mut m, reused);
+        let (at, generation) = parts(old).unwrap();
+        m.slots[at as usize].generation = generation + 1;
+        let current = handle_of(at, generation + 1);
+        let mut ordinary = synthetic_loaded_record(&[]);
+        ordinary.loaded = None;
+        let ordinary = insert(&mut m, ordinary);
+
+        mark_sent(&mut m, &[]);
+        for refs in [first_refs, second_refs, reused_refs] {
+            assert_eq!(refs.load(Relaxed), 1);
+        }
+        mark_sent(&mut m, &[ordinary, 0, first, old, second, first]);
+        for handle in [first, second] {
+            let loading = record(&mut m, handle).unwrap().loaded.as_ref().unwrap();
+            assert!(loading.sent);
+            assert!(loading.unsent.is_none());
+        }
+        assert_eq!(first_refs.load(Relaxed), 0);
+        assert_eq!(second_refs.load(Relaxed), 0);
+        assert!(record(&mut m, ordinary).unwrap().loaded.is_none());
+        assert_eq!(reused_refs.load(Relaxed), 1);
+        let loading = record(&mut m, current).unwrap().loaded.as_ref().unwrap();
+        assert!(!loading.sent);
+        assert!(loading.unsent.is_some());
+
+        mark_sent(&mut m, &[current, current]);
+        assert!(record(&mut m, current).unwrap().loaded.as_ref().unwrap().sent);
+        assert_eq!(reused_refs.load(Relaxed), 0);
     }
 
     #[test]

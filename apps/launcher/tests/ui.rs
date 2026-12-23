@@ -361,6 +361,39 @@ fn every_control_on_every_page_has_a_name() {
 }
 
 #[test]
+fn the_achievements_page_says_why_there_are_no_names() {
+    let pack = scratch("ui-pack").join("pack");
+    std::fs::create_dir_all(&pack).unwrap();
+    let file = pack.join("achievements.json");
+    let mut h = harness(demo_app("ui-ach"), [1400.0, 800.0]);
+    h.state_mut().app.page = Page::Achievements;
+    h.run_steps(3);
+    assert!(has(&h, "Names not installed"));
+
+    // The pack chosen, with the file missing, damaged and good in turn.
+    h.state_mut().app.cfg.achievements_pack = pack.to_string_lossy().into_owned();
+    h.state_mut().app.reload_files();
+    let why = |h: &Harness<'_, Shell>| h.state().app.achievement_names.clone();
+    assert!(why(&h).unwrap().contains("has no achievements.json"));
+    std::fs::write(&file, "[1,").unwrap();
+    // Drawing alone does not read the pack again.
+    h.run_steps(3);
+    assert!(why(&h).unwrap().contains("has no achievements.json"));
+    h.state_mut().app.reload_files();
+    assert!(why(&h).unwrap().contains("cannot be used"));
+    std::fs::write(&file, r#"{"achievements":[{"id":1,"name":"First Steps"}]}"#).unwrap();
+    h.state_mut().app.reload_files();
+    h.run_steps(3);
+    assert_eq!(why(&h), None);
+    assert!(!has(&h, "Names not installed") && has(&h, "First Steps"));
+
+    // Without the pack the note is back.
+    h.state_mut().app.cfg.achievements_pack.clear();
+    h.state_mut().app.reload_files();
+    assert!(why(&h).unwrap().contains("choose a folder"));
+}
+
+#[test]
 fn pages_survive_large_text_and_a_small_window() {
     let mut h = harness(demo_app("ui-scale"), [860.0, 560.0]);
     for scale in [0.8, 1.0, 2.0] {
@@ -395,6 +428,30 @@ fn pages_survive_large_text_and_a_small_window() {
         2.0,
         "the text size setting scales the whole interface"
     );
+}
+
+/// A line in user.env that keeps F10 from changing a setting is named on the page,
+/// and the button beside it moves the choice to F10's own file.
+#[test]
+fn a_setting_that_f10_cannot_change_is_named_with_a_way_out() {
+    use larpcity_launcher::core::Os;
+    let mut app = demo_app("ui-f10");
+    app.os = Os::Windows;
+    let env = app.larp_root().join("user.env");
+    std::fs::write(&env, "LARP_FRAME_GENERATION=2x\r\nLARP_NO_MODS=1\r\n").unwrap();
+    app.reload_files();
+    app.page = Page::Settings;
+    let mut h = harness(app, [1400.0, 800.0]);
+    assert!(has(&h, "the F10 menu cannot change Frame generation, because user.env"));
+    click_in_view(&mut h, "Let the F10 menu change them too");
+    assert_eq!(std::fs::read_to_string(&env).unwrap(), "LARP_NO_MODS=1\r\n");
+    let own = h.state().app.saves_folder().join("settings.ini");
+    assert!(
+        std::fs::read_to_string(own)
+            .unwrap()
+            .contains("frame_generation = 2x\n")
+    );
+    assert!(!has(&h, "the F10 menu cannot change Frame generation"));
 }
 
 #[test]

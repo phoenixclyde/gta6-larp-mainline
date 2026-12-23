@@ -157,6 +157,9 @@ struct Rebind {
 #[derive(Default)]
 pub(super) struct Menu {
     open: bool,
+    /// Earliest instant a debounced `When::Reset` block change may be handed
+    /// over while F10 remains open (`None` when idle or flushed on menu close).
+    pub(super) reset_hold_until: Option<Instant>,
     playtime: Option<crate::playtime::Minutes>,
     page: usize,
     /// Per page: the option the cursor is on and the first one shown.
@@ -611,6 +614,7 @@ pub fn input_with_state(held: u32, pad_buttons: u32, raw_vks: &[u8]) -> bool {
 
 pub(super) fn close(s: &mut State) {
     s.menu.open = false;
+    s.menu.reset_hold_until = None;
     s.menu.review = None;
     s.menu.look.choosing = None;
     super::set_menu_open(false);
@@ -710,7 +714,7 @@ fn act_on(s: &mut State, act: u32) {
     } else if act & CONFIRM != 0 && !special(o) {
         match s.opts[o].def.env.filter(|_| s.opts[o].env.is_some()) {
             Some(var) => {
-                s.menu.note = Some(larp_core::i18n::format("menu.note.fixed_by_env", &[&var]));
+                s.menu.note = Some(super::fixed_note(var));
             }
             None => s.menu.edit = Some(index(s.opts[o].wanted)),
         }
@@ -987,6 +991,8 @@ fn stage_opt_change(
     opt: &mut super::Opt,
     file: &mut super::file::File,
     live: bool,
+    menu_open: bool,
+    reset_hold_until: &mut Option<Instant>,
     to: Pick,
 ) -> String {
     let def = opt.def;
@@ -1006,6 +1012,9 @@ fn stage_opt_change(
         }
         w @ (When::Now | When::Reset) => {
             opt.queued = Some(to);
+            if w == When::Reset && menu_open {
+                *reset_hold_until = Some(Instant::now() + super::RESET_DEBOUNCE);
+            }
             QUEUED.store(true, std::sync::atomic::Ordering::Release);
             if w == When::Now {
                 "at once"
@@ -1018,14 +1027,42 @@ fn stage_opt_change(
     }
 }
 
+fn follow_legacy_screen_gradient(s: &mut State) {
+    let Some(to) = super::legacy_screen_gradient_pick(&s.file, &s.opts) else {
+        return;
+    };
+    let Some(i) = s.opts.iter().position(|o| o.def.key == "screen_gradient") else {
+        return;
+    };
+    if s.opts[i].wanted == to {
+        return;
+    }
+    // Apply the inherited value without writing a new screen_gradient key.
+    // Its absence is what keeps the setting linked to vignette.
+    let mut file = s.file.clone();
+    let _ = stage_opt_change(
+        &mut s.opts[i],
+        &mut file,
+        s.live,
+        s.menu.open,
+        &mut s.menu.reset_hold_until,
+        to,
+    );
+}
+
 /// Writes a preset's settings once, then applies its live/startup changes.
 pub(super) fn change_many(
     s: &mut State,
     changes: impl IntoIterator<Item = (usize, Pick)>,
 ) -> std::io::Result<usize> {
+    let inherits_screen_gradient =
+        super::legacy_screen_gradient_pick(&s.file, &s.opts).is_some();
     let changed: Vec<_> = changes
         .into_iter()
-        .filter(|&(o, to)| s.opts[o].wanted != to)
+        .filter(|&(o, to)| {
+            s.opts[o].wanted != to
+                || (inherits_screen_gradient && s.opts[o].def.key == "screen_gradient")
+        })
         .collect();
     if changed.is_empty() {
         return Ok(0);
@@ -1036,14 +1073,28 @@ pub(super) fn change_many(
         file.set(def.key, to.map_or("default", |i| def.choices[i].text), def.page);
     }
     save(&s.path, &file.text())?;
+    let menu_open = s.menu.open;
     for &(o, to) in &changed {
         let opt = &mut s.opts[o];
         let (was, key) = (opt.text(opt.wanted), opt.def.key);
-        let when = stage_opt_change(opt, &mut s.file, s.live, to);
+        let when = stage_opt_change(
+            opt,
+            &mut s.file,
+            s.live,
+            menu_open,
+            &mut s.menu.reset_hold_until,
+            to,
+        );
         println!(
             "settings       menu: {key} {was} -> {}, {when}; written to {}",
             opt.text(to), s.path.display()
         );
+    }
+    if changed.iter().any(|&(o, to)| {
+        s.opts[o].def.key == "vignette"
+            || (s.opts[o].def.key == "screen_gradient" && to.is_none())
+    }) {
+        follow_legacy_screen_gradient(s);
     }
     Ok(changed.len())
 }
@@ -1052,13 +1103,23 @@ pub(super) fn change_many(
 /// to the title now or at its next start.
 pub(super) fn change(s: &mut State, o: usize, to: Pick) {
     let opt = &s.opts[o];
-    if opt.wanted == to {
+    let same_inherited_gradient = opt.def.key == "screen_gradient"
+        && super::legacy_screen_gradient_pick(&s.file, &s.opts).is_some();
+    if opt.wanted == to && !same_inherited_gradient {
         return;
     }
     let was = opt.text(opt.wanted);
     let key = opt.def.key;
     let live = s.live;
-    let when = stage_opt_change(&mut s.opts[o], &mut s.file, live, to);
+    let menu_open = s.menu.open;
+    let when = stage_opt_change(
+        &mut s.opts[o],
+        &mut s.file,
+        live,
+        menu_open,
+        &mut s.menu.reset_hold_until,
+        to,
+    );
     let saved = match save(&s.path, &s.file.text()) {
         Ok(()) => format!("written to {}", s.path.display()),
         Err(e) => format!("not written to {} ({e})", s.path.display()),
@@ -1067,6 +1128,9 @@ pub(super) fn change(s: &mut State, o: usize, to: Pick) {
         "settings       menu: {key} {was} -> {}, {when}; {saved}",
         s.opts[o].text(to)
     );
+    if key == "vignette" || (key == "screen_gradient" && to.is_none()) {
+        follow_legacy_screen_gradient(s);
+    }
 }
 
 fn persist_first_person_start(s: &mut State) {
@@ -1580,7 +1644,7 @@ fn show_classic(s: &State) {
             (Some((text, _)), Some(var)) => (
                 larp_core::i18n::format("menu.effect.env", &[&var, text]),
                 Tone::Fixed,
-                String::new(),
+                super::fixed_note(var),
             ),
             _ => {
                 let when = o.when(s.live);
@@ -1950,5 +2014,89 @@ mod batch_tests {
         assert_eq!(change_many(&mut s, [(index, pick)]).expect("save settings"), 0);
         assert_eq!(super::super::save_count(), 0);
         std::fs::remove_dir_all(&dir).expect("remove settings batch test directory");
+    }
+
+    #[test]
+    fn resetting_screen_gradient_follows_legacy_vignette_in_change_and_batch() {
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("system clock is before the Unix epoch")
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!(
+            "larp-settings-legacy-gradient-reset-{}-{stamp}",
+            std::process::id()
+        ));
+        let mut s = test_state(&dir);
+        s.file.set("vignette", "off", larp_game::settings::Page::Picture);
+        s.file.set("screen_gradient", "on", larp_game::settings::Page::Picture);
+        let vignette = s.opts.iter().position(|o| o.def.key == "vignette").unwrap();
+        let gradient = s.opts.iter().position(|o| o.def.key == "screen_gradient").unwrap();
+        let off = super::super::parse(s.opts[gradient].def, "off").unwrap();
+        let on = super::super::parse(s.opts[gradient].def, "on").unwrap();
+        s.opts[vignette].wanted = super::super::parse(s.opts[vignette].def, "off").unwrap();
+        s.opts[gradient].wanted = on;
+        s.opts[gradient].running = on;
+        std::fs::write(&s.path, &s.file.text()).expect("write explicit screen gradient");
+
+        assert_eq!(
+            super::super::legacy_screen_gradient_pick(&s.file, &s.opts),
+            None,
+            "an explicit gradient overrides Vignette"
+        );
+        change(&mut s, gradient, None);
+        assert_eq!(s.opts[gradient].wanted, off);
+        assert_eq!(s.opts[gradient].running, off);
+        assert_eq!(
+            s.file.entries().filter(|e| e.key == "screen_gradient").last().map(|e| e.value),
+            Some("default")
+        );
+        assert_eq!(
+            super::super::legacy_screen_gradient_pick(&s.file, &s.opts),
+            Some(off)
+        );
+        let reloaded = super::super::file::File::parse(
+            &std::fs::read_to_string(&s.path).expect("read reset screen gradient"),
+        );
+        assert_eq!(
+            super::super::legacy_screen_gradient_pick(&reloaded, &s.opts),
+            Some(off),
+            "the saved default must inherit Vignette after restart"
+        );
+        let duplicate_default = super::super::file::File::parse(
+            &["[picture]", "screen_gradient = on", "screen_gradient = DEFAULT", ""].join("\n"),
+        );
+        assert_eq!(
+            super::super::legacy_screen_gradient_pick(&duplicate_default, &s.opts),
+            Some(off),
+            "the last default entry wins over an older explicit entry"
+        );
+
+        s.file.set("screen_gradient", "on", larp_game::settings::Page::Picture);
+        s.opts[gradient].wanted = on;
+        s.opts[gradient].running = on;
+        std::fs::write(&s.path, &s.file.text()).expect("restore explicit screen gradient");
+        assert_eq!(
+            change_many(&mut s, [(gradient, None)]).expect("reset screen gradient in batch"),
+            1
+        );
+        assert_eq!(s.opts[gradient].wanted, off);
+        assert_eq!(s.opts[gradient].running, off);
+        assert_eq!(
+            s.file.entries().filter(|e| e.key == "screen_gradient").last().map(|e| e.value),
+            Some("default")
+        );
+        assert_eq!(
+            super::super::legacy_screen_gradient_pick(&s.file, &s.opts),
+            Some(off)
+        );
+        let reloaded = super::super::file::File::parse(
+            &std::fs::read_to_string(&s.path).expect("read batched reset screen gradient"),
+        );
+        assert_eq!(
+            super::super::legacy_screen_gradient_pick(&reloaded, &s.opts),
+            Some(off),
+            "the batched saved default must inherit Vignette after restart"
+        );
+        std::fs::remove_dir_all(&dir).expect("remove legacy gradient reset test directory");
     }
 }

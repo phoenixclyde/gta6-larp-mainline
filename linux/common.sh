@@ -103,6 +103,7 @@ LARP_LAUNCH_INI_KEYS=(
   LARP_REFLEX
   LARP_REFLEX_SLEEP
   LARP_RESOLUTION
+  LARP_SHADOW_SHARPNESS
   LARP_SHARPENING
   LARP_STACKS_AT_KILL
   LARP_TEXTURE_DETAIL
@@ -141,7 +142,9 @@ larp_load_launch_ini() {
       # space, so on line 1 it would make a comment look like a bad line and a
       # switch look like a name that is not LARP_*.
       if [[ "$n" -eq 1 ]]; then
-        line="${line#$'\xef\xbb\xbf'}"
+        while [[ "$line" == $'\xef\xbb\xbf'* ]]; do
+          line="${line#$'\xef\xbb\xbf'}"
+        done
       fi
       line="${line#"${line%%[![:space:]]*}"}"
       case "$line" in
@@ -603,7 +606,9 @@ larp_options_ini() {
     # first line. It is not a space, so on line 1 it would hide the first key's
     # name and let a leading `[section]` header look like ordinary text.
     if [[ "$n" -eq 1 ]]; then
-      line="${line#$'\xef\xbb\xbf'}"
+      while [[ "$line" == $'\xef\xbb\xbf'* ]]; do
+        line="${line#$'\xef\xbb\xbf'}"
+      done
     fi
     line="${line%%[;#]*}"
     line="${line#"${line%%[![:space:]]*}"}"
@@ -933,6 +938,22 @@ larp_detect_gpu() {
     printf 'amd\n'
   else
     printf 'unknown\n'
+  fi
+}
+
+# The NVIDIA card's memory in MiB (the largest card's), as nvidia-smi says;
+# nothing where it cannot be told.
+larp_nvidia_memory_mb() {
+  local line most=0
+  command -v nvidia-smi >/dev/null 2>&1 || return 0
+  while IFS= read -r line; do
+    line="${line//[^0-9]/}"
+    if [[ -n "$line" ]] && (( line > most )); then
+      most="$line"
+    fi
+  done < <(nvidia-smi --query-gpu=memory.total --format=csv,noheader,nounits 2>/dev/null || true)
+  if (( most > 0 )); then
+    printf '%s\n' "$most"
   fi
 }
 

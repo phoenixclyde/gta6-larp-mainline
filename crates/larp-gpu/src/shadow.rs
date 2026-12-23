@@ -182,6 +182,7 @@ pub(crate) struct Shadow {
     readback: Option<Arc<crate::copyback::readbacks::Readback>>,
     // Positive proof only for owned_copy buffers outside the alias pool.
     exclusive_readback: bool,
+    aliased_pool: bool,
     /// What the copy holds of final ranges (streamed chunks, the
     /// write-combined heap's buffers), and at which generation
     /// (`crate::finals`).
@@ -387,6 +388,14 @@ static CARDED: Mutex<Vec<std::sync::Weak<Shadow>>> = Mutex::new(Vec::new());
 /// changed and none holds unmerged sent ranges.
 static CARD_ANY_DIRTY: AtomicBool = AtomicBool::new(false);
 static CARD_ACTIVE_SENT: AtomicUsize = AtomicUsize::new(0);
+
+type WatchPiece = (usize, usize, (usize, usize));
+
+/// One write-watch query per run of adjacent or shared pages within a
+/// single gap. Keep the parent gap on each piece instead of repacking.
+fn watch_groups(pieces: &[WatchPiece]) -> impl Iterator<Item = &[WatchPiece]> {
+    pieces.chunk_by(|a, b| a.2 == b.2 && b.0 / PAGE <= (a.1 - 1) / PAGE + 1)
+}
 
 type WatchWrites = Vec<(usize, u64)>;
 
@@ -898,6 +907,10 @@ struct IntervalSet {
 }
 
 impl IntervalSet {
+    fn covered_uniquely(&self, from: usize, to: usize) -> bool {
+        from < to && self.spans.range(..=from).next_back().is_some_and(|(_, &(e, c))| e >= to && c == 1)
+    }
+
     fn is_empty(&self) -> bool {
         self.spans.is_empty()
     }
@@ -3328,6 +3341,7 @@ impl Shadow {
         // The fed heap: its truth is title memory, not the GPU's. With the
         // feed's check the list notes the read, for its submission.
         if self.fed {
+            list.fed_view(address.checked_sub(self.start), len);
             #[cfg(feature = "diagnostics")]
             if crate::heapfeed::check_on() {
                 list.fed_read(address, len, ask);
@@ -3411,6 +3425,7 @@ impl Shadow {
             upload_ready: AtomicBool::new(false),
             readback: None,
             exclusive_readback: false,
+            aliased_pool: false,
             held: Default::default(),
             slab: None,
         }
@@ -3510,6 +3525,7 @@ impl Shadow {
         *shadow.watched.get_mut() = NOT_WATCHED;
         shadow.window = window;
         shadow.owned = true;
+        shadow.aliased_pool = !exclusive;
         shadow.slab = slab;
         shadow.taken = !window && crate::regions::in_taken(start as usize, len as usize);
         OWNED_LIVE[0].fetch_add(1, Ordering::Relaxed);
@@ -3534,6 +3550,16 @@ impl Shadow {
         Some(shadow)
     }
 
+    /// Only pool placements can alias. Slabs also pin their heap through private data.
+    pub(crate) fn aliased_pool(&self) -> bool {
+        self.aliased_pool
+    }
+
+    /// Whether this copy occupies a never-reused slab range.
+    pub(crate) fn in_slab(&self) -> bool {
+        self.slab.is_some()
+    }
+
     /// Whether the memory is the GPU's (`crate::regions::owned`): the
     /// copy is the only holder of its bytes, in the card's memory. Not a
     /// buffer object's copy ([`Shadow::uploaded_copy`]) nor the fed heap
@@ -3543,9 +3569,34 @@ impl Shadow {
         self.owned && self.uploaded.is_none() && !self.fed
     }
 
+    /// Whether this backing was created for a GPU take of the title range.
+    pub(crate) fn taken(&self) -> bool {
+        self.taken
+    }
+
     #[cfg(test)]
     pub(crate) fn test_fed(bytes: &'static [u8]) -> Arc<Shadow> {
         Arc::new(Self::fed_copy(bytes.as_ptr() as u64, bytes.len() as u64).unwrap())
+    }
+
+    /// Model a future single-buffer feed alongside the real grid-capable feed.
+    #[cfg(test)]
+    pub(crate) fn register_barrier_feed(resource: usize, start: u64, len: u64, grids: bool) -> Arc<Shadow> {
+        let copy = if grids {
+            Self::fed_copy(start, len).expect("fed heap")
+        } else {
+            let buffer = host().unwrap().uav_buffer(crate::hostmem::Pool::Bind, len).expect("dedicated buffer");
+            // SAFETY: the live committed buffer remains owned by the shadow.
+            let gpu = unsafe { buffer.GetGPUVirtualAddress() };
+            let mut copy = Self::new(buffer, std::ptr::null_mut(), gpu, start, len);
+            copy.owned = true;
+            copy.fed = true;
+            copy
+        };
+        let copy = Arc::new(copy);
+        register(resource, start, len);
+        buffers_mut().get_mut(&(start, resource)).unwrap().shadow = Some(copy.clone());
+        copy
     }
 
     /// Give an isolated descriptor test a registered copy with real alias grids.
@@ -3756,6 +3807,7 @@ impl Shadow {
     /// a GPU-side dirty mask would save that if big ranges make it slow.
     #[track_caller]
     pub(crate) fn gpu_writes(self: &Arc<Self>, list: &HostList, address: u64, len: u64) {
+        list.invalidate_reads();
         let _zone = larp_tracy::zone_fine!("mirror: shader writes declared");
         self.note_last_write();
         // The fed heap: what shaders write stays in its card buffer, and
@@ -4394,7 +4446,7 @@ impl Shadow {
         let mut any = false;
         let mut bytes = 0;
         // The parts outside final ranges, each with its gap.
-        let mut pieces: Vec<(usize, usize, (usize, usize))> = Vec::new();
+        let mut pieces: Vec<WatchPiece> = Vec::new();
         for &(from, to) in gaps {
             let once = |a: usize, b: usize| {
                 #[cfg(feature = "diagnostics")]
@@ -4430,17 +4482,10 @@ impl Shadow {
     /// between two pieces splits them, and its pages are not asked about. A
     /// page is noted copied if its gap holds all of it that is in the copy:
     /// the bytes of it outside the pieces are final and in the copy.
-    fn update_pieces(&self, pieces: &[(usize, usize, (usize, usize))]) -> usize {
+    fn update_pieces(&self, pieces: &[WatchPiece]) -> usize {
         let mut bytes = 0;
-        let mut i = 0;
-        while i < pieces.len() {
-            let span = pieces[i].2;
-            let mut k = i + 1;
-            while k < pieces.len() && pieces[k].2 == span && pieces[k].0 / PAGE <= (pieces[k - 1].1 - 1) / PAGE + 1 {
-                k += 1;
-            }
-            let group: Vec<(usize, usize)> = pieces[i..k].iter().map(|&(a, b, _)| (a, b)).collect();
-            i = k;
+        for group in watch_groups(pieces) {
+            let span = group[0].2;
             let (first, last) = (group[0].0, group[group.len() - 1].1);
             if self.watched.load(Ordering::Relaxed) != NOT_WATCHED {
                 #[cfg(feature = "diagnostics")]
@@ -4455,7 +4500,7 @@ impl Shadow {
                         crate::regions::asked(first, us);
                         crate::askwhy::asked(first, last, us);
                     }
-                    let copied = self.copy_stale_pieces(&group, span, now, written);
+                    let copied = self.copy_stale_pieces(group, span, now, written);
                     Some(copied)
                 });
                 if let Some(copied) = copied_opt {
@@ -4472,7 +4517,7 @@ impl Shadow {
                 self.watched.store(NOT_WATCHED, Ordering::Relaxed);
             }
             // Not watched (or nothing asked): copied whole.
-            bytes += group.iter().map(|&(a, b)| self.update_free(a, b)).sum::<usize>();
+            bytes += group.iter().map(|&(a, b, _)| self.update_free(a, b)).sum::<usize>();
         }
         bytes
     }
@@ -4482,7 +4527,7 @@ impl Shadow {
     /// them before any page is noted, so a page two pieces share is copied
     /// in both; a page is noted copied at `now` if `span` holds all of it
     /// that is in the copy.
-    fn copy_stale_pieces(&self, pieces: &[(usize, usize)], span: (usize, usize), now: u64, written: &[(usize, u64)]) -> usize {
+    fn copy_stale_pieces(&self, pieces: &[WatchPiece], span: (usize, usize), now: u64, written: &[(usize, u64)]) -> usize {
         let base = self.start as usize / PAGE;
         let (start, end) = (self.start as usize, (self.start + self.len) as usize);
         let first = pieces[0].0 / PAGE;
@@ -4490,7 +4535,16 @@ impl Shadow {
         let mut copied = self.copied.lock().unwrap_or_else(|e| e.into_inner());
         let mut writes = written.iter().skip_while(|&&(p, _)| p < first).peekable();
         // Per page of the pieces: stale, and why.
-        let mut stale: Vec<Option<bool>> = Vec::with_capacity(last + 1 - first);
+        // Avoid allocating page flags under the stamp lock for short runs.
+        let count = last + 1 - first;
+        let mut local = [None; 64];
+        let mut heap;
+        let stale = if count <= local.len() {
+            &mut local[..count]
+        } else {
+            heap = vec![None; count];
+            heap.as_mut_slice()
+        };
         for page in first..=last {
             let write = match writes.peek() {
                 Some(&&(p, w)) if p == page => {
@@ -4501,16 +4555,14 @@ impl Shadow {
             };
             let at = &mut copied[page - base];
             if *at == 0 || write > *at {
-                stale.push(Some(*at == 0));
+                stale[page - first] = Some(*at == 0);
                 if (page * PAGE).max(start) >= span.0 && ((page + 1) * PAGE).min(end) <= span.1 {
                     *at = now;
                 }
-            } else {
-                stale.push(None);
             }
         }
         let mut bytes = 0;
-        for &(a, b) in pieces {
+        for &(a, b, _) in pieces {
             let mut run: Option<usize> = None;
             let (lo, hi) = (a / PAGE, (b - 1) / PAGE);
             for page in lo..=hi + 1 {
@@ -4998,9 +5050,77 @@ struct Entry<S = Arc<Shadow>> {
 /// Read by every lookup ([`find`]) of every recording thread; written where
 /// an entry is registered, removed or reclassed, or its copy is made or let
 /// go.
-static BUFFERS: RwLock<BTreeMap<(u64, usize), Entry>> = RwLock::new(BTreeMap::new());
+static BUFFERS: std::sync::LazyLock<RwLock<Buffers>> =
+    std::sync::LazyLock::new(|| RwLock::new(Buffers::new()));
 
-type Buffers = BTreeMap<(u64, usize), Entry>;
+struct Buffers<S = Arc<Shadow>> {
+    map: BTreeMap<(u64, usize), Entry<S>>,
+    covered: IntervalSet,
+}
+
+// Read-only access to the map. Structural changes must update coverage too.
+impl<S> std::ops::Deref for Buffers<S> {
+    type Target = BTreeMap<(u64, usize), Entry<S>>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.map
+    }
+}
+
+impl<S> Buffers<S> {
+    fn new() -> Self {
+        Self { map: BTreeMap::new(), covered: IntervalSet::default() }
+    }
+
+    // Clip to the address space that exclusive lookups can query.
+    fn bound(address: u64) -> usize {
+        usize::try_from(address).unwrap_or(usize::MAX)
+    }
+
+    fn insert(&mut self, key: (u64, usize), entry: Entry<S>) -> Option<Entry<S>> {
+        let end = entry.end;
+        let old = self.map.insert(key, entry);
+        let from = Self::bound(key.0);
+        if let Some(previous) = &old {
+            self.covered.remove(from, Self::bound(previous.end));
+        }
+        self.covered.insert(from, Self::bound(end));
+        old
+    }
+
+    fn remove(&mut self, key: &(u64, usize)) -> Option<Entry<S>> {
+        let old = self.map.remove(key)?;
+        self.covered.remove(Self::bound(key.0), Self::bound(old.end));
+        Some(old)
+    }
+
+    fn extract_taken(&mut self, start: u64) -> impl Iterator<Item = Entry<S>> + '_ {
+        let covered = &mut self.covered;
+        self.map.extract_if((start, 0)..=(start, usize::MAX), |_, e| e.taken).map(move |(_, entry)| {
+            covered.remove(Self::bound(start), Self::bound(entry.end));
+            entry
+        })
+    }
+
+    fn get_mut(&mut self, key: &(u64, usize)) -> Option<&mut Entry<S>> {
+        self.map.get_mut(key)
+    }
+
+    fn taken_mut(&mut self, start: u64) -> Option<&mut Entry<S>> {
+        self.map.range_mut((start, 0)..=(start, usize::MAX)).map(|(_, e)| e).find(|e| e.taken)
+    }
+}
+
+#[cfg(test)]
+impl<S, const N: usize> From<[((u64, usize), Entry<S>); N]> for Buffers<S> {
+    fn from(entries: [((u64, usize), Entry<S>); N]) -> Self {
+        let mut buffers = Self::new();
+        for (key, entry) in entries {
+            buffers.insert(key, entry);
+        }
+        buffers
+    }
+}
 
 fn buffers() -> std::sync::RwLockReadGuard<'static, Buffers> {
     BUFFERS.read().unwrap_or_else(|e| e.into_inner())
@@ -5366,7 +5486,7 @@ pub(crate) fn taken_lock_written(start: u64, window: Option<(usize, usize)>) -> 
     }
     let shadow = {
         let mut map = buffers_mut();
-        let entry = map.range_mut((start, 0)..=(start, usize::MAX)).map(|(_, e)| e).find(|e| e.taken)?;
+        let entry = map.taken_mut(start)?;
         match &entry.shadow {
             Some(shadow) if shadow.taken => shadow.clone(),
             _ => {
@@ -5386,7 +5506,7 @@ pub(crate) fn taken_lock_written(start: u64, window: Option<(usize, usize)>) -> 
 pub(crate) fn readback_written(start: u64) -> bool {
     let shadow = {
         let mut map = buffers_mut();
-        let Some(entry) = map.range_mut((start, 0)..=(start, usize::MAX)).map(|(_, e)| e).find(|e| e.taken) else {
+        let Some(entry) = map.taken_mut(start) else {
             return false;
         };
         match &entry.shadow {
@@ -5408,7 +5528,7 @@ pub(crate) fn let_go_taken(start: u64, released_end: Option<usize>) {
         let mut map = buffers_mut();
         let mut end = released_end.map_or(start, |end| end as u64);
         let mut gone = Vec::new();
-        for (_, entry) in map.extract_if((start, 0)..=(start, usize::MAX), |_, e| e.taken) {
+        for entry in map.extract_taken(start) {
             end = end.max(entry.end);
             gone.extend(entry.shadow);
         }
@@ -5911,7 +6031,7 @@ pub(crate) fn owned_sends(number: u64) -> Vec<OwnedSend> {
 }
 
 fn insert_entry<S>(
-    map: &mut BTreeMap<(u64, usize), Entry<S>>,
+    map: &mut Buffers<S>,
     key: (u64, usize),
     entry: Entry<S>,
     told: &mut u64,
@@ -5924,7 +6044,7 @@ fn insert_entry<S>(
 }
 
 fn unregister_from<'a, S: 'a>(
-    lock: impl FnOnce() -> std::sync::RwLockWriteGuard<'a, BTreeMap<(u64, usize), Entry<S>>>,
+    lock: impl FnOnce() -> std::sync::RwLockWriteGuard<'a, Buffers<S>>,
     resource: usize,
     start: u64,
     on_change: impl FnOnce(u64, u64),
@@ -5986,6 +6106,64 @@ pub(crate) fn find(address: u64, len: u64) -> Option<Arc<Shadow>> {
     found(address, len).map(Found::shared)
 }
 
+/// Why a title barrier cannot name a single existing backing.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum ExclusiveMiss {
+    Pieces,
+    Missing,
+    Overlapping,
+}
+
+/// Borrow the sole stable copy of a nonempty title range without triggering
+/// first use, publishing a mirror or scheduling an upload.
+pub(crate) fn existing_exclusive(address: u64, end: u64) -> Result<Arc<Shadow>, ExclusiveMiss> {
+    if address >= end {
+        return Err(ExclusiveMiss::Missing);
+    }
+    if crate::pieces::meets_reservation(address, end) {
+        return Err(ExclusiveMiss::Pieces);
+    }
+    let map = buffers();
+    exclusive_in(&map, address, end)
+}
+
+fn exclusive_in(map: &Buffers, address: u64, end: u64) -> Result<Arc<Shadow>, ExclusiveMiss> {
+    let (key, _, _) = holding_span(map, address, end).ok_or(ExclusiveMiss::Missing)?;
+    let entry = &map[&key];
+    let copy = entry.shadow.as_ref().ok_or(ExclusiveMiss::Missing)?;
+    if copy.uploaded.is_some() && entry.object.as_ref().is_some_and(|o| !o.in_class()) {
+        // The next bind replaces the uploaded copy with a mirror.
+        return Err(ExclusiveMiss::Missing);
+    }
+    // The holder spans the request, so count one throughout excludes even
+    // partial overlaps with registrations arbitrarily far back in the map.
+    let from = usize::try_from(address).map_err(|_| ExclusiveMiss::Overlapping)?;
+    let to = usize::try_from(end).map_err(|_| ExclusiveMiss::Overlapping)?;
+    if !map.covered.covered_uniquely(from, to) {
+        return Err(ExclusiveMiss::Overlapping);
+    }
+    // The list can retain the resource after dropping this Arc. Invalidate
+    // any earlier COM count while the registry still excludes removal.
+    copy.cancel_probe();
+    Ok(copy.clone())
+}
+
+/// Install an ordinary mirror for a registered test resource without a device.
+#[cfg(test)]
+pub(crate) fn install_test_mirror(start: u64, resource: usize) {
+    let key = (start, resource);
+    let len = buffers()[&key].end - start;
+    let buffer = crate::host::pix_test_support::mock_resource();
+    let copy = Arc::new(Shadow::new(buffer, std::ptr::null_mut(), 0, start, len));
+    buffers_mut().get_mut(&key).unwrap().shadow = Some(copy);
+}
+
+/// Inspect the actual registry slot, including a registered but unused buffer.
+#[cfg(test)]
+pub(crate) fn test_has_copy(start: u64, resource: usize) -> bool {
+    buffers()[&(start, resource)].shadow.is_some()
+}
+
 /// Keep the ordinary mirror path for any watch touching the pieces reservation
 /// or covered by a registered buffer. This does not resolve a view or open a window.
 pub(crate) fn keep_mirror(address: u64, len: u64) -> bool {
@@ -6003,6 +6181,25 @@ pub(crate) fn keep_mirror(address: u64, len: u64) -> bool {
 /// ask that uses the copy and lets it go.
 #[track_caller]
 pub(crate) fn found(address: u64, len: u64) -> Option<Found> {
+    found_with_span(address, len, &mut None)
+}
+
+/// Start addresses and exclusive end limit proven by the same registry lookup.
+/// Loose windows, pieces and heap shortcuts supply no reusable interval.
+pub(crate) struct AnswerSpan {
+    pub(crate) starts: std::ops::Range<u64>,
+    pub(crate) end: u64,
+}
+
+#[track_caller]
+pub(crate) fn find_with_span(address: u64, len: u64) -> (Option<Arc<Shadow>>, Option<AnswerSpan>) {
+    let mut span = None;
+    let copy = found_with_span(address, len, &mut span).map(Found::shared);
+    (copy, span)
+}
+
+#[track_caller]
+fn found_with_span(address: u64, len: u64, span: &mut Option<AnswerSpan>) -> Option<Found> {
     let end = address.checked_add(len.max(1))?;
     // Raw pages and rounded views can extend past a suballocation, but never
     // past its backing buffer. Synthetic bytes cannot use a loose CPU window.
@@ -6032,7 +6229,7 @@ pub(crate) fn found(address: u64, len: u64) -> Option<Found> {
             kept.retain(|k| k.opened == opened);
         }
     });
-    lookup(address, len, end).map(Found::Shared)
+    lookup(address, len, end, span).map(Found::Shared)
 }
 
 /// The first 64 KiB of the address space: never mapped on Windows (nor
@@ -6504,7 +6701,7 @@ static LOST: AtomicU64 = AtomicU64::new(0);
 /// alive, the bytes of copies in the card's memory, the small copies) its
 /// drop takes back (`impl Drop for Shadow`).
 #[track_caller]
-fn lookup(address: u64, len: u64, end: u64) -> Option<Arc<Shadow>> {
+fn lookup(address: u64, len: u64, end: u64, span: &mut Option<AnswerSpan>) -> Option<Arc<Shadow>> {
     // Upload memory made for a copy's first upload ([`first_sends`]),
     // carried to the next try. Declared before the table's guards: what is
     // left of it is dropped after they are let go.
@@ -6516,9 +6713,11 @@ fn lookup(address: u64, len: u64, end: u64) -> Option<Arc<Shadow>> {
         let (key, seen, plan) = {
             let map = buffers();
             let Some((key, from, until)) = holding_span(&map, address, end) else {
+                *span = None;
                 return missed(map, address, end, len);
             };
             let entry = &map[&key];
+            *span = entry.object.is_none().then_some(AnswerSpan { starts: from..until, end: entry.end });
             if let Some(shadow) = &entry.shadow {
                 shadow.cancel_probe();
                 // The fed heap, which is no buffer object's: its copy stands
@@ -6739,11 +6938,11 @@ enum PublishOutcome<'a, T, R, E, W: crate::cardmem::PlacedWord, H: crate::cardme
 // Internal publication helper keeping `lookup`'s lock/reservation/callback
 // boundaries explicit without introducing a one-off parameter struct.
 #[allow(clippy::too_many_arguments)]
-fn try_publish_in<'a, T, K, R, E, W, H>(
+fn try_publish_in<'a, T, R, E, W, H>(
     hot_guard: Option<crate::cardmem::HotPlaceReservation<'a, W, H>>,
-    map: std::sync::RwLockWriteGuard<'_, BTreeMap<K, Entry<Arc<T>>>>,
+    map: std::sync::RwLockWriteGuard<'_, Buffers<Arc<T>>>,
     carded: &Mutex<Vec<std::sync::Weak<T>>>,
-    matched_key: Option<&K>,
+    matched_key: Option<&(u64, usize)>,
     entry_holds: impl FnOnce(&Entry<Arc<T>>) -> bool,
     is_stale: impl FnOnce(&T) -> bool,
     copy: Arc<T>,
@@ -6752,7 +6951,6 @@ fn try_publish_in<'a, T, K, R, E, W, H>(
     on_lost: impl FnOnce(Arc<T>),
 ) -> PublishOutcome<'a, T, R, E, W, H>
 where
-    K: Ord,
     W: crate::cardmem::PlacedWord,
     H: crate::cardmem::HotInflightLock,
 {
@@ -7188,8 +7386,129 @@ pub(crate) fn near(va: u64) -> String {
 }
 
 #[cfg(test)]
+pub(crate) use tests::readback_source;
+
+#[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn exclusive_matches_all_overlaps_after_registry_changes() {
+        fn mirror(start: u64, end: u64, taken: bool) -> Entry {
+            let buffer = crate::host::pix_test_support::mock_resource();
+            let copy = Arc::new(Shadow::new(buffer, std::ptr::null_mut(), 0, start, end - start));
+            Entry { end, shadow: Some(copy), taken, upload: false, object: None, hot_write_frame: u64::MAX }
+        }
+
+        fn check(map: &Buffers) {
+            for from in 0..10 {
+                for to in from + 1..=10 {
+                    let mut hits = map.iter().filter(|&(&(start, _), e)| start < e.end && start < to && e.end > from);
+                    let holder = hits.clone().find(|&(&(start, _), e)| start <= from && e.end >= to);
+                    let result = exclusive_in(map, from, to);
+                    let valid = match holder {
+                        None => matches!(result, Err(ExclusiveMiss::Missing)),
+                        Some(_) if hits.nth(1).is_some() => matches!(result, Err(ExclusiveMiss::Overlapping)),
+                        Some((_, e)) => result.is_ok_and(|copy| Arc::ptr_eq(&copy, e.shadow.as_ref().unwrap())),
+                    };
+                    assert!(valid, "query [{from}, {to}), keys {:?}", map.keys());
+                }
+            }
+        }
+
+        let mut map = Buffers::from([((3, 1), mirror(3, 7, false))]);
+        check(&map);
+        assert!(!map.covered.covered_uniquely(4, 4));
+        // Every second span, including empty, adjacent, equal, nested and
+        // crossing either edge. Replace each at the same key in both directions.
+        for start in 0..=10 {
+            let key = (start, 2);
+            for end in (start..=10).chain((start..10).rev()) {
+                map.insert(key, mirror(start, end, true));
+                check(&map);
+            }
+            map.remove(&key).unwrap();
+            check(&map);
+        }
+        map.insert((3, 2), mirror(3, 8, true));
+        map.insert((3, 3), mirror(3, 6, true));
+        check(&map);
+        assert_eq!(map.extract_taken(3).count(), 2);
+        assert_eq!(map.len(), 1);
+        check(&map);
+    }
+
+    #[test]
+    #[ignore = "timing test, requires an isolated buffer registry"]
+    fn existing_exclusive_scale() {
+        const N: u64 = 10_000;
+        const OPS: usize = 256;
+        let high = N * 16 + 8;
+        for i in 1..=N {
+            register(i as usize, i * 16, 8);
+            if i > N - 16 {
+                install_test_mirror(i * 16, i as usize);
+            }
+        }
+        let measure = |overlap| {
+            let mut samples = [0.0; 11];
+            for sample in &mut samples {
+                let start = std::time::Instant::now();
+                for i in 0..OPS {
+                    let end = high - (i % 16) as u64 * 16;
+                    let result = existing_exclusive(end - 8, end);
+                    if overlap {
+                        assert!(matches!(result, Err(ExclusiveMiss::Overlapping)));
+                    } else {
+                        drop(result.unwrap());
+                    }
+                }
+                *sample = start.elapsed().as_secs_f64() * 1e6 / OPS as f64;
+            }
+            samples.sort_by(f64::total_cmp);
+            println!("N={N} overlap={overlap} us/op median={:.6} min={:.6} max={:.6}", samples[5], samples[0], samples[10]);
+        };
+        measure(false);
+        register(1, 0, high);
+        measure(true);
+        unregister(1, 0);
+        for i in 1..=N {
+            unregister(i as usize, i * 16);
+        }
+    }
+
+    #[test]
+    fn existing_exclusive_cancels_eviction_after_the_com_query() {
+        let storage = vec![0u8; 4096];
+        let start = storage.as_ptr() as u64;
+        let len = storage.len() as u64;
+        let key = (start, start as usize);
+        register(key.1, start, len);
+        install_test_mirror(start, key.1);
+        let probe = {
+            let map = buffers_mut();
+            let current = map[&key].shadow.as_ref().unwrap();
+            let probe = begin_probe(current).expect("only the registry owns the mirror");
+            assert!(still_exclusive(current, &probe));
+            probe
+        };
+        assert!(probe.no_views(), "the sweep initially sees no other COM reference");
+
+        // A recorded barrier retains the resource but releases its temporary
+        // shadow before the sweep reacquires the registry write lock.
+        let resource = existing_exclusive(start, start + len).unwrap().buffer.clone();
+        assert!(!probe.no_views());
+        let eligible = {
+            let map = buffers_mut();
+            let current = map[&key].shadow.as_ref().unwrap();
+            assert!(Arc::ptr_eq(current, &probe));
+            assert_eq!(Arc::strong_count(current), 2);
+            still_exclusive(current, &probe)
+        };
+        unregister(key.1, start);
+        drop(resource);
+        assert!(!eligible, "a barrier lookup must invalidate the sweep's earlier COM count");
+    }
 
     #[test]
     fn find_pieces_preserves_offsets_on_either_side_of_one_job() {
@@ -7289,7 +7608,7 @@ mod tests {
         }
     }
 
-    fn readback_source(start: u64) -> Arc<Shadow> {
+    pub(crate) fn readback_source(start: u64) -> Arc<Shadow> {
         let buffer = crate::host::pix_test_support::mock_resource();
         Arc::new(Shadow::new(buffer, std::ptr::null_mut(), 0, start, CARD_LEAST))
     }
@@ -7490,6 +7809,44 @@ mod tests {
         assert_eq!(ranges.iter().map(|s| s.first_range).collect::<Vec<_>>(), [true, false]);
         assert_eq!(ranges.iter().filter(|s| s.own_buffer()).map(OwnedSend::reaper_bytes)
             .collect::<Vec<_>>(), [16 << 20, 0]);
+    }
+
+    #[test]
+    fn watch_groups_borrow_pieces_without_crossing_gaps_or_skipped_pages() {
+        let gap = (0, 6 * PAGE);
+        let pieces = [
+            (0, 4, gap),
+            (8, PAGE, gap),
+            (PAGE + 1, 2 * PAGE, gap),
+            (3 * PAGE, 3 * PAGE + 8, gap),
+            (6 * PAGE, 6 * PAGE + 4, (6 * PAGE, 6 * PAGE + 4)),
+            (6 * PAGE + 4, 6 * PAGE + 8, (6 * PAGE + 4, 7 * PAGE)),
+        ];
+        assert_eq!(watch_groups(&[]).count(), 0);
+        let groups: Vec<_> = watch_groups(&pieces).collect();
+        assert_eq!(groups, [&pieces[..3], &pieces[3..4], &pieces[4..5], &pieces[5..]]);
+        assert_eq!(groups[0].as_ptr(), pieces.as_ptr());
+    }
+
+    // cargo test --release -p larp-gpu --lib watch_groups_cost -- --ignored --nocapture
+    #[test]
+    #[ignore]
+    fn watch_groups_cost() {
+        let pieces: Vec<_> = (0..128).map(|i| (2 * i * PAGE, 2 * i * PAGE + 64, (0, 256 * PAGE))).collect();
+        let mut times = Vec::new();
+        for pass in 0..16 {
+            let start = std::time::Instant::now();
+            for _ in 0..1000 {
+                for group in watch_groups(std::hint::black_box(&pieces)) {
+                    std::hint::black_box(group);
+                }
+            }
+            if pass != 0 {
+                times.push(start.elapsed());
+            }
+        }
+        times.sort_unstable();
+        eprintln!("1000 group scans min/median/max {:?} {:?} {:?}", times[0], times[7], times[14]);
     }
 
     #[test]
@@ -8776,7 +9133,7 @@ mod card_dirty_tests {
 
 #[cfg(test)]
 mod retire_tests {
-    use std::collections::BTreeMap;
+    use super::Buffers;
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::{Arc, RwLock};
 
@@ -8797,7 +9154,7 @@ mod retire_tests {
     #[test]
     fn unregister_retires_shadow_after_releasing_buffers_lock() {
         let dropped = Arc::new(AtomicBool::new(false));
-        let table = RwLock::new(BTreeMap::from([(
+        let table = RwLock::new(Buffers::from([(
             (0x1000, 0x2000),
             test_entry(0x1400, Some(TrackDrop(Arc::clone(&dropped)))),
         )]));
@@ -8837,7 +9194,7 @@ mod retire_tests {
     #[test]
     fn insert_entry_collects_replaced_shadow_for_retirement() {
         let dropped = Arc::new(AtomicBool::new(false));
-        let mut map = BTreeMap::from([(
+        let mut map = Buffers::from([(
             (0x4000, 0x5000),
             test_entry(0x4800, Some(TrackDrop(Arc::clone(&dropped)))),
         )]);
@@ -9889,7 +10246,7 @@ mod pending_and_shed_tests {
         //    and registers in `carded`); the loser invokes `on_lost`, skips `carded`,
         //    and refunds BOTH its 64 MiB in `placed` AND its 64 MiB in `hot_inflight`.
         let key = (0x1000_0000u64, 1usize);
-        let table = RwLock::new(BTreeMap::from([(key, mk_entry(key.0))]));
+        let table = RwLock::new(Buffers::from([(key, mk_entry(key.0))]));
         let carded: Mutex<Vec<Weak<u64>>> = Mutex::new(Vec::new());
         let placed = AtomicU64::new(0);
         let hot_inflight = Mutex::new(0u64);
@@ -9968,7 +10325,7 @@ mod pending_and_shed_tests {
         let placed2 = AtomicU64::new(0);
         let hot_inflight2 = Mutex::new(0u64);
         let carded2: Mutex<Vec<Weak<u64>>> = Mutex::new(Vec::new());
-        let table2 = RwLock::new(BTreeMap::from([(key, mk_entry(key.0))]));
+        let table2 = RwLock::new(Buffers::from([(key, mk_entry(key.0))]));
         let res_retry = crate::cardmem::reserve_place_hot_for_test(
             &placed2,
             &hot_inflight2,
@@ -10333,7 +10690,7 @@ mod pending_and_shed_tests {
             object: None,
             hot_write_frame: u64::MAX,
         };
-        let buffers = RwLock::new(BTreeMap::from([(key, entry)]));
+        let buffers = RwLock::new(Buffers::from([(key, entry)]));
         let sweep = || shed_buffers_from(
             &buffers, len, 0, || {},
             |_| Some((0, std::cmp::Reverse(len))),
@@ -10403,7 +10760,7 @@ mod pending_and_shed_tests {
         let owned = make_owned_shadow(&device, 0x9500_0000, buf_len, false);
         let pc_only = make_pc_mirror(&device, 0x9600_0000, buf_len);
 
-        let buffers = RwLock::new(BTreeMap::from([
+        let buffers = RwLock::new(Buffers::from([
             ((0x9000_0000, 1), mk_entry(0x9000_0000, cold)),
             ((0x9100_0000, 2), mk_entry(0x9100_0000, stale)),
             ((0x9200_0000, 3), mk_entry(0x9200_0000, hot_edge)),
