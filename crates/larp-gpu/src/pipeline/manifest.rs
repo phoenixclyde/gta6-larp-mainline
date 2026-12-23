@@ -302,6 +302,10 @@ const RUNTIME_ONLY: &[&str] = &[
     // single graphics queue. Present timing only; no pipeline's description
     // or translation follows from it.
     "LARP_FG_MIDFRAME",
+    // Whether idle frame generation input copies are let go (`dlssfg`
+    // `trim_old_inputs`): when a copy pair is retired, never a pipeline's
+    // description or translation.
+    "LARP_FG_TRIM_INPUTS",
     // Whether MVFG is given the picture without the interface (`dlssfg`
     // `mvfg_interface_on`): which picture an internal pass reads. No title
     // pipeline's description or translation follows from it.
@@ -2016,6 +2020,8 @@ mod tests {
         assert!(!affects_blobs(OsStr::new("LARP_CABLE_BARRIER")));
         assert!(RUNTIME_ONLY.contains(&"LARP_ALIAS_HEAP_MAX_MB"));
         assert!(!affects_blobs(OsStr::new("LARP_ALIAS_HEAP_MAX_MB")));
+        assert!(RUNTIME_ONLY.contains(&"LARP_FG_TRIM_INPUTS"));
+        assert!(!affects_blobs(OsStr::new("LARP_FG_TRIM_INPUTS")));
         let inputs = larp_shader::SWITCHES.iter().copied().chain(["LARP_SHADER_REPLACE", "LARP_PIPELINE_BLOBS"]);
         for input in inputs {
             assert!(affects_blobs(OsStr::new(input)), "{input} is left out of the identity");
