@@ -171,6 +171,7 @@ pub fn rect_source() -> &'static str {
 pub const SWITCHES: &[&str] = &[
     "LARP_BVH_FENCES",
     "LARP_COHERENT_VIEWS",
+    "LARP_CUBE_ARRAYS",
     "LARP_DEFER_DISCARDS",
     "LARP_FAST_MED3",
     "LARP_GROUP_SYNC",
