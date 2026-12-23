@@ -5,7 +5,8 @@
 //! not start, the pads come from XInput (`super::host`). The keyboard is
 //! read as with XInput (`host::keys`).
 //!
-//! One thread owns SDL. It starts it, then every [`TICK`] updates open pad
+//! One thread owns SDL. It starts it, then every [`TICK`] ([`IDLE_TICK`] while
+//! no pad is open) updates open pad
 //! states and writes snapshots. It enumerates the device list on the first
 //! tick at least [`PLUG_SCAN`] (8 ms) after the last successful scan. A
 //! disconnected open handle forces an early scan.
@@ -45,6 +46,9 @@ use super::{
 /// a snapshot is at most this much older than SDL's state when a poll
 /// reads it.
 const TICK: Duration = Duration::from_millis(1);
+/// The period while no pad is open: only a pad coming is looked for then.
+/// Adapted from VODKA `6c92d6c0` (GPL-3.0-or-later).
+const IDLE_TICK: Duration = Duration::from_millis(16);
 /// Refresh the SDL device list at 125 Hz, not on every 1 ms state sample.
 const PLUG_SCAN: Duration = Duration::from_millis(8);
 
@@ -475,6 +479,14 @@ struct Thread<'a> {
     rumble_refused: bool,
 }
 
+/// The poll period for the pad slots: [`TICK`] while any pad is open,
+/// [`IDLE_TICK`] while none is.
+///
+/// Adapted from VODKA `6c92d6c0` (GPL-3.0-or-later).
+fn period<T>(pads: &[Option<T>]) -> Duration {
+    if pads.iter().any(Option::is_some) { TICK } else { IDLE_TICK }
+}
+
 /// The thread that owns SDL: starts it, tells `ready` how it went, then
 /// ticks for as long as the process runs.
 fn run(ready: SyncSender<Result<String, String>>, shared: &Shared) {
@@ -501,7 +513,7 @@ fn run(ready: SyncSender<Result<String, String>>, shared: &Shared) {
         return;
     }
     loop {
-        std::thread::sleep(TICK);
+        std::thread::sleep(period(&thread.pads));
         thread.tick();
     }
 }
@@ -695,6 +707,19 @@ fn pump() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Adapted from VODKA `6c92d6c0` (GPL-3.0-or-later).
+    #[test]
+    fn only_an_open_pad_is_polled_every_tick() {
+        let mut pads = [None; PADS];
+        assert_eq!(period(&pads), IDLE_TICK);
+        for slot in 0..PADS {
+            pads[slot] = Some(());
+            assert_eq!(period(&pads), TICK);
+            pads[slot] = None;
+        }
+        assert_eq!(period(&pads), IDLE_TICK);
+    }
 
     #[test]
     fn plug_scan_starts_immediately_then_waits_eight_ms() {
