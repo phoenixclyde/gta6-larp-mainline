@@ -1,9 +1,9 @@
 {
-  "generated": "2026-12-23T07:16:57Z",
+  "generated": "2026-12-24T07:27:19Z",
   "repos": {
     "JaxeMaster/Jaxe": {
       "branch": "main",
-      "head": "f66ddb4bb757ecb427bf23d96c0e38e910ed1b9d",
+      "head": "185960954831d563a92ac84c0cbb2a9ba3996f77",
       "name": "JaxeMaster/Jaxe"
     },
     "LadrilloEnBici/Allan": {
@@ -23,7 +23,7 @@
     },
     "WERFESR/PANDIK-WERFESR-SHADDER": {
       "branch": "main",
-      "head": "4295461fadacd1db36f0bce22d50275d3eab9603",
+      "head": "d38784e8661f8fbbfad1117ee33436855adb5167",
       "name": "WERFESR/PANDIK-WERFESR-SHADDER"
     },
     "apxllxz/Aetos": {
@@ -38,7 +38,7 @@
     },
     "gabztoo/LumeGX-RDNA1": {
       "branch": "main",
-      "head": "7498e53dd55e74e401d045484f986638447b28e5",
+      "head": "a3f2bbca585c2dc821b72c6635ae4e371c4c1149",
       "name": "gabztoo/LumeGX-RDNA1"
     },
     "larp-more-better/larp-more-better": {
@@ -48,7 +48,7 @@
     },
     "recompdev/tequila": {
       "branch": "main",
-      "head": "d2f9bf172deff73406e930fba11d8da88bc473bd",
+      "head": "520ac57d5ec55722de9ceaccda0db359754f1b65",
       "name": "recompdev/tequila"
     },
     "sanzaru-js/BedLarp": {
