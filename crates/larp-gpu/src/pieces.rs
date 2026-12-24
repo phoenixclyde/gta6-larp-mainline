@@ -266,6 +266,9 @@ fn kind_of(vtable: usize) -> Kind {
 struct Piece {
     /// Which making this is (a copy queued for an older one is dropped).
     id: u64,
+    /// A compute alias may name this piece only after its first upload
+    /// is queued. The object index is needed earlier for retirement.
+    ready: bool,
     /// The slot of its buffer, its offset there and its bytes (on 256).
     slot: u32,
     offset: u64,
@@ -290,6 +293,16 @@ struct Piece {
 }
 
 impl Piece {
+    /// Its first upload (or a refill) was queued. A refill can start at zero
+    /// while the first upload is still in flight.
+    ///
+    /// Adapted from VODKA `322b6ac7` (GPL-3.0-or-later).
+    fn queued(&mut self, refill: Option<u64>) {
+        if refill.is_none() {
+            self.ready = true;
+        }
+    }
+
     fn meets(&self, a: usize, b: usize) -> bool {
         self.system < b && a < self.system + self.used.max(1)
     }
@@ -458,6 +471,21 @@ impl State {
     /// The piece holding `address`.
     fn at(&self, address: u64) -> Option<(&u64, &Piece)> {
         self.pieces.range(..=address).next_back().filter(|(a, p)| address < **a + p.len.max(UNIT))
+    }
+
+    /// The piece at `address`, if it is still making `id`.
+    fn current(&self, address: u64, id: u64) -> Option<&Piece> {
+        self.pieces.get(&address).filter(|p| p.id == id)
+    }
+
+    /// The piece of buffer object `object`, only once its first upload is
+    /// queued ([`Piece::queued`]).
+    ///
+    /// Adapted from VODKA `322b6ac7` (GPL-3.0-or-later).
+    fn alias(&self, object: usize) -> Option<(u64, &Piece)> {
+        let &address = self.by_object.get(&object)?;
+        let piece = self.pieces.get(&address)?;
+        piece.ready.then_some((address, piece))
     }
 
     /// Live pieces whose system range meets `[a, b)`, by address.
@@ -868,6 +896,7 @@ pub fn make(object: usize, vtable: usize, system: usize, len: usize, bind: u16) 
             address,
             Piece {
                 id,
+                ready: len == 0,
                 slot,
                 offset,
                 len: plen,
@@ -891,14 +920,33 @@ pub fn make(object: usize, vtable: usize, system: usize, len: usize, bind: u16) 
     if !settled_drop.is_empty() {
         crate::host::reap_now(0, settled_drop);
     }
+    let uploaded = go_up(address, id, system, len, None);
+    #[cfg(feature = "diagnostics")]
+    add(MADE_US, began.elapsed().as_micros() as u64);
+    let address = initial_address(&STATE, address, id, uploaded)?;
     add(MADE + kind as usize, 1);
     #[cfg(feature = "diagnostics")]
     made_bind(bind, kind, vtable);
-    go_up(address, id, system, len, 0);
     add(MADE_BYTES, len as u64);
-    #[cfg(feature = "diagnostics")]
-    add(MADE_US, began.elapsed().as_micros() as u64);
     Some(address)
+}
+
+/// A failed first upload must not expose old buffer contents. Preparation
+/// ran without the table lock, so the address may already have a new owner.
+///
+/// Adapted from VODKA `322b6ac7` (GPL-3.0-or-later).
+fn initial_address(table: &std::sync::Mutex<Option<State>>, address: u64, id: u64, uploaded: bool) -> Option<u64> {
+    if uploaded {
+        return Some(address);
+    }
+    add(REFUSED, 1);
+    let mut g = table.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(s) = g.as_mut()
+        && s.current(address, id).is_some()
+    {
+        s.release(address);
+    }
+    None
 }
 
 /// The piece made at `address` was not used after all (the title's
@@ -947,17 +995,21 @@ fn fill_piece_upload(
 
 /// `len` bytes of the system copy at `system` go up to `at` bytes into the
 /// piece `id` at `address`, queued for the next submission; dropped if the
-/// piece is gone by then.
-fn go_up(address: u64, id: u64, system: usize, len: usize, at: u64) {
+/// piece is gone by then. Only a refill has an offset (possibly zero). Returns
+/// false when nothing was queued for a nonempty range; a refill keeps its
+/// existing piece in that case.
+///
+/// Adapted from VODKA `322b6ac7` (GPL-3.0-or-later).
+fn go_up(address: u64, id: u64, system: usize, len: usize, refill: Option<u64>) -> bool {
     if len == 0 {
-        return;
+        return true;
     }
     wait_for_room(len as u64);
     let Some(cut) = upload(len as u64) else {
         add(NO_UPLOAD, 1);
         said_once(&SAID_UPLOAD, "pieces: no upload memory; a piece's bytes did not go up (said once; counted)");
         release_room(state(), len as u64);
-        return;
+        return false;
     };
     // SAFETY: the upload memory cut for these `len` bytes.
     let into = unsafe { std::slice::from_raw_parts_mut(cut.data, len) };
@@ -973,11 +1025,15 @@ fn go_up(address: u64, id: u64, system: usize, len: usize, at: u64) {
     let Some(to) = s.pieces.get(&address).filter(|p| p.id == id).and_then(|p| Some((s.buffers.get(&p.slot)?.resource.clone(), p.offset)))
     else {
         release_room(g, len as u64);
-        return;
+        return false;
     };
     let (to, offset_in) = to;
-    s.queue(QueuedCopy::new(cut, to, offset_in + at, len as u64));
+    s.queue(QueuedCopy::new(cut, to, offset_in + refill.unwrap_or(0), len as u64));
+    if let Some(piece) = s.pieces.get_mut(&address).filter(|p| p.id == id) {
+        piece.queued(refill);
+    }
     HAS_COPIES.store(true, Ordering::Release);
+    true
 }
 
 /// Waits up to a second for room, then reserves `len` through preparation
@@ -1103,7 +1159,7 @@ pub(crate) fn filled(system: usize, len: usize) {
         add(FILLS_NO_PIECE, 1);
     }
     for (address, id, from, n, at) in found {
-        go_up(address, id, from, n, at);
+        go_up(address, id, from, n, Some(at));
         add(FILLS, 1);
         add(FILL_BYTES, n as u64);
     }
@@ -1349,11 +1405,11 @@ pub fn alias_source(object: usize, size: u64) -> Option<u64> {
     }
     let g = state();
     let s = g.as_ref()?;
-    let Some(&address) = s.by_object.get(&object) else {
+    let Some((address, piece)) = s.alias(object) else {
         add(ALIAS_NO_PIECE, 1);
         return None;
     };
-    if s.at(address).is_some_and(|(a, p)| address - a + size > p.len) {
+    if size > piece.len {
         add(ALIAS_PAST_END, 1);
     }
     Some(address)
@@ -1839,6 +1895,7 @@ pub(crate) mod test_support {
             s.next_id += 1;
             let piece = Piece {
                 id: s.next_id,
+                ready: true,
                 slot: 0,
                 offset: 0,
                 len,
@@ -2217,15 +2274,93 @@ mod tests {
         };
         let from = bytes.as_ptr() as usize;
         wait_for_room(37);
-        go_up(ADDRESS, id, from, 19, 0);
-        go_up(ADDRESS, id - 1, from, 11, 0);
-        go_up(ADDRESS, id, from + 19, 7, 19);
+        go_up(ADDRESS, id, from, 19, None);
+        go_up(ADDRESS, id - 1, from, 11, None);
+        go_up(ADDRESS, id, from + 19, 7, Some(19));
         assert_eq!(state().as_ref().unwrap().bytes, 63);
         let copies = take(1);
         assert_eq!(copies.iter().map(|c| c.copy.len).collect::<Vec<_>>(), [19, 7]);
         assert_eq!(state().as_ref().unwrap().bytes, 37);
         release_room(state(), 37);
         assert_eq!(state().as_ref().unwrap().bytes, 0);
+    }
+
+    /// A piece for tests that do not make uploads, ready as if its first
+    /// upload was queued.
+    fn insert(s: &mut State, address: u64, system: usize, used: usize) {
+        s.pieces.insert(
+            address,
+            Piece {
+                id: address,
+                ready: true,
+                slot: 0,
+                offset: address,
+                len: (used as u64).max(1).next_multiple_of(UNIT),
+                system,
+                used,
+                object: address as usize,
+                bind: 0,
+                kind: Kind::Placed,
+                written: false,
+                span: None,
+                #[cfg(feature = "diagnostics")]
+                bound: false,
+            },
+        );
+        s.by_object.insert(address as usize, address);
+        for part in system / REACH..=(system + used.max(1) - 1) / REACH {
+            s.by_system.entry(part).or_default().push(address);
+        }
+    }
+
+    /// Adapted from VODKA `322b6ac7` (GPL-3.0-or-later).
+    #[test]
+    fn pending_piece_can_be_retired_but_not_aliased() {
+        let mut s = State::default();
+        insert(&mut s, UNIT, REACH, 32);
+        s.pieces.get_mut(&UNIT).unwrap().ready = false;
+        assert!(s.alias(UNIT as usize).is_none());
+        assert_eq!(s.by_object.get(&(UNIT as usize)), Some(&UNIT));
+        s.pieces.get_mut(&UNIT).unwrap().queued(Some(0));
+        assert!(s.alias(UNIT as usize).is_none());
+        s.pieces.get_mut(&UNIT).unwrap().queued(None);
+        assert_eq!(s.alias(UNIT as usize).unwrap().0, UNIT);
+        s.pieces.get_mut(&UNIT).unwrap().queued(Some(16));
+        assert_eq!(s.alias(UNIT as usize).unwrap().0, UNIT);
+    }
+
+    /// Adapted from VODKA `322b6ac7` (GPL-3.0-or-later).
+    #[test]
+    fn failed_initial_upload_retires_only_the_piece_that_failed() {
+        let mut s = State::default();
+        insert(&mut s, UNIT, REACH - 1, 2);
+        let p = s.pieces.get_mut(&UNIT).unwrap();
+        p.ready = false;
+        p.queued(Some(0)); // A refill was published before the initial allocation failed.
+        assert!(s.alias(UNIT as usize).is_none());
+        let started = crate::host::submissions().0;
+        let table = std::sync::Mutex::new(Some(s));
+        assert_eq!(initial_address(&table, UNIT, UNIT, false), None);
+        {
+            let mut g = table.lock().unwrap();
+            let s = g.as_mut().unwrap();
+            assert!(s.pieces.is_empty() && s.by_object.is_empty() && s.by_system.is_empty());
+            assert_eq!(s.resting.len(), 1);
+            let (until, rest) = s.resting.front().unwrap();
+            assert!(*until >= started);
+            assert!(matches!(rest, Rest::Units(0, 1, 1, None)));
+            insert(s, UNIT, REACH, 32);
+            s.pieces.get_mut(&UNIT).unwrap().id = UNIT + 1;
+        }
+        // An older completion must not release a replacement at the same address.
+        assert_eq!(initial_address(&table, UNIT, UNIT, false), None);
+        assert_eq!(initial_address(&table, UNIT, UNIT + 1, true), Some(UNIT));
+        let g = table.lock().unwrap();
+        let s = g.as_ref().unwrap();
+        assert!(s.current(UNIT, UNIT + 1).is_some());
+        assert_eq!(s.by_object.get(&(UNIT as usize)), Some(&UNIT));
+        assert_eq!(s.meeting(REACH, REACH + 32), [UNIT]);
+        assert_eq!(s.resting.len(), 1);
     }
 
     #[test]

@@ -1136,6 +1136,8 @@ struct InputCopies {
     vectors: ID3D12Resource,
     /// Width, height and format of the title's two textures.
     made_for: [(u64, u32, i32); 2],
+    /// When a frame last took the share ([`crate::host::note_used`]).
+    used: AtomicU64,
 }
 
 fn input_sizes_fit(render: [u32; 2], vectors: [u32; 2], made_for: [(u64, u32, i32); 2]) -> bool {
@@ -1335,6 +1337,80 @@ static COPIES: Mutex<CopyPool<Arc<InputCopies>>> = Mutex::new(CopyPool::new());
 /// A set of [`COPIES`] is held for a recorded dispatch ([`CopyPool::owned`]).
 static COPY_OWNED: AtomicBool = AtomicBool::new(false);
 
+/// A share of copies no frame took for this long and this many frames is
+/// let go ([`take_idle`]).
+const COPY_IDLE_MS: u64 = 10_000;
+const COPY_IDLE_FRAMES: u64 = 300;
+
+/// Opt-in until reallocation stalls are measured: lets go of shares of frame
+/// generation input copies no frame took for a while, and of free ones at a
+/// render scale change.
+///
+/// Adapted from VODKA `340bb9d0` (GPL-3.0-or-later).
+fn trim_old_inputs() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("LARP_FG_TRIM_INPUTS").is_some_and(|v| v == "1"))
+}
+
+/// Takes the shares of copies out of `slots` that `idle` names, with the
+/// release fence of each set (cleared from it). The set is left for its next
+/// dispatch to fill ([`CopyPool::pick`]).
+///
+/// Adapted from VODKA `340bb9d0` (GPL-3.0-or-later).
+fn take_idle<C>(slots: &mut [CopySlot<C>], idle: impl Fn(&C) -> bool) -> Vec<(C, u64)> {
+    let mut old = Vec::new();
+    for slot in slots {
+        if slot.copies.as_ref().is_some_and(&idle) {
+            let release = std::mem::take(&mut slot.release);
+            if let Some(copies) = slot.copies.take() {
+                old.push((copies, release));
+            }
+        }
+    }
+    old
+}
+
+/// Retires copies taken out of the pool, off its lock: after the present
+/// queue's fence where they were given to it, else once running submissions
+/// have finished ([`crate::host::retire`]).
+///
+/// Adapted from VODKA `340bb9d0` (GPL-3.0-or-later).
+fn retire_one_copies(copies: Arc<InputCopies>, release: u64) {
+    if release != 0 {
+        crate::slfg::retire_after_present(release, Box::new(copies));
+    } else {
+        crate::host::retire(copies);
+    }
+}
+
+fn retire_copies_off_lock(old: Vec<(Arc<InputCopies>, u64)>) {
+    for (copies, release) in old {
+        retire_one_copies(copies, release);
+    }
+}
+
+/// Retires every share `free` names, off the lock; a busy recorder is left
+/// to the ordinary age sweep.
+///
+/// Adapted from VODKA `be189905` (GPL-3.0-or-later).
+fn retire_free<C>(pool: &Mutex<CopyPool<C>>, free: impl Fn(&C) -> bool, retire: impl FnOnce(Vec<(C, u64)>)) {
+    let Ok(mut pool) = pool.try_lock() else { return };
+    let old = take_idle(&mut pool.slots, free);
+    drop(pool);
+    retire(old);
+}
+
+/// At a real scale change, return unused targets before allocating the new
+/// size. A busy recorder or an outstanding present can defer this to the
+/// ordinary age sweep. Never discard a pending list or change its epoch.
+///
+/// Adapted from VODKA `be189905` (GPL-3.0-or-later).
+pub(crate) fn scale_changed() {
+    if trim_old_inputs() {
+        retire_free(&COPIES, |c| Arc::strong_count(c) == 1, retire_copies_off_lock);
+    }
+}
+
 /// Dispatches whose copies were left out since the last report: every set
 /// was in use.
 static NO_COPY_SET: AtomicU64 = AtomicU64::new(0);
@@ -1501,10 +1577,20 @@ fn input_copies(depth: &ID3D12Resource, vectors: &ID3D12Resource, key: usize) ->
         let mut pool = held(&COPIES);
         let slot = &mut pool.slots[0].copies;
         if let Some(copies) = slot.as_ref().filter(|c| c.made_for == made_for) {
+            if trim_old_inputs() {
+                crate::host::note_used(&copies.used);
+            }
             return Some((copies.clone(), Picked { slot: 0, wait: 0 }));
         }
         let made = make_copies(depth_desc, vectors_desc, made_for)?;
-        *slot = Some(made.clone());
+        let old = std::mem::replace(slot, Some(made.clone()));
+        if trim_old_inputs() {
+            let release = std::mem::take(&mut pool.slots[0].release);
+            drop(pool);
+            if let Some(old) = old {
+                retire_one_copies(old, release);
+            }
+        }
         return Some((made, Picked { slot: 0, wait: 0 }));
     }
     let reached = crate::slfg::present_reached_by_now();
@@ -1528,13 +1614,28 @@ fn input_copies(depth: &ID3D12Resource, vectors: &ID3D12Resource, key: usize) ->
         (picked, fits)
     };
     if let Some(copies) = fits {
+        if trim_old_inputs() {
+            crate::host::note_used(&copies.used);
+            let old = {
+                let mut pool = held(&COPIES);
+                take_idle(&mut pool.slots, |c| {
+                    Arc::strong_count(c) == 1
+                        && crate::host::long_ago(c.used.load(Relaxed), COPY_IDLE_MS, COPY_IDLE_FRAMES)
+                })
+            };
+            retire_copies_off_lock(old);
+        }
         return Some((copies, picked));
     }
     // The set is held for `key`: no other dispatch takes it meanwhile.
     let made = make_copies(depth_desc, vectors_desc, made_for)?;
     let old = held(&COPIES).install(picked.slot, made.clone());
     if let Some((old, release)) = old {
-        let_go_copies(old, release);
+        if trim_old_inputs() {
+            retire_one_copies(old, release);
+        } else {
+            let_go_copies(old, release);
+        }
     }
     // New textures: frame generation reads none of them yet.
     Some((made, Picked { slot: picked.slot, wait: 0 }))
@@ -1558,7 +1659,11 @@ fn make_copies(
         depth: texture(&like(depth_desc), INPUT_REST)?,
         vectors: texture(&like(vectors_desc), INPUT_REST)?,
         made_for,
+        used: AtomicU64::new(0),
     });
+    if trim_old_inputs() {
+        crate::host::note_used(&made.used);
+    }
     let [depth_key, vectors_key] = made_for;
     COPIES_MADE.fetch_add(1, Relaxed);
     tracing::debug!(
@@ -2020,6 +2125,80 @@ mod copy_pool_tests {
         assert_eq!(take_submitted_for_present(&mut pool, &mut disabled, false, |&slot| slot), None);
         assert_eq!(disabled, None);
         assert_eq!(pool.presenting, None);
+    }
+
+    /// Adapted from VODKA `340bb9d0` (GPL-3.0-or-later).
+    #[test]
+    fn input_copy_pool_lets_unused_pairs_go() {
+        use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+        use std::sync::Arc;
+        // (render size, frame last used)
+        type Pair = (u32, AtomicU64);
+        let pair = |size, used| Arc::new((size, AtomicU64::new(used)));
+        let mut pool: super::CopyPool<Arc<Pair>> = super::CopyPool::new();
+        let held = pair(1440, 0);
+        pool.slots[0].copies = Some(held.clone());
+        pool.slots[1].copies = Some(pair(1080, 0));
+        pool.slots[2].copies = Some(pair(1440, 0));
+        pool.slots[2].release = 10;
+        let idle = |now: u64| {
+            move |p: &Arc<Pair>| {
+                Arc::strong_count(p) == 1 && now - p.1.load(Relaxed) >= 300
+            }
+        };
+        for frame in 1..=300 {
+            // Two frames in flight share the 1080 pair, which is noted every frame.
+            let in_flight = pool.slots[1].copies.clone().expect("the 1080 pair");
+            in_flight.1.store(frame, Relaxed);
+            let gone = super::take_idle(&mut pool.slots, idle(frame));
+            assert_eq!(gone.len(), if frame == 300 { 1 } else { 0 });
+            if frame == 300 {
+                assert_eq!(gone[0].0.0, 1440);
+                assert_eq!(gone[0].1, 10, "its release fence goes with it");
+            }
+            drop(in_flight);
+        }
+        assert!(pool.slots[0].copies.is_some(), "the held pair stays whatever its age");
+        assert!(pool.slots[1].copies.is_some(), "the pair used every frame stays");
+        assert!(pool.slots[2].copies.is_none());
+        assert_eq!(pool.slots[2].release, 0);
+        // The held pair goes once it is free.
+        drop(held);
+        assert_eq!(super::take_idle(&mut pool.slots, idle(301)).len(), 1);
+        assert!(pool.slots[0].copies.is_none());
+        assert!(pool.slots[1].copies.is_some());
+    }
+
+    /// Adapted from VODKA `be189905` (GPL-3.0-or-later).
+    #[test]
+    fn scale_reset_skips_busy_recorders_and_retires_only_free_pairs_off_lock() {
+        use std::sync::Arc;
+        let held = Arc::new(1u32);
+        let pool = std::sync::Mutex::new(super::CopyPool::<Arc<u32>>::new());
+        {
+            let mut p = pool.lock().unwrap();
+            p.slots[0].copies = Some(held.clone());
+            p.slots[1].copies = Some(Arc::new(2));
+            p.slots[1].release = 7;
+        }
+        let busy = pool.lock().unwrap();
+        super::retire_free(
+            &pool,
+            |c| Arc::strong_count(c) == 1,
+            |_| panic!("busy pool"),
+        );
+        drop(busy);
+        let mut retired = Vec::new();
+        super::retire_free(&pool, |c| Arc::strong_count(c) == 1, |old| {
+            assert!(pool.try_lock().is_ok(), "retired off the lock");
+            retired.extend(old.into_iter().map(|(c, release)| (*c, release)));
+        });
+        assert_eq!(retired, [(2, 7)]);
+        drop(held);
+        super::retire_free(&pool, |c| Arc::strong_count(c) == 1, |old| {
+            retired.extend(old.into_iter().map(|(c, release)| (*c, release)));
+        });
+        assert_eq!(retired, [(2, 7), (1, 0)]);
     }
 }
 
@@ -5458,7 +5637,12 @@ pub(crate) mod recreate_test {
         };
         let key = (u64::from(width), height, DXGI_FORMAT_R8G8B8A8_UNORM.0);
         Inputs {
-            copies: Arc::new(InputCopies { depth: make(), vectors: make(), made_for: [key, key] }),
+            copies: Arc::new(InputCopies {
+                depth: make(),
+                vectors: make(),
+                made_for: [key, key],
+                used: AtomicU64::new(0),
+            }),
             slot: 0,
             render: [width, height],
             vectors_size: [width, height],

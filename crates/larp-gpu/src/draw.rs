@@ -23,6 +23,7 @@ use windows::core::Interface;
 
 use crate::host::HostList;
 use crate::object::This;
+use crate::pipeline::QuadVariant;
 use crate::pipeline::host::HostPipeline;
 use crate::shadow::joined;
 use crate::tablefill::Described;
@@ -559,6 +560,10 @@ pub(crate) struct State {
     /// What the mask does to a draw with the host pipeline at this address
     /// ([`State::quad_class`]), until the title sets a mask or a pipeline.
     quad_classed: Option<(usize, Quad)>,
+    /// The host list has an empty scissor rectangle in place of the title's,
+    /// for a draw whose quad mask variant is being made
+    /// ([`State::quad_scissors`]).
+    quad_hidden: bool,
     /// The pixels of the quad the draw being bound enables, for its pixel
     /// stage's dword (`larp_shader::emit::USER_QUAD_MASK`).
     quad_bits: u32,
@@ -4623,6 +4628,7 @@ impl State {
             depth_bounds: _,
             quad_mask: _,
             quad_classed: _,
+            quad_hidden: _,
             quad_bits: _,
             #[cfg(feature = "diagnostics")]
             quad_unused: _,
@@ -4779,6 +4785,7 @@ impl State {
             depth_bounds,
             quad_mask,
             quad_classed,
+            quad_hidden,
             quad_bits,
             #[cfg(feature = "diagnostics")]
             quad_unused,
@@ -4845,6 +4852,7 @@ impl State {
         *depth_bounds = None;
         *quad_mask = None;
         *quad_classed = None;
+        *quad_hidden = false;
         *quad_bits = 0;
         #[cfg(feature = "diagnostics")]
         {
@@ -5008,15 +5016,21 @@ impl State {
         Quad::Pixels(pixels, fields.iter().any(|&f| f != 0 && f != all))
     }
 
-    /// Whether a draw with resolved pipeline `p` has a quad sample mask that
-    /// enables no pixel and a first stage that stores nothing (skipped without
-    /// recording, dropping, or notifying occlusion queries).
+    /// Whether a draw with resolved pipeline `p` is left out for its quad
+    /// sample mask: a mask that enables no pixel, or one while the variant
+    /// that leaves out the others is being made
+    /// ([`hidden_while_pending`]), and a first stage that stores nothing
+    /// (skipped without recording, dropping, or notifying occlusion queries).
+    ///
+    /// Adapted from VODKA `da0e088` (GPL-3.0-or-later).
     fn is_masked_out(&mut self, p: &HostPipeline) -> bool {
         if self.quad_mask.is_none() {
             return false;
         }
-        let out = matches!(self.quad_class(p), Quad::Pixels(0, _))
-            && !p.first_stage_facts.as_ref().is_some_and(|facts| facts.stores);
+        let class = self.quad_class(p);
+        let out = skip_masked_draw(class, || self.ask_quad_variant().1, || {
+            p.first_stage_facts.as_ref().is_some_and(|facts| facts.stores)
+        });
         #[cfg(feature = "diagnostics")]
         if out {
             quad_count(QuadN::Skipped, 1);
@@ -5040,18 +5054,38 @@ impl State {
         self.is_masked_out(p)
     }
 
+    /// Asks for the bound pipeline's quad mask variant: the variant, and
+    /// where it stands for this draw. One made just after the ask is still
+    /// pending to the draw that goes without it.
+    ///
+    /// Adapted from VODKA `da0e088` (GPL-3.0-or-later).
+    fn ask_quad_variant<'p>(&self) -> (Option<&'p HostPipeline>, QuadVariant) {
+        let this = self.pipeline as This;
+        match crate::pipeline::quad_pipeline(this) {
+            Some(v) => (Some(v), QuadVariant::Ready),
+            None => match crate::pipeline::quad_variant(this) {
+                QuadVariant::Unavailable => (None, QuadVariant::Unavailable),
+                QuadVariant::Pending | QuadVariant::Ready => (None, QuadVariant::Pending),
+            },
+        }
+    }
+
     /// The host pipeline a draw with `p`, the bound pipeline's, runs with:
     /// its quad mask variant (`crate::pipeline::quad_pipeline`) when the quad
     /// sample mask leaves out pixels of the quad, with their bits for its
     /// pixel stage; `p` itself otherwise, and while the variant is being made
-    /// or when it cannot be (drawn whole, as without the mask).
-    fn quad_pipeline<'p>(&mut self, p: &'p HostPipeline) -> &'p HostPipeline {
+    /// or when it cannot be (drawn whole, as without the mask). And whether
+    /// the draw's pixels are to be hidden ([`hidden_while_pending`]).
+    ///
+    /// Adapted from VODKA `da0e088` (GPL-3.0-or-later).
+    fn quad_pipeline<'p>(&mut self, p: &'p HostPipeline) -> (&'p HostPipeline, bool) {
         #[cfg(feature = "diagnostics")]
         if self.quad_mask.is_some() {
             self.quad_used();
         }
-        let Quad::Pixels(pixels, _partial) = self.quad_class(p) else {
-            return p;
+        let class = self.quad_class(p);
+        let Quad::Pixels(pixels, _partial) = class else {
+            return (p, false);
         };
         #[cfg(feature = "diagnostics")]
         {
@@ -5060,20 +5094,39 @@ impl State {
                 quad_count(QuadN::Partial, 1);
             }
         }
-        match crate::pipeline::quad_pipeline(self.pipeline as This) {
+        match self.ask_quad_variant() {
             // (the same geometry stage, or none, as the draw was checked for)
-            Some(v) if v.rects == p.rects && v.mesh == p.mesh => {
+            (Some(v), _) if v.rects == p.rects && v.mesh == p.mesh => {
                 #[cfg(feature = "diagnostics")]
                 quad_count(QuadN::Variant, 1);
                 self.quad_bits = pixels;
-                v
+                (v, false)
             }
-            _ => {
+            (_, variant) => {
+                let hidden = hidden_while_pending(class, || variant);
                 #[cfg(feature = "diagnostics")]
-                quad_count(QuadN::Whole, 1);
-                p
+                quad_count(if hidden { QuadN::Skipped } else { QuadN::Whole }, 1);
+                (p, hidden)
             }
         }
+    }
+
+    /// The scissor rectangles the host list must be given before a draw whose
+    /// pixels are to be hidden, or not: as many empty ones as the title set
+    /// (a draw can pick among them), or the title's again after a hidden
+    /// draw. None if it has the right ones. The draw is recorded for what
+    /// its first stage stores. A title that set no rectangles has none to put
+    /// back, so nothing is hidden.
+    ///
+    /// Adapted from VODKA `da0e088` (GPL-3.0-or-later).
+    fn quad_scissors(&mut self, hidden: bool) -> Option<&[RECT]> {
+        static EMPTY: [RECT; 16] = [RECT { left: 0, top: 0, right: 0, bottom: 0 }; 16];
+        let hidden = hidden && !self.scissors.is_empty();
+        if self.quad_hidden == hidden {
+            return None;
+        }
+        self.quad_hidden = hidden;
+        Some(if hidden { &EMPTY[..self.scissors.len().min(EMPTY.len())] } else { &self.scissors })
     }
 
     /// Diagnostics: a draw used the quad sample mask set last.
@@ -5340,9 +5393,25 @@ impl State {
     }
 
     pub(crate) fn set_scissors(&mut self, list: &HostList, rects: &[RECT]) {
-        if self.cache_scissors(rects) {
+        if self.note_scissors(rects) {
             crate::draw::scissors(list, rects);
         }
+    }
+
+    /// Keeps the title's scissor rectangles. Whether the host list is to be
+    /// given them now: not when it has them already. It does after a hidden
+    /// draw ([`State::quad_scissors`]), which left the empty rectangles on it.
+    ///
+    /// Adapted from VODKA `da0e088` (GPL-3.0-or-later).
+    fn note_scissors(&mut self, rects: &[RECT]) -> bool {
+        if self.quad_hidden {
+            self.quad_hidden = false;
+            self.scissors.clear();
+            self.scissors.extend_from_slice(rects);
+            self.scissors_set = true;
+            return true;
+        }
+        self.cache_scissors(rects)
     }
 
     fn cache_blend_factor(&mut self, factor: Option<&[f32; 4]>) -> bool {
@@ -5460,6 +5529,8 @@ impl State {
         if let Some(viewports) = self.viewports_to_replay() {
             crate::draw::viewports(list, viewports);
         }
+        // The replay sets the title's scissor rectangles.
+        self.quad_hidden = false;
         if let Some(scissors) = self.scissors_to_replay() {
             crate::draw::scissors(list, scissors);
         }
@@ -5693,9 +5764,13 @@ impl State {
             // Its geometry stage would turn each triangle into a rectangle.
             once!("rectangle pipeline: drawn with another topology");
         }
-        let p = self.quad_pipeline(p);
+        let (p, hidden) = self.quad_pipeline(p);
         if !self.bind(list, p, false) {
             return Prepare::Dropped;
+        }
+        // After the bind, which replays the title's own.
+        if let Some(rects) = self.quad_scissors(hidden) {
+            crate::draw::scissors(list, rects);
         }
         if !self.input_buffers(list, p.slots, indexed) {
             return Prepare::Dropped;
@@ -11520,6 +11595,31 @@ fn rects_eq(a: &[RECT], b: &[RECT]) -> bool {
             .all(|(x, y)| x.left == y.left && x.top == y.top && x.right == y.right && x.bottom == y.bottom)
 }
 
+/// Whether a draw's pixels are hidden until its quad mask variant is made.
+/// Without the variant the draw would show every pixel of the quad. The title
+/// fades things in and out by this mask, so one that should hardly show would
+/// flash in whole. Only at one pixel of four or none, where leaving it out is
+/// closer to the mask than drawing it whole, and only while the variant is on
+/// its way: a draw whose variant cannot be made would never show.
+///
+/// Adapted from VODKA `da0e088` (GPL-3.0-or-later).
+fn hidden_while_pending(class: Quad, variant: impl FnOnce() -> QuadVariant) -> bool {
+    matches!(class, Quad::Pixels(pixels, _) if pixels.count_ones() <= 1) && variant() == QuadVariant::Pending
+}
+
+/// Whether a draw is left out for its quad sample mask
+/// ([`State::is_masked_out`]). With no pixel enabled the variant is not asked
+/// for: no pixel exists either way.
+///
+/// Adapted from VODKA `da0e088` (GPL-3.0-or-later).
+fn skip_masked_draw(
+    class: Quad,
+    variant: impl FnOnce() -> QuadVariant,
+    first_stage_stores: impl FnOnce() -> bool,
+) -> bool {
+    (matches!(class, Quad::Pixels(0, _)) || hidden_while_pending(class, variant)) && !first_stage_stores()
+}
+
 #[cfg(test)]
 mod fixed_state_tests {
     use super::*;
@@ -11698,6 +11798,92 @@ mod fixed_state_tests {
             CALLS * 5,
             (us * 1000.0) / (CALLS * 5) as f64
         );
+    }
+
+    // Adapted from VODKA `da0e088` (GPL-3.0-or-later).
+    #[test]
+    fn resolved_quad_mask_suppresses_only_empty_draws_without_stage_stores() {
+        let unasked = || -> QuadVariant { panic!("variant asked for") };
+        assert!(skip_masked_draw(Quad::Pixels(0, false), unasked, || false));
+        assert!(!skip_masked_draw(Quad::Pixels(0, false), unasked, || true));
+        assert!(!skip_masked_draw(Quad::Pixels(1, true), || QuadVariant::Ready, || panic!("visible")));
+        assert!(!skip_masked_draw(Quad::Whole, unasked, || panic!("whole")));
+    }
+
+    #[test]
+    fn a_nearly_masked_draw_is_left_out_only_while_its_variant_is_being_made() {
+        use QuadVariant::{Pending, Ready, Unavailable};
+        for variant in [Pending, Ready, Unavailable] {
+            for stores in [false, true] {
+                for partial in [false, true] {
+                    for pixels in 0..16u32 {
+                        let class = Quad::Pixels(pixels, partial);
+                        let few = matches!(pixels, 0 | 1 | 2 | 4 | 8);
+                        let case = format!("{variant:?}, stores {stores}, pixels {pixels:04b}");
+                        let hidden = hidden_while_pending(class, || variant);
+                        assert_eq!(hidden, few && variant == Pending, "{case}");
+                        let skipped = skip_masked_draw(class, || variant, || stores);
+                        assert_eq!(skipped, !stores && (pixels == 0 || hidden), "{case}");
+                    }
+                }
+                assert!(!hidden_while_pending(Quad::Whole, || variant));
+                assert!(!skip_masked_draw(Quad::Whole, || variant, || true));
+            }
+        }
+    }
+
+    #[test]
+    fn a_draw_whose_variant_cannot_be_made_is_never_hidden() {
+        for pixels in 0..16u32 {
+            let class = Quad::Pixels(pixels, false);
+            assert!(!hidden_while_pending(class, || QuadVariant::Unavailable));
+            // With no pixel enabled there is nothing to hide.
+            assert_eq!(skip_masked_draw(class, || QuadVariant::Unavailable, || false), pixels == 0);
+        }
+    }
+
+    #[test]
+    fn a_hidden_draw_gives_the_titles_scissors_back_afterwards() {
+        let title = [
+            RECT { left: 1, top: 2, right: 300, bottom: 400 },
+            RECT { left: 5, top: 6, right: 70, bottom: 80 },
+        ];
+        let sent = |s: &mut State, hidden: bool| s.quad_scissors(hidden).map(<[RECT]>::to_vec);
+        let shown = || {
+            let mut s = State::default();
+            assert!(s.note_scissors(&title));
+            assert!(!s.note_scissors(&title), "the host list has them");
+            s
+        };
+
+        // The next draw that shows its pixels puts them back, once.
+        let mut s = shown();
+        assert_eq!(sent(&mut s, false), None);
+        let empty = sent(&mut s, true).unwrap();
+        assert_eq!(empty.len(), title.len());
+        assert!(empty.iter().all(|r| r.right <= r.left && r.bottom <= r.top));
+        assert_eq!(sent(&mut s, true), None);
+        assert!(rects_eq(&s.scissors, &title), "the title's are kept");
+        assert!(rects_eq(&sent(&mut s, false).unwrap(), &title));
+        assert_eq!(sent(&mut s, false), None);
+
+        // The same rectangles set again after a hidden draw go through.
+        let mut s = shown();
+        sent(&mut s, true).unwrap();
+        assert!(s.note_scissors(&title));
+        assert!(!s.quad_hidden && !s.note_scissors(&title));
+        assert_eq!(sent(&mut s, false), None);
+
+        // A recycled list starts clean.
+        let mut s = shown();
+        sent(&mut s, true).unwrap();
+        s.clear();
+        assert!(!s.quad_hidden && s.scissors.is_empty());
+
+        // With none set there is nothing to put back: not hidden.
+        let mut s = State::default();
+        assert_eq!(sent(&mut s, true), None);
+        assert!(!s.quad_hidden);
     }
 }
 

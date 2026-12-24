@@ -177,6 +177,19 @@ impl Pending {
         &self.key
     }
 
+    /// Where this pipeline's quad mask variant stands ([`super::quad_pipeline`]):
+    /// pending only between its first ask and its answer.
+    ///
+    /// Adapted from VODKA `da0e088` (GPL-3.0-or-later).
+    pub(crate) fn quad_variant(&self) -> super::QuadVariant {
+        match self.made.get() {
+            Some(Some(_)) => super::QuadVariant::Ready,
+            Some(None) => super::QuadVariant::Unavailable,
+            None if self.asked.load(Ordering::Relaxed) == u64::MAX => super::QuadVariant::Unavailable,
+            None => super::QuadVariant::Pending,
+        }
+    }
+
     /// Makes the host pipeline, and keeps it if it is a compute pipeline,
     /// if a draw has asked for it or if it cannot be made (which is kept
     /// as the answer); a graphics pipeline nothing has asked for is
@@ -5698,6 +5711,26 @@ mod window_visibility_test;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Adapted from VODKA `da0e088` (GPL-3.0-or-later).
+    #[test]
+    fn a_quad_variant_is_pending_only_between_its_first_ask_and_its_answer() {
+        let base = Arc::new(Pending::new(Vec::new(), None));
+        // Queued at the start or never: no draw waits for it.
+        let quad = Pending::quad_of(&base);
+        assert_eq!(quad.quad_variant(), super::super::QuadVariant::Unavailable);
+        quad.asked.store(1951, Ordering::Relaxed);
+        assert_eq!(quad.quad_variant(), super::super::QuadVariant::Pending);
+        // The host refused it. That answer is final.
+        assert!(quad.made.set(None).is_ok());
+        assert_eq!(quad.quad_variant(), super::super::QuadVariant::Unavailable);
+        // Making it panicked: also an answer.
+        let panicked = Pending::quad_of(&base);
+        panicked.asked.store(1951, Ordering::Relaxed);
+        panicked.catch_make(|| panic!("test"));
+        assert_eq!(panicked.quad_variant(), super::super::QuadVariant::Unavailable);
+        assert_eq!(super::super::quad_variant(std::ptr::null_mut()), super::super::QuadVariant::Unavailable);
+    }
 
     #[test]
     fn culling_chain_bypasses_first_use_wait_budget_only_for_base_pipeline() {
