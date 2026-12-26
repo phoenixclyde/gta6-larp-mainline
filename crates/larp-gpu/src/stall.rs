@@ -341,6 +341,14 @@ mod tests {
     use super::{Doing, Removal, at_text, card_wait_names, number_of, parse_stall_s, stack_reason};
 
     #[test]
+    fn every_doing_round_trips_through_its_number() {
+        for n in 0..13u32 {
+            assert_eq!(Doing::from(n) as u32, n);
+        }
+        assert!(matches!(Doing::from(13), Doing::Nothing));
+    }
+
+    #[test]
     fn a_wait_for_the_card_is_reported_by_its_name() {
         let mut names = Vec::new();
         assert_eq!(number_of(&mut names, "the relay"), 1);

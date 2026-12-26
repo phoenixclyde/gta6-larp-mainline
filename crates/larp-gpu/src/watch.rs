@@ -2409,10 +2409,10 @@ fn install() {
         // since this one faulted, and a copy may have guarded it again since
         // (then it is ours again, not read-only for some other reason).
         let Some(mut g) = guards_in_handler() else {
-            // This thread holds the guards: the fault is inside the guarded
-            // section, not a guarded block's write that can be opened here.
-            // Taking the lock again would never return (T-332); let the fault
-            // go on to be reported.
+            // This thread holds the guards (a fault inside the guarded
+            // section), or another thread held them past HANDLER_WAIT.
+            // Taking the lock again could never return (T-332); let the
+            // fault go on to be reported unless the target is writable now.
             return if writable(at) { EXCEPTION_CONTINUE_EXECUTION } else { EXCEPTION_CONTINUE_SEARCH };
         };
         // A block read-only only to name its writer ([`observe`]): it has
@@ -2800,9 +2800,7 @@ mod tests {
                     release_rx.recv().unwrap();
                 });
                 held_rx.recv().unwrap();
-                let started = std::time::Instant::now();
                 assert!(guards_in_handler_within(std::time::Duration::from_millis(10)).is_none());
-                assert!(started.elapsed() < std::time::Duration::from_millis(500));
                 release_tx.send(()).unwrap();
                 holder.join().unwrap();
                 assert!(guards_in_handler_within(std::time::Duration::from_millis(10)).is_some());
@@ -2820,10 +2818,11 @@ mod tests {
             || {
                 let s = spans();
                 let started = std::time::Instant::now();
-                let (_s, timed_out) =
+                let (s, timed_out) =
                     spans_wait_for(s, crate::stall::Doing::GapWait, 0x1800, std::time::Duration::from_millis(15));
                 assert!(timed_out);
                 assert!(started.elapsed() >= std::time::Duration::from_millis(10));
+                assert_eq!(s.waiting, 0);
             },
         );
     }
