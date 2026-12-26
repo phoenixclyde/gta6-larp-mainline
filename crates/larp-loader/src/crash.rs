@@ -121,6 +121,14 @@ fn title_output() -> String {
 pub fn report_crashes() {
     // `set LARP_STACKS_AT_KILL=1 && ...` in cmd stores `"1 "`.
     STACKS_AT_KILL.store(larp_core::switch::on("LARP_STACKS_AT_KILL"), std::sync::atomic::Ordering::Relaxed);
+    // Read here, never inside the handler: the handler runs on a thread that
+    // may already hold the environment and the heap, and reading the
+    // environment there allocates and locks (T-330: an abort took the
+    // handler into a `OnceLock::get_or_init` that never returned).
+    EXCEPTION_LOG_ALL.store(
+        larp_core::switch::exact_on("LARP_EXCEPTION_LOG_ALL", "1"),
+        std::sync::atomic::Ordering::Relaxed,
+    );
     unsafe extern "system" fn filter(info: *const EXCEPTION_POINTERS) -> i32 {
         // SAFETY: the system passes the exception being dispatched.
         unsafe { report_unhandled(info) };
@@ -439,18 +447,31 @@ static REPEAT_AT: [std::sync::atomic::AtomicUsize; REPEAT_SLOTS] =
 static REPEAT_COUNT: [std::sync::atomic::AtomicU32; REPEAT_SLOTS] =
     [const { std::sync::atomic::AtomicU32::new(0) }; REPEAT_SLOTS];
 
+/// `LARP_EXCEPTION_LOG_ALL`, read when the handlers are installed
+/// ([`report_crashes`]), not inside the handler. Written before the handler
+/// is registered and only read after.
+static EXCEPTION_LOG_ALL: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
 /// Whether a first-chance exception at `at` is reported with its registers
 /// and stack. A mod that calls into the title with a bad handle every frame
 /// and catches the fault itself (ViceLuau through ViceHook: 950 of one
 /// address in six minutes, 26 lines each, every one walking the stack on the
 /// title's thread) gets its first three in full; after that one line at the
 /// 100th, 1000th, 10000th... repeat, and nothing in between.
-/// `LARP_EXCEPTION_LOG_ALL=1` reports every one, as before.
+/// `LARP_EXCEPTION_LOG_ALL=1` reports every one, as before (read at
+/// [`report_crashes`]).
 fn first_chance_shown(at: usize) -> bool {
+    first_chance_shown_with(at, EXCEPTION_LOG_ALL.load(std::sync::atomic::Ordering::Relaxed))
+}
+
+/// [`first_chance_shown`] for a caller that already holds the
+/// `LARP_EXCEPTION_LOG_ALL` answer: the handler takes no lock and reads no
+/// environment.
+fn first_chance_shown_with(at: usize, log_all: bool) -> bool {
     use std::io::Write as _;
     use std::sync::atomic::Ordering::Relaxed;
-    static ALL: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    if *ALL.get_or_init(|| std::env::var("LARP_EXCEPTION_LOG_ALL").is_ok_and(|v| v.trim() == "1")) || at == 0 {
+    if log_all || at == 0 {
         return true;
     }
     let start = (at >> 4) % REPEAT_SLOTS;
@@ -470,11 +491,12 @@ fn first_chance_shown(at: usize) -> bool {
             return true;
         }
         if n >= 100 && n.is_power_of_ten() {
+            // The bare address, not `locate(at)`: the latter takes the
+            // loader lock and allocates, inside the handler.
             let _ = writeln!(
                 std::io::stderr(),
-                "larp: first-chance exception at {} seen {n} times (after the first {SHOWN_PER_ADDRESS} shown in full, \
-                 repeats are counted only; LARP_EXCEPTION_LOG_ALL=1 shows each)",
-                locate(at)
+                "larp: first-chance exception at {at:#x} seen {n} times (after the first {SHOWN_PER_ADDRESS} shown in full, \
+                 repeats are counted only; LARP_EXCEPTION_LOG_ALL=1 shows each)"
             );
         }
         return false;
@@ -1427,24 +1449,32 @@ mod tests {
 
     #[test]
     fn first_chance_exceptions_are_reported_in_full_three_times_per_address() {
-        if std::env::var("LARP_EXCEPTION_LOG_ALL").is_ok_and(|v| v.trim() == "1") {
-            return; // every report is shown with this set
-        }
         // No other test faults at this address; 0 is no address and is always shown.
         let at = 0x7ff7_1234_5670usize;
         assert!(first_chance_shown(0), "no address");
         for n in 1..=3 {
-            assert!(first_chance_shown(at), "report {n}");
+            assert!(first_chance_shown_with(at, false), "report {n}");
         }
         for n in 4..=101 {
-            assert!(!first_chance_shown(at), "repeat {n}");
+            assert!(!first_chance_shown_with(at, false), "repeat {n}");
         }
         // A different address (the next probe slot) has its own count.
         let other = at + 0x10;
         for n in 1..=3 {
-            assert!(first_chance_shown(other), "other address, report {n}");
+            assert!(first_chance_shown_with(other, false), "other address, report {n}");
         }
-        assert!(!first_chance_shown(other), "other address, repeat 4");
+        assert!(!first_chance_shown_with(other, false), "other address, repeat 4");
+        // `LARP_EXCEPTION_LOG_ALL=1` shows every repeat, after the limit too,
+        // and neither consumes nor advances an address's count.
+        assert!(first_chance_shown_with(at, true), "log all");
+        let logged = at + 0x20;
+        for _ in 0..10 {
+            assert!(first_chance_shown_with(logged, true), "log all, repeat");
+        }
+        for n in 1..=3 {
+            assert!(first_chance_shown_with(logged, false), "logged address, report {n}");
+        }
+        assert!(!first_chance_shown_with(logged, false), "logged address, repeat 4");
     }
 
     #[test]
