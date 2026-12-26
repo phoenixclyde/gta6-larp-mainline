@@ -985,6 +985,12 @@ impl Shader {
         }
     }
 
+    /// Rewrite pixel signature IDs before metadata and PSV0 are emitted.
+    /// Keep the original row, column and vertex operands of each read.
+    pub(super) fn remap_pixel_inputs(&mut self, map: &[(u32, u8)]) -> Option<()> {
+        self.m.remap_pixel_inputs(map)
+    }
+
     /// The finished container.
     pub fn finish(self) -> Vec<u8> {
         self.finish_with_exits(None).0

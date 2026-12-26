@@ -462,6 +462,58 @@ fn omit_texcoords(elements: &mut Vec<SigElement>, unused: &[u32]) {
     }
 }
 
+thread_local! {
+    /// The pixel inputs [`super::link_mesh`] links a mesh program against.
+    static MESH_INPUTS: std::cell::RefCell<Vec<SigElement>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+thread_local! {
+    /// Whether the pixel program is lowered for a reduced mesh output signature
+    /// ([`super::link_pixel`]).
+    static LINK_PIXEL: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+pub(super) fn with_linked_pixel<T>(f: impl FnOnce() -> T) -> T {
+    crate::scope::with_cell(&LINK_PIXEL, true, f)
+}
+
+pub(super) fn with_mesh_inputs<T>(inputs: Vec<SigElement>, f: impl FnOnce() -> T) -> T {
+    struct Restore(Vec<SigElement>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            MESH_INPUTS.replace(std::mem::take(&mut self.0));
+        }
+    }
+    let _restore = Restore(MESH_INPUTS.replace(inputs));
+    f()
+}
+
+/// Where each mesh vertex output goes in a linked form: its new signature id
+/// and the components it keeps (zero: dropped). System values keep theirs;
+/// a user output keeps only the columns the pixel stage reads.
+fn linked_exports(outputs: &[SigElement], inputs: &[SigElement]) -> Vec<(u32, u8)> {
+    let mut id = 0;
+    outputs.iter().map(|out| {
+        let mut cols = out.cols;
+        if out.kind == 0 {
+            cols = 0;
+            for input in inputs.iter().filter(|i| i.name.eq_ignore_ascii_case(&out.name)
+                && i.index == out.index && i.usage != 0)
+            {
+                let end = input.col + (8 - input.usage.leading_zeros()) as u8;
+                if input.row != out.row || input.col < out.col || end > out.col + out.cols {
+                    cols = out.cols;
+                } else {
+                    cols = cols.max(end - out.col);
+                }
+            }
+        }
+        let result = (id, cols);
+        id += u32::from(cols != 0);
+        result
+    }).collect()
+}
+
 /// Control-flow and scalar-uniformity facts proving that an acyclic [`Source::Phi`] inside an
 /// outer per-lane region still resolves to a single wave-wide descriptor across every lane
 /// reaching its use ([`Lower::joined_alike_at`]).
@@ -1857,6 +1909,9 @@ struct Lower<'a> {
     flat: Option<V>,
     /// Mesh: verified deferred `SetMeshOutputCounts` plan (None: static entry prologue).
     mesh_alloc: Option<MeshAllocPlan>,
+    /// Mesh: where each vertex output goes in the linked form ([`linked_exports`]):
+    /// empty unless the outputs did not fit and were linked against the pixel stage.
+    linked_vertices: Vec<(u32, u8)>,
     /// Mesh: dynamic `(out_v, out_p)` passed to `setMeshOutputCounts`, dominating all exports.
     mesh_counts: Option<(V, V)>,
     /// `v_mbcnt_lo_u32_b32(-1, 0)` result -> `every_lane`, so a chained
@@ -7861,6 +7916,7 @@ impl<'a> Lower<'a> {
             wave_base: None,
             flat: None,
             mesh_alloc,
+            linked_vertices: Vec::new(),
             mesh_counts: None,
             mbcnt_lo_all: HashMap::new(),
             no_barrier,
@@ -8937,8 +8993,29 @@ impl<'a> Lower<'a> {
         let private_globals = self.s.m.private_global_uses();
         let dxil = {
             let _zone = larp_tracy::zone!("shader: write DXIL");
+            if LINK_PIXEL.get() && self.s.pixel {
+                let mut next = 0;
+                let map: Vec<_> = self.s.inputs.iter_mut().map(|input| {
+                    if input.kind == 0 {
+                        input.cols = 8 - input.usage.leading_zeros() as u8;
+                    }
+                    let id = next;
+                    next += u32::from(input.cols != 0);
+                    (id, input.cols)
+                }).collect();
+                self.s.remap_pixel_inputs(&map)
+                    .ok_or_else(|| unsupported(0, "mesh link would remove a pixel input read"))?;
+                self.s.inputs.retain(|input| input.cols != 0);
+            }
             if self.x.native.stage == HwStage::Ps {
                 match_unused_interpolation(&mut self.s.inputs);
+            }
+            if !self.linked_vertices.is_empty() {
+                for (e, &(_, cols)) in self.s.outputs.iter_mut().zip(&self.linked_vertices) {
+                    e.cols = cols;
+                    e.usage &= if cols >= 8 { u8::MAX } else { (1 << cols) - 1 };
+                }
+                self.s.outputs.retain(|e| e.cols != 0);
             }
             self.s.finish()
         };
@@ -12283,7 +12360,20 @@ impl<'a> Lower<'a> {
             mesh.max_vertices = mesh.max_vertices.min(threads);
             mesh.max_primitives = mesh.max_primitives.min(threads);
             if !fits(mesh) {
-                omit_texcoords(&mut self.s.outputs, self.x.unused_texcoords);
+                // The cached form keeps only the system values: a color pipeline
+                // links it again with the outputs its pixel stage reads
+                // (`super::link_mesh`).
+                let links = MESH_INPUTS.with_borrow(|ps| linked_exports(outputs, ps));
+                let mut linked = outputs.clone();
+                for (e, &(_, cols)) in linked.iter_mut().zip(&links) {
+                    e.cols = cols;
+                }
+                if mesh_output_bytes(&linked, prims, mesh.max_vertices, mesh.max_primitives)
+                    > MESH_OUTPUT_LIMIT
+                {
+                    return Err("linked mesh outputs exceed the host's 32 KiB limit");
+                }
+                self.linked_vertices = links;
             }
             self.s.mesh = Some(mesh);
         }
@@ -21848,8 +21938,17 @@ impl<'a> Lower<'a> {
                 }
                 _ => (".i32", x),
             };
+            let output_id = if mesh && !primitive && !self.linked_vertices.is_empty() {
+                let (new_id, cols) = self.linked_vertices[id];
+                if col >= cols {
+                    continue;
+                }
+                new_id
+            } else {
+                id as u32
+            };
             let mut args = vec![
-                self.s.m.i32(id as u32),
+                self.s.m.i32(output_id),
                 self.s.m.i32(0),
                 self.s.m.i8(col),
                 x,
@@ -27361,5 +27460,70 @@ mod visual_rule_tests {
         assert_eq!(array_kind("image_sample_lz", 0x1600), 9);
         assert_eq!(array_kind("image_sample_lz", 0x1608), 7);
         assert_eq!(array_kind("image_load", 0x1600), 7);
+    }
+}
+
+#[cfg(test)]
+mod linked_exports_tests {
+    use super::{SigElement, linked_exports};
+
+    fn element(name: &str, index: u32, kind: u8, col: u8, cols: u8) -> SigElement {
+        SigElement {
+            name: name.into(),
+            index,
+            kind,
+            comp: 9,
+            interp: 0,
+            row: Some(index),
+            col,
+            cols,
+            usage: 0,
+            half: false,
+        }
+    }
+
+    fn read(input: SigElement, usage: u8) -> SigElement {
+        SigElement { usage, ..input }
+    }
+
+    #[test]
+    fn linked_exports_keeps_system_values_and_the_columns_the_pixel_reads() {
+        let outputs = vec![
+            element("SV_Position", 0, 3, 0, 4),
+            element("TEXCOORD", 0, 0, 0, 4),
+            element("TEXCOORD", 1, 0, 0, 4),
+            element("COLOR", 0, 0, 0, 4),
+        ];
+        let inputs = vec![
+            read(element("texcoord", 0, 0, 0, 4), 0b0011),
+            read(element("TEXCOORD", 1, 0, 0, 4), 0),
+            read(element("COLOR", 0, 0, 2, 4), 0b0011),
+        ];
+        assert_eq!(
+            linked_exports(&outputs, &inputs),
+            [(0, 4), (1, 2), (2, 0), (2, 4)],
+            "unread TEXCOORD dropped (next free id 2, not consumed); COLOR reads its columns 2..3 so the whole 4-column row is kept"
+        );
+    }
+
+    #[test]
+    fn linked_exports_drops_every_user_output_without_a_pixel_reader() {
+        let outputs = vec![
+            element("SV_Position", 0, 3, 0, 4),
+            element("TEXCOORD", 3, 0, 0, 4),
+            element("SV_Depth", 0, 17, 0, 1),
+        ];
+        assert_eq!(linked_exports(&outputs, &[]), [(0, 4), (1, 0), (1, 1)]);
+    }
+
+    #[test]
+    fn linked_exports_keeps_the_whole_row_for_a_partial_match() {
+        let outputs = [element("TEXCOORD", 0, 0, 0, 4)];
+        let keep = |input: SigElement| linked_exports(&outputs, &[input]);
+        let row = read(element("TEXCOORD", 0, 0, 0, 4), 0b0011);
+        assert_eq!(keep(SigElement { row: Some(7), ..row.clone() }), [(0, 4)], "another row");
+        assert_eq!(keep(read(row.clone(), 0b1111)), [(0, 4)], "reads past the output row");
+        assert_eq!(keep(SigElement { index: 1, ..row.clone() }), [(0, 0)], "another semantic");
+        assert_eq!(keep(read(row, 0)), [(0, 0)], "no read");
     }
 }

@@ -45,8 +45,15 @@ fn wide_mesh_outputs_validate_and_link_without_losing_vertices() {
     let mut validator = Validator::load(Validator::default_path().as_deref()).unwrap();
     let host = Host::new().unwrap();
     for (mesh, pixel) in pairs {
-        let mut ms = emit::translate(samples[mesh]).unwrap();
-        let mut ps = emit::translate(samples[pixel]).unwrap();
+        // The plain translation caches an oversized mesh in its depth-only form;
+        // a color pipeline links it against the pixel stage before PSO creation
+        // (`larp_shader::emit::link_mesh` / `link_pixel`).
+        let cached = emit::translate(samples[mesh]).unwrap();
+        assert_eq!(counts(&cached.dxil), counts(samples[mesh]), "{mesh}");
+        let mut ms = emit::link_mesh(samples[mesh], &cached.dxil, samples[pixel])
+            .unwrap()
+            .unwrap_or_else(|| panic!("{mesh}: not cached in its depth-only form"));
+        let mut ps = emit::link_pixel(samples[pixel], false).unwrap();
         assert_eq!(counts(&ms.dxil), counts(samples[mesh]), "{mesh}");
         validator
             .validate(&mut ms.dxil)

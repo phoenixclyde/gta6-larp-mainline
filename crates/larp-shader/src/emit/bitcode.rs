@@ -477,6 +477,29 @@ impl Module {
         self.constant(ty, Const::Aggregate(ids))
     }
 
+    /// Rewrite pixel signature IDs before metadata and PSV0 are emitted.
+    /// Keep the original row, column and vertex operands of each read.
+    pub(super) fn remap_pixel_inputs(&mut self, map: &[(u32, u8)]) -> Option<()> {
+        for i in 0..self.insts.len() {
+            let Op::Call(f, args) = &self.insts[i].op else { continue };
+            let name = &self.funcs[*f as usize].name;
+            if !name.starts_with("dx.op.loadInput.") && !name.starts_with("dx.op.attributeAtVertex.") {
+                continue;
+            }
+            let old = usize::try_from(self.int_value(*args.get(1)?)?).ok()?;
+            let col = u8::try_from(self.int_value(*args.get(3)?)?).ok()?;
+            let &(id, width) = map.get(old)?;
+            if col >= width {
+                return None;
+            }
+            let value = self.i32(id);
+            if let Op::Call(_, args) = &mut self.insts[i].op {
+                args[1] = value;
+            }
+        }
+        Some(())
+    }
+
     /// The value of an integer constant; `None` for anything else.
     pub fn int_value(&self, v: V) -> Option<i64> {
         match v {
@@ -5147,4 +5170,61 @@ impl Module {
 fn write_into(out: &mut String, args: std::fmt::Arguments) {
     use std::fmt::Write;
     let _ = out.write_fmt(args);
+}
+
+#[cfg(test)]
+mod remap_pixel_inputs_tests {
+    use super::*;
+
+    /// Three reads: `loadInput` (id 0, col 2), `attributeAtVertex` (id 1, col 3)
+    /// and `loadInput` (id 2, col 0), with the opcode first as [`super::Module`]
+    /// emits it.
+    fn module_with_calls() -> (Module, Vec<V>) {
+        let mut m = Module::default();
+        let entry = m.new_block();
+        let (i32t, i8t, f32t) = (m.int(32), m.int(8), m.float());
+        let load_ty = m.func_ty(f32t, vec![i32t; 5]);
+        let _ = m.ptr(load_ty);
+        let load = m.function("dx.op.loadInput.f32", load_ty, Some(Attr::ReadNone), false);
+        let attr_ty = m.func_ty(f32t, vec![i32t, i32t, i32t, i8t, i8t]);
+        let _ = m.ptr(attr_ty);
+        let attr = m.function("dx.op.attributeAtVertex.f32", attr_ty, Some(Attr::ReadNone), false);
+        let mut calls = Vec::new();
+        for (f, opcode, id, col) in [(load, 4u32, 0u32, 2u8), (attr, 137, 1, 3), (load, 4, 2, 0)] {
+            let (o, idv, zero, colv, k) = (m.i32(opcode), m.i32(id), m.i32(0), m.i8(col), m.i8(0));
+            calls.push(m.call(entry, f, vec![o, idv, zero, colv, k]));
+        }
+        (m, calls)
+    }
+
+    fn reads(m: &Module, calls: &[V]) -> Vec<(i64, i64, i64)> {
+        calls
+            .iter()
+            .map(|&v| {
+                let V::Inst(i) = v else { panic!("a call") };
+                let Op::Call(_, args) = &m.insts[i as usize].op else { panic!("a call") };
+                (
+                    m.int_value(args[1]).unwrap(),
+                    m.int_value(args[2]).unwrap(),
+                    m.int_value(args[3]).unwrap(),
+                )
+            })
+            .collect()
+    }
+
+    #[test]
+    fn remap_pixel_inputs_rewrites_signature_ids_and_keeps_columns() {
+        let (mut m, calls) = module_with_calls();
+        let map = [(1, 3), (0, 4), (1, 1)];
+        assert_eq!(m.remap_pixel_inputs(&map), Some(()));
+        assert_eq!(reads(&m, &calls), [(1, 0, 2), (0, 0, 3), (1, 0, 0)]);
+    }
+
+    #[test]
+    fn remap_pixel_inputs_refuses_a_dropped_read_or_unknown_id() {
+        let (mut m, _) = module_with_calls();
+        assert_eq!(m.remap_pixel_inputs(&[(1, 1), (0, 4), (2, 1)]), None, "col past its width");
+        let (mut m, _) = module_with_calls();
+        assert_eq!(m.remap_pixel_inputs(&[(1, 4), (0, 4)]), None, "a read of a dropped input");
+    }
 }

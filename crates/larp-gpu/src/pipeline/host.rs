@@ -808,6 +808,84 @@ fn refuse(reason: &'static str, shaders: &[Arc<Shader>]) -> Option<HostPipeline>
     None
 }
 
+/// A stage of a mesh pipeline for [`link_mesh_stages`]: its console
+/// container, its cached translation's bindings and whether that is a
+/// replacement's (`crate::shader_replace`).
+struct LinkStage<'a> {
+    container: &'a [u8],
+    host: &'a larp_shader::emit::HostShader,
+    replaced: bool,
+}
+
+/// What [`link_mesh_stages`] gives.
+#[derive(Debug, PartialEq)]
+enum MeshLink {
+    /// The cached mesh form already exports what the pixel stage reads.
+    Unchanged,
+    /// The relinked mesh DXIL and, when it was relinked too, the pixel stage's.
+    Linked(Arc<[u8]>, Option<Arc<[u8]>>),
+    /// A relink changed a stage's binding ABI: no host pipeline.
+    Refused(&'static str),
+    /// A relink did not translate: no host pipeline.
+    Failed,
+}
+
+/// Oversized mesh programs are cached in a depth-only form (only the system
+/// values: `mesh_validate_and_clamp` in larp-shader), which a color pipeline's
+/// pixel stage cannot link against (D3D12 error 666, "Signatures between stages
+/// are incompatible"; #444). As upstream VODKA 0.8.1's `build`: the mesh
+/// program is translated again with the outputs its pixel stage reads
+/// (`larp_shader::emit::link_mesh`), and the pixel program with the inputs it
+/// reads only (`link_pixel`). Both must keep the cached translation's
+/// bindings, which the root signature is made from.
+///
+/// The cached translation's resource list (`Translated::used`, which `Plan::of`
+/// also reads) comes from the console program's native decode, not from the
+/// lowering, so relinking the same container keeps it unchanged; `HostShader`'s
+/// equality covers the remaining root layout.
+fn link_mesh_stages(
+    mesh: LinkStage<'_>,
+    mesh_dxil: &[u8],
+    pixel: LinkStage<'_>,
+    pixel_dxil: &[u8],
+    masked: bool,
+    link_mesh: impl FnOnce(&[u8], &[u8], &[u8]) -> Result<Option<larp_shader::emit::HostShader>, String>,
+    link_pixel: impl FnOnce(&[u8], bool) -> Result<larp_shader::emit::HostShader, String>,
+) -> MeshLink {
+    if mesh.replaced || mesh.container.is_empty() {
+        return MeshLink::Unchanged;
+    }
+    let mut linked = match link_mesh(mesh.container, mesh_dxil, pixel_dxil) {
+        Ok(None) => return MeshLink::Unchanged,
+        Ok(Some(linked)) => linked,
+        Err(error) => {
+            tracing::warn!(%error, "host mesh pipeline: mesh signature link failed");
+            return MeshLink::Failed;
+        }
+    };
+    // `HostShader`'s equality includes `dxil`, which the cached translation
+    // keeps out of its host (`Code::take`).
+    let mesh_bytes: Arc<[u8]> = Arc::from(std::mem::take(&mut linked.dxil));
+    if linked != *mesh.host {
+        return MeshLink::Refused("linked mesh binding ABI changed");
+    }
+    if pixel.replaced || pixel.container.is_empty() {
+        return MeshLink::Linked(mesh_bytes, None);
+    }
+    let mut compact = match link_pixel(pixel.container, masked) {
+        Ok(compact) => compact,
+        Err(error) => {
+            tracing::warn!(%error, "host mesh pipeline: pixel signature link failed");
+            return MeshLink::Failed;
+        }
+    };
+    let pixel_bytes: Arc<[u8]> = Arc::from(std::mem::take(&mut compact.dxil));
+    if compact != *pixel.host {
+        return MeshLink::Refused("linked pixel binding ABI changed");
+    }
+    MeshLink::Linked(mesh_bytes, Some(pixel_bytes))
+}
+
 impl HostPipeline {
     /// A host pipeline for vertex and pixel shaders with the graphics
     /// state `g`, or for one compute shader. With `quad`, the quad mask
@@ -1004,6 +1082,48 @@ impl HostPipeline {
                 translation(shader, quad)
             }
         };
+        // A mesh program cached in its depth-only form, linked against this
+        // pipeline's pixel stage (`link_mesh_stages`, #444).
+        let mut linked: Vec<Option<Arc<[u8]>>> = vec![None; stages.len()];
+        if is_mesh && stages.len() == 2 {
+            let (ms_t, ps_t) = (
+                selected(0).ok_or(BuildOutcome::Refused)?,
+                selected(1).ok_or(BuildOutcome::Refused)?,
+            );
+            let Ok(mesh_dxil) = stages[0].0.dxil(ms_t, false) else {
+                tracing::info!(?shaders, "host pipeline: refused, the mesh stage's code could not be made again");
+                return Err(BuildOutcome::Refused);
+            };
+            let masked = stages[1].2;
+            let Ok(pixel_dxil) = stages[1].0.dxil(ps_t, masked) else {
+                tracing::info!(?shaders, "host pipeline: refused, the pixel stage's code could not be made again");
+                return Err(BuildOutcome::Refused);
+            };
+            let link = link_mesh_stages(
+                LinkStage { container: &stages[0].0.container, host: &ms_t.host, replaced: ms_t.replaced },
+                &mesh_dxil,
+                LinkStage { container: &stages[1].0.container, host: &ps_t.host, replaced: ps_t.replaced },
+                &pixel_dxil,
+                masked,
+                |original, cached, pixel| {
+                    larp_shader::emit::link_mesh(original, cached, pixel).map_err(|e| e.to_string())
+                },
+                |original, masked| larp_shader::emit::link_pixel(original, masked).map_err(|e| e.to_string()),
+            );
+            match link {
+                MeshLink::Unchanged => {}
+                MeshLink::Linked(ms_dxil, ps_dxil) => {
+                    tracing::debug!(?shaders, pixel = ps_dxil.is_some(), "host mesh pipeline: mesh outputs linked to the pixel stage");
+                    linked[0] = Some(ms_dxil);
+                    linked[1] = ps_dxil;
+                }
+                MeshLink::Refused(reason) => {
+                    refuse(reason, shaders);
+                    return Err(BuildOutcome::Refused);
+                }
+                MeshLink::Failed => return Err(BuildOutcome::Refused),
+            }
+        }
         let mut layouts = [None; 2];
         if shares_root_layouts()
             && (is_compute || stages.len() == 2)
@@ -1173,7 +1293,12 @@ impl HostPipeline {
         };
         // Each stage's code, held until the pipeline is made:
         // `super::evict_dxil` may let its translation's copy go meanwhile.
-        let codes = match bound.iter().map(Stage::dxil).collect::<Result<Vec<_>, _>>() {
+        let codes = match bound
+            .iter()
+            .enumerate()
+            .map(|(i, st)| linked[i].clone().map_or_else(|| st.dxil(), Ok))
+            .collect::<Result<Vec<_>, _>>()
+        {
             Ok(codes) => codes,
             Err(e) => {
                 tracing::info!(error = %e, ?shaders, "host pipeline: refused, a stage's code could not be made again");
@@ -2891,5 +3016,154 @@ mod host_blend_tests {
             read_raster(&mut g3, 15);
             assert_eq!(g3.rasterizer.DepthBias, 15, "format {fmt} must not scale");
         }
+    }
+}
+
+#[cfg(test)]
+mod mesh_link_tests {
+    use super::*;
+    use larp_shader::emit::HostShader;
+
+    fn host_shader(stage: larp_shader::HwStage, dxil: &[u8], user_data_slot: u8) -> HostShader {
+        HostShader {
+            stage,
+            dxil: dxil.to_vec(),
+            user_data: Vec::new(),
+            samplers: Vec::new(),
+            static_samplers: Vec::new(),
+            root_cbvs: vec![user_data_slot],
+            root_srvs: Vec::new(),
+            root_uavs: Vec::new(),
+            root_indexed_views: Vec::new(),
+            half_views: Vec::new(),
+            half_accesses: 0,
+            lds_meetings: [0; 2],
+            constant_reads: Vec::new(),
+            slot_views: Vec::new(),
+        }
+    }
+
+    /// The cached translations, as the pipeline keeps them (DXIL moved out).
+    fn cached() -> (HostShader, HostShader) {
+        (
+            host_shader(larp_shader::HwStage::Ms, b"", 1),
+            host_shader(larp_shader::HwStage::Ps, b"", 2),
+        )
+    }
+
+    fn stage<'a>(container: &'a [u8], host: &'a HostShader, replaced: bool) -> LinkStage<'a> {
+        LinkStage { container, host, replaced }
+    }
+
+    #[test]
+    fn a_depth_only_mesh_form_is_relinked_with_its_pixel_stage() {
+        let (ms, ps) = cached();
+        let link = link_mesh_stages(
+            stage(b"ms console", &ms, false),
+            b"ms depth only",
+            stage(b"ps console", &ps, false),
+            b"ps cached",
+            true,
+            |original, cached, pixel| {
+                assert_eq!(
+                    (original, cached, pixel),
+                    (&b"ms console"[..], &b"ms depth only"[..], &b"ps cached"[..])
+                );
+                Ok(Some(host_shader(larp_shader::HwStage::Ms, b"ms linked", 1)))
+            },
+            |original, masked| {
+                assert_eq!((original, masked), (&b"ps console"[..], true));
+                Ok(host_shader(larp_shader::HwStage::Ps, b"ps linked", 2))
+            },
+        );
+        assert_eq!(
+            link,
+            MeshLink::Linked(
+                Arc::from(&b"ms linked"[..]),
+                Some(Arc::from(&b"ps linked"[..]))
+            )
+        );
+    }
+
+    #[test]
+    fn a_mesh_form_that_already_links_is_kept_and_the_pixel_stage_untouched() {
+        let (ms, ps) = cached();
+        let link = link_mesh_stages(
+            stage(b"ms", &ms, false),
+            b"ms",
+            stage(b"ps", &ps, false),
+            b"ps",
+            false,
+            |_, _, _| Ok(None),
+            |_, _| panic!("the pixel stage is relinked only with a relinked mesh stage"),
+        );
+        assert_eq!(link, MeshLink::Unchanged);
+    }
+
+    #[test]
+    fn replaced_or_containerless_mesh_stages_are_not_relinked() {
+        let (ms, ps) = cached();
+        for (container, replaced) in [(&b"ms"[..], true), (&b""[..], false)] {
+            let link = link_mesh_stages(
+                stage(container, &ms, replaced),
+                b"ms",
+                stage(b"ps", &ps, false),
+                b"ps",
+                false,
+                |_, _, _| panic!("not relinked"),
+                |_, _| panic!("not relinked"),
+            );
+            assert_eq!(link, MeshLink::Unchanged);
+        }
+    }
+
+    #[test]
+    fn a_replaced_pixel_stage_keeps_its_code() {
+        let (ms, ps) = cached();
+        let link = link_mesh_stages(
+            stage(b"ms", &ms, false),
+            b"ms",
+            stage(b"ps", &ps, true),
+            b"ps",
+            false,
+            |_, _, _| Ok(Some(host_shader(larp_shader::HwStage::Ms, b"ms linked", 1))),
+            |_, _| panic!("a replacement is not relinked"),
+        );
+        assert_eq!(link, MeshLink::Linked(Arc::from(&b"ms linked"[..]), None));
+    }
+
+    #[test]
+    fn a_relink_that_changes_bindings_or_fails_gives_no_pipeline() {
+        let (ms, ps) = cached();
+        let other_bindings = link_mesh_stages(
+            stage(b"ms", &ms, false),
+            b"ms",
+            stage(b"ps", &ps, false),
+            b"ps",
+            false,
+            |_, _, _| Ok(Some(host_shader(larp_shader::HwStage::Ms, b"ms linked", 7))),
+            |_, _| panic!("not reached"),
+        );
+        assert_eq!(other_bindings, MeshLink::Refused("linked mesh binding ABI changed"));
+        let other_pixel_bindings = link_mesh_stages(
+            stage(b"ms", &ms, false),
+            b"ms",
+            stage(b"ps", &ps, false),
+            b"ps",
+            false,
+            |_, _, _| Ok(Some(host_shader(larp_shader::HwStage::Ms, b"ms linked", 1))),
+            |_, _| Ok(host_shader(larp_shader::HwStage::Ps, b"ps linked", 7)),
+        );
+        assert_eq!(other_pixel_bindings, MeshLink::Refused("linked pixel binding ABI changed"));
+        let failed = link_mesh_stages(
+            stage(b"ms", &ms, false),
+            b"ms",
+            stage(b"ps", &ps, false),
+            b"ps",
+            false,
+            |_, _, _| Err("linked mesh outputs exceed the host's 32 KiB limit".to_owned()),
+            |_, _| panic!("not reached"),
+        );
+        assert_eq!(failed, MeshLink::Failed);
     }
 }
