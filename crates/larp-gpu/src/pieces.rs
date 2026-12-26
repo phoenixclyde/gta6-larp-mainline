@@ -2564,35 +2564,42 @@ mod tests {
     /// Adapted from VODKA `322b6ac7` (GPL-3.0-or-later).
     #[test]
     fn failed_initial_upload_retires_only_the_piece_that_failed() {
-        let mut s = State::default();
-        insert(&mut s, UNIT, REACH - 1, 2);
-        let p = s.pieces.get_mut(&UNIT).unwrap();
-        p.ready = false;
-        p.queued(Some(0)); // A refill was published before the initial allocation failed.
-        assert!(s.alias(UNIT as usize).is_none());
-        let started = crate::host::submissions().0;
-        let table = std::sync::Mutex::new(Some(s));
-        assert_eq!(initial_address(&table, UNIT, UNIT, false), None);
-        {
-            let mut g = table.lock().unwrap();
-            let s = g.as_mut().unwrap();
-            assert!(s.pieces.is_empty() && s.by_object.is_empty() && s.by_system.is_empty());
-            assert_eq!(s.resting.len(), 1);
-            let (until, rest) = s.resting.front().unwrap();
-            assert!(*until >= started);
-            assert!(matches!(rest, Rest::Units(0, 1, 1, None)));
-            insert(s, UNIT, REACH, 32);
-            s.pieces.get_mut(&UNIT).unwrap().id = UNIT + 1;
-        }
-        // An older completion must not release a replacement at the same address.
-        assert_eq!(initial_address(&table, UNIT, UNIT, false), None);
-        assert_eq!(initial_address(&table, UNIT, UNIT + 1, true), Some(UNIT));
-        let g = table.lock().unwrap();
-        let s = g.as_ref().unwrap();
-        assert!(s.current(UNIT, UNIT + 1).is_some());
-        assert_eq!(s.by_object.get(&(UNIT as usize)), Some(&UNIT));
-        assert_eq!(s.meeting(REACH, REACH + 32), [UNIT]);
-        assert_eq!(s.resting.len(), 1);
+        crate::host::alone_in_process::alone(
+            module_path!(),
+            "failed_initial_upload_retires_only_the_piece_that_failed",
+            &[("LARP_HOLD_FREED", "0")],
+            || {
+                let mut s = State::default();
+                insert(&mut s, UNIT, REACH - 1, 2);
+                let p = s.pieces.get_mut(&UNIT).unwrap();
+                p.ready = false;
+                p.queued(Some(0)); // A refill was published before the initial allocation failed.
+                assert!(s.alias(UNIT as usize).is_none());
+                let started = crate::host::submissions().0;
+                let table = std::sync::Mutex::new(Some(s));
+                assert_eq!(initial_address(&table, UNIT, UNIT, false), None);
+                {
+                    let mut g = table.lock().unwrap();
+                    let s = g.as_mut().unwrap();
+                    assert!(s.pieces.is_empty() && s.by_object.is_empty() && s.by_system.is_empty());
+                    assert_eq!(s.resting.len(), 1);
+                    let (until, rest) = s.resting.front().unwrap();
+                    assert!(*until >= started);
+                    assert!(matches!(rest, Rest::Units(0, 1, 1, None)));
+                    insert(s, UNIT, REACH, 32);
+                    s.pieces.get_mut(&UNIT).unwrap().id = UNIT + 1;
+                }
+                // An older completion must not release a replacement at the same address.
+                assert_eq!(initial_address(&table, UNIT, UNIT, false), None);
+                assert_eq!(initial_address(&table, UNIT, UNIT + 1, true), Some(UNIT));
+                let g = table.lock().unwrap();
+                let s = g.as_ref().unwrap();
+                assert!(s.current(UNIT, UNIT + 1).is_some());
+                assert_eq!(s.by_object.get(&(UNIT as usize)), Some(&UNIT));
+                assert_eq!(s.meeting(REACH, REACH + 32), [UNIT]);
+                assert_eq!(s.resting.len(), 1);
+            },
+        );
     }
 
     #[test]
