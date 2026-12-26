@@ -562,19 +562,11 @@ fn retire_all(ended: impl IntoIterator<Item = Ended>) {
         // it: said once.)
         if order.ended.len() > WAITING_MOST {
             static ONCE: std::sync::Once = std::sync::Once::new();
-            let oldest = order.live.first().copied();
-            let age = order.serial - oldest.unwrap_or(order.serial);
-            let tag = oldest.and_then(|s| {
-                LIVE_TAGS.lock().unwrap_or_else(|e| e.into_inner()).iter().rev().find(|&&(serial, _)| serial == s).map(|&(_, tag)| tag)
-            }).unwrap_or(0);
+            let age = order.serial - order.live.first().copied().unwrap_or(order.serial);
             ONCE.call_once(|| {
-                let detail = oldest.map(crate::list::thin_live_diag).unwrap_or_default();
                 tracing::warn!(
                     waiting = order.ended.len(),
                     lists = age,
-                    oldest = oldest.unwrap_or(0),
-                    tag = tag,
-                    detail = %detail,
                     "staged views: ended views and sets wait for a list made live that many lists ago, their slots \
                      are not given back while it is live"
                 )
@@ -610,70 +602,38 @@ const WAITING_MOST: usize = 1 << 16;
 /// [`find`] gave it stands: the slots stay with their views, and the
 /// views' records may be read.
 #[derive(Default)]
-pub(crate) struct Live {
-    serial: u64,
-    /// Diagnostic origin of the serial: `(kind in the low 4 bits, pointer in
-    /// the rest)`, 0 when the caller gave none.
-    tag: u64,
-}
-
-/// Who made each live serial live (diagnostic only, removed once the stuck
-/// list is found): [`Order`]'s live set has the counting; this adds a tag.
-static LIVE_TAGS: Mutex<Vec<(u64, u64)>> = Mutex::new(Vec::new());
+pub(crate) struct Live(u64);
 
 impl Live {
     /// Its serial, given now if it is not live: the next of the count, its
     /// place among the live lists taken under the same lock.
     pub(crate) fn begin(&mut self) -> u64 {
-        self.begin_tagged(0)
-    }
-
-    /// [`Live::begin`], with the diagnostic origin `tag` recorded once when
-    /// the serial is given.
-    pub(crate) fn begin_tagged(&mut self, tag: u64) -> u64 {
-        if self.serial == 0 {
+        if self.0 == 0 {
             let mut order = ORDER.lock().unwrap_or_else(|e| e.into_inner());
             order.serial += 1;
-            self.serial = order.serial;
-            self.tag = tag;
-            let serial = self.serial;
+            self.0 = order.serial;
+            let serial = self.0;
             order.live.insert(serial);
-            LIVE_TAGS.lock().unwrap_or_else(|e| e.into_inner()).push((serial, tag));
         }
-        self.serial
+        self.0
     }
 
     /// Its serial, 0 if it is not live.
     pub(crate) fn serial(&self) -> u64 {
-        self.serial
-    }
-
-    /// Changes the diagnostic tag of this live serial (when it is handed
-    /// from a recording to the host list that stands for it).
-    pub(crate) fn retag(&mut self, tag: u64) {
-        if self.serial == 0 {
-            return;
-        }
-        self.tag = tag;
-        let mut tags = LIVE_TAGS.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(entry) = tags.iter_mut().rev().find(|(serial, _)| *serial == self.serial) {
-            entry.1 = tag;
-        }
+        self.0
     }
 
     /// It is live no more: what ended and waited only for it is given back.
     pub(crate) fn end(&mut self) {
-        if self.serial == 0 {
+        if self.0 == 0 {
             return;
         }
         let ready = {
             let mut order = ORDER.lock().unwrap_or_else(|e| e.into_inner());
-            order.live.remove(&self.serial);
-            let mut tags = LIVE_TAGS.lock().unwrap_or_else(|e| e.into_inner());
-            tags.retain(|&(serial, _)| serial != self.serial);
+            order.live.remove(&self.0);
             order.ready()
         };
-        self.serial = 0;
+        self.0 = 0;
         let_go(ready);
     }
 }

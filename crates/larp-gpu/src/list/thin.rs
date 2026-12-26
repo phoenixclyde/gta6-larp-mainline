@@ -271,24 +271,12 @@ impl Front {
     /// memory. The title keeps such lists for as long as it likes, and a place
     /// of theirs would keep all that is freed meanwhile.
     #[cold]
-    fn take_place(&mut self, first: u64) {
+    fn take_place(&mut self) {
         self.placed = true;
         if crate::perf_flags::hold_freed()
             && let Some(recording) = &self.recording
         {
-            let serial = held(&recording.live).begin_tagged((std::ptr::from_ref(recording) as u64 & !0xF) | 3);
-            if serial != 0 {
-                // Diagnostic only (T-317): what made this serial live, kept so
-                // the staged-views warning can say what is still holding it.
-                held(&DIAG_LIVE).push(LiveNote {
-                    serial,
-                    weak: Arc::downgrade(recording),
-                    kind: recording.kind,
-                    first_op: first,
-                    thread: std::thread::current().name().map(str::to_owned),
-                    at: std::time::Instant::now(),
-                });
-            }
+            held(&recording.live).begin();
         }
     }
 
@@ -312,7 +300,7 @@ impl Front {
             return;
         }
         if !self.placed && op != RESET && op != CLOSE {
-            self.take_place(op);
+            self.take_place();
         }
         let need = 1 + args.len();
         if self.buffer_direct && self.words.len().saturating_add(need) > merge::HOLD_LIMIT {
@@ -337,7 +325,7 @@ impl Front {
             return;
         }
         if !self.placed {
-            self.take_place(op);
+            self.take_place();
         }
         let need = 1 + args.len() + blobs.iter().map(|blob| blob.len().div_ceil(8)).sum::<usize>();
         if self.buffer_direct && self.words.len().saturating_add(need) > merge::HOLD_LIMIT {
@@ -666,6 +654,10 @@ struct Inner {
     route: Option<Route>,
     /// That list was closed by the stream.
     closed: bool,
+    /// A chunk named memory (a view, copy, draw, upload, barrier or the
+    /// like): its place waits until it is submitted and has run. A stream of
+    /// scalar state and pipeline syncs alone never needs its place.
+    names_memory: bool,
     /// The most words that waited.
     #[cfg(test)]
     peak: usize,
@@ -688,49 +680,6 @@ impl Inner {
 /// Words of one list waiting for a thread of ours past which the title's
 /// thread that writes it down waits (3 MiB).
 const BACKLOG: usize = if cfg!(test) { 4 * CHUNK } else { 1024 * CHUNK };
-
-/// Diagnostic only (T-317): one note per live serial a [`Recording`] began,
-/// to say which call made it live and whether the recording still lives.
-struct LiveNote {
-    serial: u64,
-    weak: std::sync::Weak<Recording>,
-    kind: u32,
-    first_op: u64,
-    thread: Option<String>,
-    at: std::time::Instant,
-}
-
-static DIAG_LIVE: Mutex<Vec<LiveNote>> = Mutex::new(Vec::new());
-
-/// Diagnostic only: what still holds live serial `serial` (a [`Recording`] or
-/// nothing), and its state.
-pub(crate) fn diag_live(serial: u64) -> String {
-    let notes = held(&DIAG_LIVE);
-    let Some(note) = notes.iter().rev().find(|n| n.serial == serial) else {
-        return format!("serial {serial}: no note (not a recording of ours)");
-    };
-    let Some(recording) = note.weak.upgrade() else {
-        return format!("serial {serial}: recording dropped");
-    };
-    let inner = held(&recording.inner);
-    format!(
-        "serial {serial}: kind={} first_op={:#x} thread={:?} strong={} abandoned={} done={} closed={} scheduled={} back={:#x} queued={} chunks={} handed={} translated={} age={:.1}s",
-        note.kind,
-        note.first_op,
-        note.thread,
-        Arc::strong_count(&recording),
-        recording.abandoned.load(Relaxed),
-        recording.done(),
-        inner.closed,
-        inner.scheduled,
-        inner.back,
-        inner.queued,
-        inner.chunks.len(),
-        recording.handed.load(Relaxed),
-        recording.translated.load(Relaxed),
-        note.at.elapsed().as_secs_f64(),
-    )
-}
 
 // A speculative prefix can be replayed after a later graphics command,
 // external call or runtime compute fallback. Only reset and plain binding
@@ -896,6 +845,9 @@ impl Recording {
                 inner.queued -= chunk.len();
                 // Room for a writer waiting ([`Self::keep_up`]) while this one translates.
                 self.moved.notify_all();
+                if !inner.names_memory && names_memory(&chunk) {
+                    inner.names_memory = true;
+                }
                 let prefix = std::mem::take(&mut inner.prefix_pending);
                 (chunk, inner.back as This, prefix, inner.replay.take())
             };
@@ -964,11 +916,19 @@ impl Recording {
             let mut inner = held(&self.inner);
             // Release pairs with wait's translated load and done's Acquire.
             self.translated.fetch_add(1, Release);
+            let mut end_place = false;
             if closed {
                 inner.closed = true;
                 self.done.store(true, Release);
+                // A stream that named no memory (the title's setup lists:
+                // SyncWait, SyncCache) does not keep freed memory waiting:
+                // its place ends now even when it is never submitted.
+                end_place = !inner.names_memory;
             }
             drop(inner);
+            if end_place {
+                held(&self.live).end();
+            }
             self.moved.notify_all();
         }
     }
@@ -1185,7 +1145,7 @@ impl Front {
         let rt_first = _rt && self.classify_whole && !self.words.is_empty();
         // The call names memory as one written down does, and may be the only one.
         if !self.placed && !self.closed && self.recording.is_some() {
-            self.take_place(1 << 63);
+            self.take_place();
         }
         self.hand_over_now();
         let Some(recording) = &self.recording else { return std::ptr::null() };
@@ -1232,6 +1192,54 @@ fn state_only_chunk(mut words: &[u64]) -> bool {
         words = tail;
     }
     true
+}
+
+/// Whether `words` (chunks of a stream) name memory: a view, a copy, a draw
+/// or dispatch, an upload, a barrier, an indirect call, an address write or
+/// wait. False only for scalar state and pipeline syncs alone.
+fn names_memory(words: &[u64]) -> bool {
+    let mut i = 0;
+    while i < words.len() {
+        let header = words[i];
+        let op = header & 0xffff;
+        let len = (header >> 16) as usize;
+        if !names_no_memory(op) || i + 1 + len > words.len() {
+            return true;
+        }
+        i += 1 + len;
+    }
+    false
+}
+
+/// Calls that name no memory the title may free: scalar state, the chosen
+/// pipeline, and the pipeline's syncs (cache write-back, wait for earlier
+/// work).
+fn names_no_memory(op: u64) -> bool {
+    ops::NO_MEMORY.contains(&op)
+}
+
+mod ops {
+    use super::{BLEND_FACTOR, CLOSE, COMPUTE_CONSTANTS, GRAPHICS_CONSTANTS, Plain, RESET, SCISSORS, VIEWPORTS};
+
+    /// The plain calls that name no memory.
+    pub(super) const NO_MEMORY: [u64; 16] = [
+        RESET,
+        CLOSE,
+        VIEWPORTS,
+        SCISSORS,
+        BLEND_FACTOR,
+        COMPUTE_CONSTANTS,
+        GRAPHICS_CONSTANTS,
+        Plain::TOPOLOGY as u64,
+        Plain::STENCIL_REF as u64,
+        Plain::DEPTH_BOUNDS as u64,
+        Plain::QUAD_MASK as u64,
+        Plain::COMPUTE_CONSTANT as u64,
+        Plain::GRAPHICS_CONSTANT as u64,
+        Plain::SET_PIPELINE as u64,
+        Plain::SYNC_CACHE as u64,
+        Plain::SYNC_WAIT as u64,
+    ];
 }
 
 fn prefix_length(lists: &[This]) -> Option<usize> {
@@ -4663,6 +4671,13 @@ mod retained_com_tests {
 mod order_tests {
     use super::*;
 
+    fn hostless_back() -> This {
+        Box::into_raw(super::list_for_test(
+            crate::object::Object::new(&super::super::LIST_FUNCTIONS),
+            None,
+        )) as This
+    }
+
     /// Freed memory a buffered call names is held from the call on, through
     /// the list of ours it is made on later, until that list has run.
     #[test]
@@ -4747,6 +4762,66 @@ mod order_tests {
             front.closed = true;
             front.external(false);
             assert_eq!(held(&front.recording.as_ref().unwrap().live).serial(), 0);
+        });
+    }
+
+    /// A closed stream that names no memory (the title's setup list:
+    /// SyncWait, SyncCache) gives its place up when it closes, so one kept
+    /// without being submitted holds nothing freed later. A stream that
+    /// names memory keeps its place until it is submitted or dropped.
+    #[test]
+    fn a_closed_setup_list_that_names_no_memory_lets_its_place_go() {
+        const NAME: &str = "a_closed_setup_list_that_names_no_memory_lets_its_place_go";
+        crate::host::alone_in_process::alone(module_path!(), NAME, &[("LARP_HOLD_FREED", "1")], || {
+            let sync_wait = (Plain::SYNC_WAIT as u64) | 4 << 16;
+            let sync_cache = (Plain::SYNC_CACHE as u64) | 4 << 16;
+            assert!(!names_memory(&[RESET, sync_wait, 0, 0, 0, 0, sync_cache, 0, 0, 0, 0, CLOSE]));
+            assert!(names_memory(&[RESET, (Plain::COMPUTE_VIEW as u64) | 2 << 16, 1, 0x1000, CLOSE]));
+            assert!(names_memory(&[sync_wait, 0x1234]));
+
+            let mut front = Front::default();
+            front.begin(2, std::ptr::null());
+            let recording = front.recording.clone().expect("begin created a recording");
+            let back = hostless_back();
+            {
+                let mut inner = held(&recording.inner);
+                inner.back = back as usize;
+                inner.scheduled = true;
+            }
+            front.put(Plain::SYNC_WAIT as u64, &[0, 0, 0, 0]);
+            assert_ne!(held(&recording.live).serial(), 0, "a call took a place");
+            front.put(Plain::SYNC_CACHE as u64, &[0, 0, 0, 0]);
+            front.finish(false);
+            recording.run();
+            assert!(recording.done(), "closed and translated");
+            assert_eq!(held(&recording.live).serial(), 0, "no memory named: the place ends");
+            let freed = Arc::new(AtomicBool::new(false));
+            let told = freed.clone();
+            crate::descriptor::stage::after_live_lists(Box::new(move || told.store(true, Release)));
+            assert!(freed.load(Acquire), "a closed setup list holds nothing");
+
+            // A call that names a view keeps the place.
+            let mut front = Front::default();
+            front.begin(2, std::ptr::null());
+            let recording = front.recording.clone().expect("begin created a recording");
+            let back = hostless_back();
+            {
+                let mut inner = held(&recording.inner);
+                inner.back = back as usize;
+                inner.scheduled = true;
+            }
+            front.put(Plain::SYNC_WAIT as u64, &[0, 0, 0, 0]);
+            front.put(Plain::COMPUTE_VIEW as u64, &[1, 0x1000]);
+            front.finish(false);
+            recording.run();
+            assert!(recording.done());
+            assert_ne!(held(&recording.live).serial(), 0, "names memory: the place stays");
+            let freed = Arc::new(AtomicBool::new(false));
+            let told = freed.clone();
+            crate::descriptor::stage::after_live_lists(Box::new(move || told.store(true, Release)));
+            assert!(!freed.load(Acquire), "still live");
+            held(&recording.live).end();
+            assert!(freed.load(Acquire), "ended: what waited goes");
         });
     }
 

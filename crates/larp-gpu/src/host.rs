@@ -28689,7 +28689,7 @@ impl HostList {
             first
         };
         if first && shadow.pieces_buffer() && crate::perf_flags::hold_freed() {
-            self.names_pieces.lock().unwrap_or_else(|e| e.into_inner()).begin_tagged((std::ptr::from_ref(self) as u64 & !0xF) | 4);
+            self.names_pieces.lock().unwrap_or_else(|e| e.into_inner()).begin();
         }
         #[cfg(feature = "diagnostics")]
         {
@@ -28707,9 +28707,6 @@ impl HostList {
             let mut own = self.names_pieces.lock().unwrap_or_else(|e| e.into_inner());
             if own.serial() == 0 || (live.serial() != 0 && live.serial() < own.serial()) {
                 std::mem::swap(&mut *own, &mut live);
-            }
-            if own.serial() != 0 {
-                own.retag((std::ptr::from_ref(self) as u64 & !0xF) | 5);
             }
         }
         // The later place goes with no lock held.
