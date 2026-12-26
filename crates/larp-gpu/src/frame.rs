@@ -471,7 +471,7 @@ pub(crate) extern "system" fn wait(
             // Ours is an absolute grid with no flip rebase: while the
             // pacer holds, its anchor plus interval is the deadline,
             // capped by the caller's time-out.
-            wait = hold.min(limit);
+            wait = wait.min(hold).min(limit);
         }
         sample = Some(guard);
     }
