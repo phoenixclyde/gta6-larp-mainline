@@ -45,7 +45,7 @@ use windows_sys::Win32::System::Diagnostics::Debug::{
 };
 use windows_sys::Win32::System::Threading::GetCurrentThreadId;
 
-use crate::table_clear_guard::{SiteMismatch, add, check_named_sites, read_qword, readable_range};
+use crate::table_clear_guard::{SiteMismatch, add, check_named_sites, read_qword, readable_range, writable_range};
 
 /// Offset in the image of the sort's element flag read
 /// (`test byte [rdi+0x1c], 4`), where the crash faults.
@@ -73,7 +73,7 @@ const RECORD_ID_AT: usize = 0x00;
 const RECORD_TYPE_AT: usize = 0x04;
 const RECORD_COUNT_AT: usize = 0x24;
 const RECORD_PTR_AT: usize = 0x28;
-/// Length of the record logged as raw hex (covers the tag at `+0x10`, the
+/// Length of the record logged as raw hex (covers the tag at `+0x14`, the
 /// hash at `+0x18`, the tick at `+0x1c` and `sub` at `+0x20` too).
 const RECORD_LEN: usize = 0x30;
 /// The record's dispatch type that jumps to the sort `F0`.
@@ -251,17 +251,19 @@ fn read_record(rec: u64) -> Option<[u8; RECORD_LEN]> {
 }
 
 /// Writes `value` to the dword at `addr` only after confirming the bytes
-/// are committed and readable, so the handler never faults itself. The
-/// record's count is read by other threads of the title, so the store is
-/// atomic.
+/// are committed and writable (a read-only page would fault the handler
+/// itself), so the handler never faults itself. The record's count is read
+/// by other threads of the title, so the store is atomic; it publishes no
+/// second flag and nothing here waits on a paired store, so `Relaxed` is
+/// enough (the resume below only orders this thread).
 fn write_u32(addr: u64, value: u32) -> bool {
-    if addr < MIN_VALID_ADDRESS || addr % 4 != 0 || !readable_range(addr, std::mem::size_of::<u32>()) {
+    if addr < MIN_VALID_ADDRESS || addr % 4 != 0 || !writable_range(addr, std::mem::size_of::<u32>()) {
         return false;
     }
-    // SAFETY: `readable_range` confirmed the 4 bytes at `addr` are committed
-    // and readable, and `addr` is 4-byte aligned; `AtomicU32` has the layout
+    // SAFETY: `writable_range` confirmed the 4 bytes at `addr` are committed
+    // and writable, and `addr` is 4-byte aligned; `AtomicU32` has the layout
     // and alignment of `u32`.
-    unsafe { (*(addr as *const AtomicU32)).store(value, Ordering::SeqCst) };
+    unsafe { (*(addr as *const AtomicU32)).store(value, Ordering::Relaxed) };
     true
 }
 
@@ -323,9 +325,13 @@ fn matches_shape(shape: &FaultShape) -> bool {
         return false;
     }
     let record = &shape.record;
-    record.kind == Some(TYPE_SORT)
-        && record.count == Some(shape.rdx as u32)
-        && record.ptr == Some(0)
+    // A second thread of the title that faults on the same record after a
+    // skip wrote its count to 1 is still this shape: `rdx` was read before
+    // the store, so accept a count already marked 1 while the registers
+    // still say the original count.
+    let count_matches =
+        record.count == Some(shape.rdx as u32) || (shape.rdx > 1 && record.count == Some(1));
+    record.kind == Some(TYPE_SORT) && count_matches && record.ptr == Some(0)
 }
 
 /// What the handler does with one exception.
@@ -493,6 +499,15 @@ unsafe fn handle(info: *mut EXCEPTION_POINTERS) -> i32 {
     let read_kind = record.ExceptionInformation[0] as u64;
     let read_address = record.ExceptionInformation[1] as u64;
     if read_kind != FAULT_READ_KIND || read_address != FAULT_READ_ADDRESS {
+        return EXCEPTION_CONTINUE_SEARCH;
+    }
+    // Register-only rejection before the stack and record probes below.
+    let rdx = context.Rdx;
+    if context.Rdi != 0 || rdx == 0 || rdx > u64::from(u32::MAX) {
+        return EXCEPTION_CONTINUE_SEARCH;
+    }
+    let span = rdx << 5;
+    if context.Rsi != span || context.Rax != span {
         return EXCEPTION_CONTINUE_SEARCH;
     }
     let rsp = context.Rsp;

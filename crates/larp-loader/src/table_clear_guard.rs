@@ -260,6 +260,58 @@ pub(crate) fn readable_range(addr: u64, len: usize) -> bool {
     true
 }
 
+/// Whether `[addr, addr + len)` is committed and writable, page by page with
+/// `VirtualQuery`, without touching the memory itself. A read-only page is
+/// rejected: an exception handler must not fault again on its own store.
+pub(crate) fn writable_range(addr: u64, len: usize) -> bool {
+    let Some(end) = addr.checked_add(len as u64) else {
+        return false;
+    };
+    if addr == 0 || end > usize::MAX as u64 {
+        return false;
+    }
+    let mut at = addr;
+    while at < end {
+        let mut mbi = MaybeUninit::<MEMORY_BASIC_INFORMATION>::uninit();
+        // SAFETY: `mbi` is valid writable storage for the query, and
+        // `VirtualQuery` only reads the page tables.
+        let got = unsafe {
+            VirtualQuery(
+                at as *const c_void,
+                mbi.as_mut_ptr(),
+                std::mem::size_of::<MEMORY_BASIC_INFORMATION>(),
+            )
+        };
+        if got != std::mem::size_of::<MEMORY_BASIC_INFORMATION>() {
+            return false;
+        }
+        // SAFETY: `VirtualQuery` filled the whole structure, checked above.
+        let mbi = unsafe { mbi.assume_init() };
+        if mbi.State != MEM_COMMIT {
+            return false;
+        }
+        if mbi.Protect & (PAGE_GUARD | PAGE_NOACCESS) != 0 {
+            return false;
+        }
+        let protect = mbi.Protect & 0xFF;
+        let writable = protect == PAGE_WRITECOPY
+            || protect == PAGE_READWRITE
+            || protect == PAGE_EXECUTE_WRITECOPY
+            || protect == PAGE_EXECUTE_READWRITE;
+        if !writable {
+            return false;
+        }
+        let Some(region_end) = (mbi.BaseAddress as u64).checked_add(mbi.RegionSize as u64) else {
+            return false;
+        };
+        if region_end <= at {
+            return false;
+        }
+        at = region_end.min(end);
+    }
+    true
+}
+
 pub(crate) fn add(addr: u64, offset: usize) -> Option<u64> {
     addr.checked_add(u64::try_from(offset).ok()?)
 }
