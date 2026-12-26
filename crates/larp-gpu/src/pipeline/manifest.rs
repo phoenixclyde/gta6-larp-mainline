@@ -235,6 +235,8 @@ const RUNTIME_ONLY: &[&str] = &[
     "LARP_NARROW_RT_ORDER",
     "LARP_DSTORAGE_CACHE_ZLIB",
     "LARP_LAZY_BARRIERS",
+    // Whether a script's read through a null address ends the title (`larp_loader::empty_reads`).
+    "LARP_EMPTY_READS",
     "LARP_PRELOAD",
     "LARP_AB",
     // Lifetime policy for already captured RR hit tiles; no PSO input.
@@ -275,6 +277,8 @@ const RUNTIME_ONLY: &[&str] = &[
     "LARP_CARD_TIMES",
     // Which views of a table a draw makes with an end (`host` `hit_record_ends`): no shader or PSO.
     "LARP_HIT_RECORD_ENDS",
+    // Which host view of the rays' counters a replacement is bound with (`crate::ray_counters`).
+    "LARP_RAW_RAY_COUNTERS",
     // A distance of the title's own (`lod_governor`).
     "LARP_LOD_GOVERNOR",
     "LARP_CARD_SPLIT",
@@ -306,6 +310,8 @@ const RUNTIME_ONLY: &[&str] = &[
     "LARP_ALIAS_SHARE",
     // One barrier ahead of a pooled texture's first use (`poolheap::first_use`).
     "LARP_ALIAS_INIT",
+    // Which barriers wait where the pool's members share memory (`barriers`).
+    "LARP_ALIAS_WAITS",
     // How long a list's draws keep the buffers they found by address (`descriptor::stage`).
     "LARP_BUFFER_MEMO",
     // Copy-list submission strategy only; it changes no pipeline description or translation.
@@ -330,6 +336,8 @@ const RUNTIME_ONLY: &[&str] = &[
     // Where prebuilt ray-tracing structures lie and how large they are (`rt::compact`).
     "LARP_RT_COMPACT_PREBUILT",
     "LARP_RT_SPARSE_PREBUILT",
+    // Which heaps ray tracing's buffers are placed in (`heaps`).
+    "LARP_RT_SMALL_HEAPS",
     "LARP_ANTILAG2",
     // Anti-Lag 2's slow-call guard switch (`antilag`, imported under its
     // upstream name): timing only, no pipeline description follows from it.
@@ -370,6 +378,8 @@ const RUNTIME_ONLY: &[&str] = &[
     // `trim_old_inputs`): when a copy pair is retired, never a pipeline's
     // description or translation.
     "LARP_FG_TRIM_INPUTS",
+    // When the first generated picture is shown. Present timing only.
+    "LARP_FG_EVEN_STEPS",
     // Reuses present-side textures, not any title pipeline description.
     "LARP_FG_PICTURE_REUSE",
     "LARP_FG_PARKED_MVFG_TRIM",
@@ -485,6 +495,8 @@ const RUNTIME_ONLY: &[&str] = &[
     "LARP_DSTORAGE_POLL_WAIT",
     "LARP_DSTORAGE_RESOURCE_RETRY",
     "LARP_REA_SCHED",
+    // The events the title's own jobs wait on.
+    "LARP_WAIT_EVENTS",
     // Recording and submission queue selection leave the PSO unchanged.
     "LARP_ASYNC_COMPUTE",
     "LARP_ONE_QUEUE",
@@ -496,6 +508,8 @@ const RUNTIME_ONLY: &[&str] = &[
     "LARP_OPT_RECORD_PRIORITY",
     // The bound on the title's per-frame object list; no pipeline input.
     "LARP_INSTANCE_LIST_GUARD",
+    // The count of a pool in the title's own memory.
+    "LARP_TEXTURE_ROOM",
     // Whether indirect calls are bounded while a compute program is missing (`crate::unwritten`).
     "LARP_INDIRECT_MISSING_GUARD",
     // Which threads translate recorded lists; scheduling only, not a PSO input.
@@ -1884,6 +1898,7 @@ mod tests {
             ("LARP_ALIAS_SHARE", "1"),
             ("LARP_ALIAS_HEAP_MAX_MB", "0"),
             ("LARP_ALIAS_HEAP_MAX_MB", "512"),
+            ("LARP_ALIAS_WAITS", "0"),
             ("LARP_COPY_ENHANCED_BARRIER", "0"),
             ("LARP_ASYNC_READBACK_COPY", "0"),
             ("LARP_ASYNC_READBACK_COPY", "1"),
@@ -1894,6 +1909,7 @@ mod tests {
             ("LARP_FG_MIDFRAME", "0"),
             ("LARP_MVFG_HISTORY_MEMBER_REUSE", "0"),
             ("LARP_MVFG_HISTORY_MEMBER_REUSE", "1"),
+            ("LARP_FG_EVEN_STEPS", "0"),
             ("LARP_FG_PICTURE_REUSE", "1"),
             ("LARP_FG_PICTURE_REUSE", "0"),
             ("LARP_FG_HUDLESS_LAZY", "1"),
@@ -2524,6 +2540,7 @@ mod tests {
         assert!(!affects_blobs(OsStr::new("LARP_CLEAN_EXIT")));
         assert!(!affects_blobs(OsStr::new("LARP_DRIVER_CACHE_FILL")));
         assert!(!affects_blobs(OsStr::new("LARP_ASYNC_SAVE_COMMITS")));
+        assert!(!affects_blobs(OsStr::new("LARP_EMPTY_READS")));
         assert!(RUNTIME_ONLY.contains(&"LARP_DEFER_LISTS"));
         assert!(RUNTIME_ONLY.contains(&"LARP_AB"));
         assert!(RUNTIME_ONLY.contains(&"LARP_SCOPED_RT_BARRIERS"));

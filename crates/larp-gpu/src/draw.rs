@@ -7298,12 +7298,29 @@ impl State {
         Prepare::Dropped
     }
 
+    /// Whether a draw on `list` goes into the view the title draws again in
+    /// every frame, and only there: each colour target and the depth target
+    /// is as large as what its upscaler reads ([`crate::dlss::settled_view`]),
+    /// and no occlusion query counts what it draws. A mirror, a face of a
+    /// reflection probe, an impostor or a place in an atlas may be drawn once
+    /// and has a size of its own.
+    #[cold]
+    fn in_settled_view(&self, list: &HostList) -> bool {
+        let Some(view) = crate::dlss::settled_view(crate::frame::current()) else { return false };
+        let depth = self.depth_view.map(|record| host_size(crate::resource::host_resource(record.resource)));
+        let targets = self.target_views.iter().filter(|record| !record.resource.is_null()).map(|record| {
+            let first = first_level_format(record.desc().as_ref()) != 0;
+            if first { host_size(crate::resource::host_resource(record.resource)) } else { [0; 2] }
+        });
+        fills_view(view, list.queries().open(), depth, targets)
+    }
+
     /// As [`State::prepare`], for draws (`mesh` false) or mesh dispatches.
     fn prepare_for(&mut self, list: &HostList, indexed: bool, mesh: bool) -> Prepare {
         if crate::pipeline::is_skipped(self.pipeline as This) {
             return self.lost(Lost::Skipped);
         }
-        let p = match crate::pipeline::host_pipeline_for_draw(self.pipeline as This) {
+        let p = match crate::pipeline::host_pipeline_for_draw(self.pipeline as This, || self.in_settled_view(list)) {
             Ok(p) => p,
             Err(why) => return self.lost(why),
         };
@@ -7749,7 +7766,9 @@ impl State {
             let mut made = std::mem::take(&mut self.scratch.made);
             made.clear();
             let list_view = if plan.lists {
-                match self.table_lists(list, t, plan, compute, &mut made) {
+                let ours = compute && t.replaced;
+                let counters = if ours { crate::ray_counters::of(&stage.shader.hash, &t.host) } else { None };
+                match self.table_lists(list, t, plan, compute, counters, &mut made) {
                     Some(view) => Some(view),
                     None => {
                         made.clear();
@@ -10144,13 +10163,15 @@ impl State {
     /// dword: its list's byte offset in the chunk times 8. None if the stage
     /// cannot run (no view heap, a table nothing described, no scratch
     /// memory, no single slot); `made` is then as it was. `plan`: the
-    /// stage's tables, as its host pipeline laid them out.
+    /// stage's tables, as its host pipeline laid them out. `counters`: the
+    /// entries it is to be shown raw (`crate::ray_counters`).
     fn table_lists(
         &mut self,
         list: &HostList,
         t: &crate::pipeline::Translated,
         plan: &crate::pipeline::host::Plan,
         compute: bool,
+        counters: Option<crate::ray_counters::Counters>,
         made: &mut Vec<(u8, u32)>,
     ) -> Option<D3D12_GPU_DESCRIPTOR_HANDLE> {
         #[cfg(feature = "diagnostics")]
@@ -10173,7 +10194,7 @@ impl State {
             twins: &mut twins,
             kinds: &mut kinds,
         };
-        let handle = self.stage_lists(list, t, plan, compute, made, &mut lists);
+        let handle = self.stage_lists(list, t, plan, compute, counters, made, &mut lists);
         self.scratch.words = words;
         self.scratch.starts = starts;
         self.scratch.selected = selected;
@@ -10193,8 +10214,8 @@ impl State {
     ///
     /// A table's list is built at the first bind that reads it and found at
     /// later ones ([`State::stand`]). The stage reads it as it is, unless it
-    /// is shown the unsigned twin of a view at an entry (`crate::halves`),
-    /// reads an entry named by its bytes' place that its program does not
+    /// is shown the unsigned twin of a view at an entry (`crate::halves`) or
+    /// the raw one of a counter's (`crate::ray_counters`), reads an entry named by its bytes' place that its program does not
     /// take so ([`bytes_word`]), or names or selects an entry at or past the
     /// table's size: then it reads a list of its own, made at this bind, the
     /// table's with the twins and those entries' views in place and the null
@@ -10203,12 +10224,14 @@ impl State {
     /// The stage reads its lists through one raw view of a scratch chunk: a
     /// list that lies in another chunk than the bind's is copied into it,
     /// its words only, and lies there from then on.
+    #[allow(clippy::too_many_arguments)]
     fn stage_lists(
         &mut self,
         list: &HostList,
         t: &crate::pipeline::Translated,
         plan: &crate::pipeline::host::Plan,
         compute: bool,
+        counters: Option<crate::ray_counters::Counters>,
         made: &mut Vec<(u8, u32)>,
         lists: &mut StageListsScratch<'_>,
     ) -> Option<D3D12_GPU_DESCRIPTOR_HANDLE> {
@@ -10330,6 +10353,15 @@ impl State {
             if !table_plan.half_dwords.is_empty() {
                 half_twins_into(heap, &self.live, table, &table_plan.half_dwords, twins);
             }
+            let halves = twins.len();
+            // The entries it counts rays in, shown raw.
+            for &k in counters.filter(|c| c.slot == slot).map_or(&[][..], |c| c.entries) {
+                if let Some(view) = view_at(heap, &self.live, table + u64::from(k) * 32)
+                    && let Some(raw) = crate::ray_counters::raw(&view)
+                {
+                    twins.push((k, view, raw));
+                }
+            }
             let built = self.built_ref(compute, at);
             let len = built.words.len();
             // The entries named by their bytes' place that the stage reads
@@ -10378,14 +10410,17 @@ impl State {
                         .iter()
                         .map(|(k, ..)| built.entries.iter().find(|&&e| e & crate::tablefill::INDEX == *k).map(|&e| entry_kind(e))),
                 );
-                if !twins.is_empty() {
+                if halves != 0 {
                     crate::halves::add(crate::halves::N::Fresh, 1);
                 }
-                for ((k, view, twin), kind) in twins.iter().zip(kinds.iter().copied()) {
+                for (n, ((k, view, twin), kind)) in twins.iter().zip(kinds.iter().copied()).enumerate() {
                     let Some(kind) = kind else {
                         continue;
                     };
                     let word = self.twin_entry(list, host, heap_key, view, twin, kind)?;
+                    if n < halves {
+                        crate::halves::add(crate::halves::N::Twins, 1);
+                    }
                     if let Some(w) = words.get_mut(start + *k as usize) {
                         *w = word;
                     }
@@ -11304,7 +11339,8 @@ impl State {
     }
 
     /// A list's entry for `view`, at a place the shader moves halves
-    /// through, shown as `twin`, its unsigned twin (`crate::halves`): a
+    /// through or counts rays in, shown as `twin`, its unsigned twin
+    /// (`crate::halves`) or its raw one (`crate::ray_counters`): a
     /// single slot of the stage's own list; the view's memory made readable
     /// as `kind`, the layout's class of the entry. None if no single slot is
     /// free.
@@ -11322,7 +11358,6 @@ impl State {
             self.held.push(HeldResource(resource));
         }
         readable(list, kind, view, None);
-        crate::halves::add(crate::halves::N::Twins, 1);
         Some(pack_table_word(index, host))
     }
 
@@ -11994,7 +12029,7 @@ impl State {
         let why = |what: &str| crate::pipeline::note_why(format!("indirect kind {kind}: {what}"));
         #[cfg(not(feature = "diagnostics"))]
         let why = |_: &str| {};
-        let p = match crate::pipeline::host_pipeline_for_draw(self.pipeline as This) {
+        let p = match crate::pipeline::host_pipeline_for_draw(self.pipeline as This, || self.in_settled_view(list)) {
             Ok(p) => p,
             Err(why) => {
                 if kind == DISPATCH {
@@ -12594,6 +12629,18 @@ fn host_signature_made(kind: u32, stride: u32) -> Option<ID3D12CommandSignature>
     Some(signature)
 }
 
+/// The view the descriptor at `handle` shows, `live`'s taken one of a staged record included.
+/// (An entry past the heap's end has no record: a list names the null slot there.)
+fn view_at(heap: &crate::descriptor::Heap, live: &crate::descriptor::stage::Live, handle: u64) -> Option<View> {
+    heap.index(handle)?;
+    if let Some(r) = crate::descriptor::staged_record(handle)
+        && let Some(taken) = crate::descriptor::stage::find(&r, live)
+    {
+        return Some(taken.view().clone());
+    }
+    crate::descriptor::view(handle)
+}
+
 /// For the table at `table`, populates `twins` with the entries among the
 /// shader's half places there (`halves`, their dwords, `HostShader::half_views`)
 /// whose view has an unsigned twin (`crate::halves::twin`): (entry, view, twin).
@@ -12608,17 +12655,7 @@ fn half_twins_into(
     twins.clear();
     for &dword in halves {
         let k = dword / 8;
-        let handle = table + u64::from(k) * 32;
-        // (An entry past the heap's end has no record: the list names the null slot.)
-        let view = if heap.index(handle).is_none() {
-            None
-        } else if let Some(r) = crate::descriptor::staged_record(handle)
-            && let Some(taken) = crate::descriptor::stage::find(&r, live)
-        {
-            Some(taken.view().clone())
-        } else {
-            crate::descriptor::view(handle)
-        };
+        let view = view_at(heap, live, table + u64::from(k) * 32);
         if let Some(twin) = crate::halves::looked(view.as_ref())
             && let Some(view) = view
             && !twins.iter().any(|w: &(u32, View, View)| w.0 == k)
@@ -12900,6 +12937,28 @@ fn lasts_of(steady: Option<Steady>) -> Lasts {
     steady.map_or(Lasts::Counts, Steady::lasts)
 }
 
+/// The size of a target's host texture; 0 by 0 without one.
+fn host_size(host: Option<&ID3D12Resource>) -> [u32; 2] {
+    // SAFETY: a live host texture.
+    host.map(|t| unsafe { t.GetDesc() }).map_or([0; 2], |d| [u32::try_from(d.Width).unwrap_or(0), d.Height])
+}
+
+/// Whether a draw not counted by an occlusion query (`queried`) has a depth
+/// target and colour targets of these sizes, at least one, all as large as the
+/// title's view.
+fn fills_view(
+    view: [u32; 2],
+    queried: bool,
+    depth: Option<[u32; 2]>,
+    targets: impl Iterator<Item = [u32; 2]>,
+) -> bool {
+    let mut targets = targets.peekable();
+    !queried
+        && depth == Some(view)
+        && targets.peek().is_some()
+        && targets.all(|size| size == view)
+}
+
 /// One target of a bind that may be the title's G-buffer pass: its title
 /// texture, the host texture that stands for it now, and the format it is
 /// drawn through.
@@ -12908,8 +12967,7 @@ fn gbuffer_target(
     host: Option<&ID3D12Resource>,
     view: Option<&D3D12_RENDER_TARGET_VIEW_DESC>,
 ) -> crate::rr::gbuffer::Target {
-    // SAFETY: a live host texture.
-    let size = host.map(|t| unsafe { t.GetDesc() }).map_or([0; 2], |d| [u32::try_from(d.Width).unwrap_or(0), d.Height]);
+    let size = host_size(host);
     let copy = host.and_then(|_| crate::resource::host_copy(title));
     crate::rr::gbuffer::Target {
         title: title as usize,
@@ -14375,6 +14433,24 @@ mod tests {
         assert_eq!(first_level_format(None), 0);
         let none = gbuffer_target(std::ptr::without_provenance(0x100), None, Some(&flat(0, 0)));
         assert_eq!((none.title, none.host, none.size), (0x100, 0, [0; 2]));
+    }
+
+    #[test]
+    fn a_draw_goes_into_the_view_only_with_every_target_of_its_size() {
+        let view = [2228, 1254];
+        let of = |depth, targets: &[[u32; 2]]| fills_view(view, false, depth, targets.iter().copied());
+        assert!(of(Some(view), &[view]));
+        assert!(of(Some(view), &[view; 6]));
+        assert!(!of(Some(view), &[]), "no colour target");
+        assert!(!of(None, &[view]), "no depth target");
+        // A mirror or probe face, an atlas, a target without a host texture, one of the lower levels.
+        for other in [[1114, 627], [256, 256], [4096, 4096], [2228, 1255], [2227, 1254], [0, 0]] {
+            assert!(!of(Some(other), &[other; 6]), "{other:?}");
+            assert!(!of(Some(view), &[view, other]), "{other:?} beside the view's");
+            assert!(!of(Some(other), &[view]), "a depth target of {other:?}");
+        }
+        assert!(!fills_view(view, true, Some(view), [view].into_iter()), "an occlusion query counts it");
+        assert_eq!(host_size(None), [0; 2]);
     }
 
     #[test]

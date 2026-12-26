@@ -1330,6 +1330,10 @@ pub(crate) struct Read {
     /// As `zeroed`, of those that are [`Taken::Copied`]: recorded as the
     /// title states them, the zeros copied in behind ([`copied_batch`]).
     copied: Vec<usize>,
+    /// The places in `textures` of the entries that take a texture of the
+    /// alias pool's heap into use and wait for nothing: they are given a
+    /// wait once the list has read them as stated ([`wait_for_the_memory`]).
+    begun: Vec<usize>,
     /// The call is on a direct list, the only kind a target can be cleared
     /// on.
     direct: bool,
@@ -1373,6 +1377,7 @@ fn read_with_lazy(count: u32, groups: *const u8, read: &mut Read, after_full: bo
     read.refused = 0;
     read.zeroed.clear();
     read.copied.clear();
+    read.begun.clear();
     #[cfg(feature = "diagnostics")]
     {
         read.widened = 0;
@@ -1430,6 +1435,11 @@ fn read_with_lazy(count: u32, groups: *const u8, read: &mut Read, after_full: bo
                         read.take_buffer_for(r.resource, g, covered, lazy);
                         if read.kept.len() != before {
                             read.candidates.push((before, *r));
+                        } else if let Some(wait) = memory_wait(g)
+                            && alias_waits()
+                            && shares_memory(r.resource)
+                        {
+                            read.keep(wait);
                         }
                     }
                 }
@@ -1633,6 +1643,18 @@ impl Read {
             let desc = unsafe { copy.texture.GetDesc() };
             if let Some(taken) = taken(r.layout, r.flags, desc.Flags, desc.Format.0 as u32, desc.SampleDesc.Count) {
                 note_taken(taken);
+                if !matches!(taken, Taken::Cleared | Taken::Copied) {
+                    note_left(|| Left {
+                        size: [desc.Width as u32, desc.Height, u32::from(desc.DepthOrArraySize)],
+                        mips: u32::from(desc.MipLevels),
+                        samples: desc.SampleDesc.Count,
+                        format: desc.Format.0 as u32,
+                        made: desc.Flags.0 as u32,
+                        taken,
+                        layout: r.layout[1],
+                        sync: r.sync[1],
+                    });
+                }
                 let list = match taken {
                     Taken::Cleared => Some(&mut self.zeroed),
                     Taken::Copied => Some(&mut self.copied),
@@ -1641,6 +1663,14 @@ impl Read {
                 zeros = list.is_some();
                 list.into_iter().for_each(|list| list.push(self.textures.len()));
             }
+        }
+        if before.0 == LAYOUT_UNDEFINED
+            && after.0 != LAYOUT_UNDEFINED
+            && before.2 == SYNC_NONE
+            && copy.pooled()
+            && alias_waits()
+        {
+            self.begun.push(self.textures.len());
         }
         let rar_ok = self.lazy
             && !depth_unordered
@@ -2873,6 +2903,45 @@ pub(crate) fn record_buffer_barrier(
     record_with_buffers(list7, &[], &[barrier], &[]);
 }
 
+/// The barrier ahead of the layer's own copy out of `resource`, for [`around_copy_reads`].
+pub(crate) fn before_copy_read(resource: &ID3D12Resource) -> BufferBarrier {
+    buffer_barrier(resource, Global { sync: [SYNC_ALL, SYNC_COPY], access: [ACCESS_COMMON, ACCESS_COPY_SOURCE] })
+}
+
+/// The global barriers ahead of a copy out of memory that shaders and copies may have written, and
+/// behind it. The first names those accesses: with any access to any ([`Wait::CopyBefore`]) an
+/// NVIDIA card copied before the shader had written.
+static AROUND_COPY_READS: [Global; 2] = [
+    Global { sync: [SYNC_ALL, SYNC_COPY], access: [ACCESS_UNORDERED_ACCESS | ACCESS_COPY_DEST, ACCESS_COPY_SOURCE] },
+    Global { sync: [SYNC_COPY, SYNC_ALL], access: [ACCESS_COPY_SOURCE, ACCESS_COMMON] },
+];
+
+/// Records `copies`, the layer's own copies out of buffers, on `list`, one of the layer's own
+/// lists: behind whatever wrote the buffers of `before` ([`before_copy_read`]) and ahead of
+/// whatever writes them next. With `all`, behind and ahead of what is done to any memory: for
+/// buffers that may share theirs. It takes more than a UAV barrier: that orders accesses through
+/// unordered access views alone, and a copy's read is none.
+pub(crate) fn around_copy_reads(
+    list: &ID3D12GraphicsCommandList,
+    before: &mut [BufferBarrier],
+    all: bool,
+    copies: impl FnOnce(),
+) {
+    let list7 = match list.cast::<ID3D12GraphicsCommandList7>() {
+        Ok(list7) => list7,
+        Err(e) => crate::host::fail(format_args!("a host list is no ID3D12GraphicsCommandList7 ({e})")),
+    };
+    let [ahead, behind] = AROUND_COPY_READS.each_ref().map(|g| if all { std::slice::from_ref(g) } else { &[] });
+    record_with_buffers(&list7, ahead, before, &[]);
+    copies();
+    // The way back: the same buffers, each scope and access the other way round.
+    for b in before.iter_mut() {
+        std::mem::swap(&mut b.SyncBefore, &mut b.SyncAfter);
+        std::mem::swap(&mut b.AccessBefore, &mut b.AccessAfter);
+    }
+    record_with_buffers(&list7, behind, before, &[]);
+}
+
 /// Before [`HostList::card_constants_at_padded`] copies from `shadow.buffer`
 /// under `LARP_LAZY_BARRIERS=1`: orders prior UAV writes to `shadow.buffer`
 /// before `SYNC_COPY` using an Enhanced Barrier, or elides the barrier when no
@@ -3952,7 +4021,7 @@ fn copy_buffers_with(
     }
 }
 
-type BufferBarrier = windows::Win32::Graphics::Direct3D12::D3D12_BUFFER_BARRIER;
+pub(crate) type BufferBarrier = windows::Win32::Graphics::Direct3D12::D3D12_BUFFER_BARRIER;
 
 /// Order a complete set of host buffers, retaining the global wait for
 /// unknown targets, unsupported scopes and the opt-out.
@@ -4722,6 +4791,10 @@ pub(crate) fn title_groups(list: &HostList, count: u32, groups: *const u8) -> bo
         #[cfg(feature = "diagnostics")]
         stated(list, read);
         list.stated_batch(&read.copies, &mut read.textures, &read.says, &mut read.repairs);
+        // (Behind the line above: the list goes by what the title states.)
+        for &i in &read.begun {
+            wait_for_the_memory(&mut read.textures[i]);
+        }
         elide_rar_textures(read, list.after_full_barrier.load(std::sync::atomic::Ordering::Relaxed));
         // Insert backwards so the original batch indices remain valid.
         for (at, bridge) in read.repairs.drain(..).rev() {
@@ -5126,6 +5199,63 @@ fn note_taken(taken: Taken) {
     }
 }
 
+/// A pooled texture taken into use with what shares its memory still in it,
+/// as [`note_left`] names it: two of one shape and use are the same one, as
+/// the title lays its pool out anew each time its picture's size changes.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+struct Left {
+    /// Width, height, and slices or depth.
+    size: [u32; 3],
+    mips: u32,
+    samples: u32,
+    /// The host texture's format and resource flags, by D3D12's numbers.
+    format: u32,
+    made: u32,
+    taken: Taken,
+    /// Its first use: the layout it is taken into, and the stages.
+    layout: u32,
+    sync: u32,
+}
+
+/// The most different textures [`note_left`] names.
+const LEFT_NAMED: usize = 64;
+
+/// Adds `left` to those `named`: whether it is a new one, and there is room.
+fn left_new(named: &mut Vec<Left>, left: Left) -> bool {
+    let new = named.len() < LEFT_NAMED && !named.contains(&left);
+    if new {
+        named.push(left);
+    }
+    new
+}
+
+/// Names, at the debug level, the first [`LEFT_NAMED`] different textures
+/// that [`note_taken`] counts as left as they are: old texels in a picture
+/// are then looked for in these. With the level off, or all of them named,
+/// it costs a load; else a search of a short list, about 30 times a frame.
+fn note_left(left: impl FnOnce() -> Left) {
+    use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+    static ALL: AtomicBool = AtomicBool::new(false);
+    static NAMED: std::sync::Mutex<Vec<Left>> = std::sync::Mutex::new(Vec::new());
+    if ALL.load(Relaxed) || !tracing::enabled!(tracing::Level::DEBUG) {
+        return;
+    }
+    let left = left();
+    let mut named = NAMED.lock().unwrap_or_else(|e| e.into_inner());
+    if !left_new(&mut named, left) {
+        return;
+    }
+    ALL.store(named.len() == LEFT_NAMED, Relaxed);
+    let number = named.len();
+    drop(named);
+    let Left { size: [width, height, slices], mips, samples, format, made, taken, layout, sync } = left;
+    tracing::debug!(
+        "alias pool: left holding what shares its memory, {number} of at most {LEFT_NAMED}: {width}x{height}x{slices}, \
+         {mips} mips, {samples} samples, format {format}, flags {made:#x}, {taken:?}, first used in layout {layout} by \
+         stages {sync:#x}"
+    );
+}
+
 /// A typeless format (`DXGI_FORMAT_*_TYPELESS`), in which neither a render
 /// target view nor a shader resource view can be made.
 pub(crate) fn typeless(format: u32) -> bool {
@@ -5320,10 +5450,64 @@ fn copied_batch(
     }
 }
 
-/// A picked entry that waits for nothing (the title waits for the memory's
-/// last use elsewhere, or not at all) waits for everything ahead of it:
-/// the zeros are a write the title does not know of, and must not run
-/// before the member that had the memory is done with it.
+/// Whether what begins in the memory the alias pool's members share waits
+/// for what had it (`LARP_ALIAS_WAITS`, on unless switched off).
+fn alias_waits() -> bool {
+    static ON: std::sync::LazyLock<bool> =
+        std::sync::LazyLock::new(|| larp_core::switch::asked("LARP_ALIAS_WAITS").unwrap_or(true));
+    *ON
+}
+
+/// Whether the title's buffer `resource` lies in the alias pool while the
+/// pool's members share memory (`crate::poolheap`). Asked only for an entry
+/// with SYNC_NONE on a side ([`memory_wait`]).
+fn shares_memory(resource: usize) -> bool {
+    #[cfg(test)]
+    if let Some(shared) = SHARES_MEMORY.get() {
+        return shared == resource;
+    }
+    let object = resource as crate::object::This;
+    crate::cardmem::share_pool()
+        && resource.is_multiple_of(align_of::<usize>())
+        && crate::resource::is_resource(object)
+        && crate::resource::buffer_bytes(object)
+            .is_some_and(|(at, _)| crate::regions::pool_range_of(at as usize).is_some())
+}
+
+#[cfg(test)]
+thread_local! {
+    /// The one buffer [`shares_memory`] is true of, for tests with no pool.
+    static SHARES_MEMORY: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
+}
+
+/// The global barrier that stands for a buffer entry with SYNC_NONE on one
+/// side, where the buffer shares its memory ([`shares_memory`]). NONE says
+/// that nothing used the buffer before, or uses it after; other members of
+/// the pool do use its memory, and Direct3D orders them only by a barrier.
+/// A buffer that begins waits for everything ahead of it: the memory may
+/// have been any member's. One that ends hands on what was written to it; a
+/// read leaves nothing to hand on, and what begins there waits for it.
+/// `None` for an entry with no such side, and one that needs no wait.
+fn memory_wait(g: Global) -> Option<Global> {
+    // Half of a split barrier: a global one has no halves.
+    let whole = |i: usize| if g.sync[i] == SYNC_SPLIT { (SYNC_ALL, ACCESS_COMMON) } else { (g.sync[i], g.access[i]) };
+    match g.sync {
+        [SYNC_NONE, SYNC_NONE] => None,
+        [SYNC_NONE, _] => Some(Global { sync: [SYNC_ALL, whole(1).0], access: [ACCESS_COMMON; 2] }),
+        [_, SYNC_NONE] => {
+            let (sync, access) = whole(0);
+            (access == ACCESS_COMMON || access & BUFFER_WRITES != 0)
+                .then_some(Global { sync: [sync, SYNC_ALL], access: [access, ACCESS_COMMON] })
+        }
+        _ => None,
+    }
+}
+
+/// An entry that takes a pooled texture into use and waits for nothing (the
+/// title waits for the memory's last use elsewhere, or not at all) waits for
+/// everything ahead of it: neither its first writes nor the zeros it is
+/// given ([`zero_textures`]) may run before the member that had the memory
+/// is done with it.
 fn wait_for_the_memory(entry: &mut Texture) {
     if entry.sync[0] == SYNC_NONE {
         entry.sync[0] = SYNC_ALL;
@@ -8252,6 +8436,39 @@ mod tests {
         assert_eq!((SYNC_RENDER_TARGET, ACCESS_RENDER_TARGET), (0x40, 0x8));
     }
 
+    /// A texture left as it is is named once for each shape and use, and no
+    /// more than [`LEFT_NAMED`] are.
+    #[test]
+    fn a_texture_left_as_it_is_is_named_once_and_so_are_only_so_many() {
+        let left = Left {
+            size: [1664, 936, 1],
+            mips: 1,
+            samples: 1,
+            format: 28,
+            made: 1,
+            taken: Taken::Written,
+            layout: LAYOUT_RENDER_TARGET,
+            sync: SYNC_RENDER_TARGET,
+        };
+        let mut named = Vec::new();
+        assert!(left_new(&mut named, left));
+        assert!(!left_new(&mut named, left), "named already");
+        for other in [
+            Left { size: [1664, 936, 2], ..left },
+            Left { format: 29, ..left },
+            Left { taken: Taken::Kept, ..left },
+            Left { layout: LAYOUT_COPY_DEST, ..left },
+        ] {
+            assert!(left_new(&mut named, other), "{other:?}");
+        }
+        for width in 1.. {
+            if !left_new(&mut named, Left { size: [width, 1, 1], ..left }) {
+                break;
+            }
+        }
+        assert_eq!(named.len(), LEFT_NAMED);
+    }
+
     /// Which pooled textures are made with the render target flag added:
     /// those with unordered access and nothing else the flag would change
     /// the clear route for ([`clearable_with`]).
@@ -8476,6 +8693,14 @@ mod tests {
         let whole = [(WHOLE, LAYOUT_RENDER_TARGET), (WHOLE, LAYOUT_GENERIC_READ), mip_one];
         assert_eq!(of(&whole, 0), Some(LAYOUT_GENERIC_READ), "the last that covers it");
         assert_eq!(of(&whole, 12), None, "no such subresource");
+    }
+
+    #[test]
+    fn the_global_pair_around_a_copys_read_is_taken_by_the_host() {
+        for g in AROUND_COPY_READS {
+            assert!(g.global_takes() && g.known(), "{g:?}");
+        }
+        assert_eq!(AROUND_COPY_READS[0].access[0], ACCESS_UNORDERED_ACCESS | ACCESS_COPY_DEST, "not any access");
     }
 
     /// The pair around a compute read is one D3D12 takes as global
@@ -9111,6 +9336,105 @@ mod tests {
         assert_eq!(scratch.first.capacity(), first_capacity);
         assert_eq!(scratch.then.capacity(), then_capacity);
     }
+    /// A buffer of shared memory that begins waits for all there was, and one
+    /// that was written hands it on as it ends. Reads end without a wait, and
+    /// an entry with a stage on both sides is not touched.
+    #[test]
+    fn a_buffer_that_begins_or_ends_in_shared_memory_leaves_a_wait() {
+        const UAV: u32 = ACCESS_UNORDERED_ACCESS;
+        const READ: u32 = ACCESS_SHADER_RESOURCE;
+        const CS: u32 = SYNC_COMPUTE_SHADING;
+        const NO: u32 = ACCESS_NO_ACCESS;
+        let any = [ACCESS_COMMON; 2];
+        for (sync, access, wait) in [
+            ([SYNC_NONE, CS], [NO, UAV], Some(([SYNC_ALL, CS], any))),
+            ([SYNC_NONE, CS], [NO, READ], Some(([SYNC_ALL, CS], any))),
+            ([SYNC_NONE, SYNC_SPLIT], [NO, UAV], Some(([SYNC_ALL, SYNC_ALL], any))),
+            ([CS, SYNC_NONE], [UAV, NO], Some(([CS, SYNC_ALL], [UAV, ACCESS_COMMON]))),
+            ([SYNC_COPY, SYNC_NONE], [ACCESS_COPY_DEST, NO], Some(([SYNC_COPY, SYNC_ALL], [ACCESS_COPY_DEST, ACCESS_COMMON]))),
+            ([SYNC_ALL, SYNC_NONE], [ACCESS_COMMON, NO], Some(([SYNC_ALL, SYNC_ALL], any))),
+            ([SYNC_SPLIT, SYNC_NONE], [READ, NO], Some(([SYNC_ALL, SYNC_ALL], any))),
+            ([CS, SYNC_NONE], [READ, NO], None),
+            ([SYNC_NONE, SYNC_NONE], [NO, NO], None),
+            ([CS, SYNC_COPY], [UAV, ACCESS_COPY_SOURCE], None),
+        ] {
+            let expected = wait.map(|(sync, access)| Global { sync, access });
+            assert_eq!(memory_wait(Global { sync, access }), expected, "{sync:x?} {access:x?}");
+        }
+    }
+
+    fn call(list: &crate::host::HostList, kind: u32, count: usize, records: *const u8) {
+        let group = Group { kind, count: count as u32, records };
+        title_groups(list, 1, std::ptr::from_ref(&group).cast());
+    }
+
+    /// The title's call through to the host's list: the wait of a buffer in
+    /// shared memory is recorded, that of any other is dropped as before.
+    #[test]
+    fn the_waits_of_a_buffer_in_shared_memory_reach_the_host() {
+        use crate::host::pix_test_support::MockListPixOp;
+        use windows::core::Interface;
+        let [shared, own] = [(); 2].map(|()| crate::resource::copyback_tests::title_buffer());
+        SHARES_MEMORY.set(Some(shared.as_raw() as usize));
+        const CS: u32 = SYNC_COMPUTE_SHADING;
+        let record = |of: &ID3D12Resource, sync, access| BufferRecord {
+            sync,
+            access,
+            resource: of.as_raw() as usize,
+            offset: 0,
+            size: u64::MAX,
+        };
+        let end = ([CS, SYNC_NONE], [ACCESS_UNORDERED_ACCESS, ACCESS_NO_ACCESS]);
+        let begin = ([SYNC_NONE, CS], [ACCESS_NO_ACCESS, ACCESS_UNORDERED_ACCESS]);
+        for (of, (sync, access), expected) in [
+            (&shared, end, Some(Global { sync: [CS, SYNC_ALL], access: [ACCESS_UNORDERED_ACCESS, ACCESS_COMMON] })),
+            (&shared, begin, Some(Global { sync: [SYNC_ALL, CS], access: [ACCESS_COMMON; 2] })),
+            (&own, end, None),
+            (&own, begin, None),
+        ] {
+            let (list, log) = crate::host::pix_test_support::mock_host_list();
+            call(&list, GROUP_BUFFER, 1, std::ptr::from_ref(&record(of, sync, access)).cast());
+            let recorded = log.ops.lock().unwrap().clone();
+            assert_eq!(recorded, expected.map(MockListPixOp::Global).into_iter().collect::<Vec<_>>(), "{sync:x?}");
+            log.assert_no_failures();
+        }
+        SHARES_MEMORY.set(None);
+    }
+
+    /// A pooled texture taken into use with no wait waits for all there was,
+    /// whatever it is taken into use for; the list still has the title's own
+    /// NONE, by which it starts a new submission. Nothing else is widened.
+    #[test]
+    fn a_pooled_texture_that_begins_waits_for_what_had_its_memory() {
+        use crate::resource::copyback_tests::{host_texture, pooled_host_texture, title_texture_hosted_by};
+        use windows::core::Interface;
+        const RT: u32 = SYNC_RENDER_TARGET;
+        let entry = |layout: [u32; 2], sync: [u32; 2], access: [u32; 2]| (layout, sync, access);
+        let begins = |sync| {
+            entry([LAYOUT_UNDEFINED, LAYOUT_RENDER_TARGET], [sync, RT], [ACCESS_NO_ACCESS, ACCESS_RENDER_TARGET])
+        };
+        let ends = entry([LAYOUT_RENDER_TARGET, LAYOUT_UNDEFINED], [RT, SYNC_NONE], [ACCESS_RENDER_TARGET, ACCESS_NO_ACCESS]);
+        for (pooled, (layout, sync, access), waits, none) in [
+            (true, begins(SYNC_NONE), SYNC_ALL, true),
+            (true, begins(SYNC_COMPUTE_SHADING), SYNC_COMPUTE_SHADING, false),
+            (false, begins(SYNC_NONE), SYNC_NONE, true),
+            (true, ends, RT, false),
+        ] {
+            let copy = if pooled { pooled_host_texture() } else { host_texture() };
+            let title = title_texture_hosted_by(std::sync::Arc::clone(&copy));
+            let (mut list, log) = crate::host::pix_test_support::mock_host_list();
+            // (No look at the host's own description of the texture.)
+            list.is_direct = false;
+            let record = TextureRecord { sync, access, layout, resource: title.as_raw() as usize, sub: WHOLE, flags: 0, _pad: 0 };
+            call(&list, GROUP_TEXTURE, 1, std::ptr::from_ref(&record).cast());
+            let recorded = log.texture_syncs.lock().unwrap().clone();
+            assert_eq!(recorded, [[waits, sync[1]]], "pooled {pooled}, {sync:x?}");
+            let stated = crate::host::pix_test_support::stated_nones(&list);
+            assert_eq!(stated.iter().map(|n| n[0]).collect::<Vec<_>>(), [none], "pooled {pooled}, {sync:x?}");
+            log.assert_no_failures();
+        }
+    }
+
     /// Zeros wait for the memory's last use where the title's entry waits
     /// for nothing; a wait the title states stays as it is.
     #[test]

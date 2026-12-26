@@ -72,6 +72,22 @@ pub(crate) fn is_windows_rdna3() -> bool {
     WINDOWS_RDNA3.load(Ordering::Relaxed)
 }
 
+/// Whether the host card is a Radeon RX 6000 or 7000 one ([`is_radeon_6000_or_7000`]) on AMD's
+/// Windows driver: stored and read as [`WINDOWS_RDNA3`] is.
+static WINDOWS_RX_6000_7000: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// [`WINDOWS_RX_6000_7000`]: false before the device is made and on any other card.
+pub(crate) fn is_windows_rx_6000_or_7000() -> bool {
+    WINDOWS_RX_6000_7000.load(Ordering::Relaxed)
+}
+
+/// Whether an adapter is a card of the RX 6000 or 7000 family, desktop or mobile. The chips inside
+/// processors are left out whatever [`is_windows_rdna3`] says of them: they have no memory of
+/// their own that could run short.
+fn is_radeon_6000_or_7000(vendor: u32, device_id: u32) -> bool {
+    vendor == 0x1002 && (is_rx_6000(device_id) || is_rdna3_device(vendor, device_id))
+}
+
 /// The Radeon RX 7600M XT: Navi 33 (RDNA 3), with a device id among those of Navi 23, the
 /// RX 6600 cards ([`is_rx_6000`]). Triv89 of larp-amd found it.
 const RX_7600M_XT: u32 = 0x73f0;
@@ -1899,6 +1915,7 @@ impl Spans {
     }
 }
 
+mod card_results;
 mod copy_stream;
 mod scopes;
 
@@ -2382,6 +2399,17 @@ mod oversized_generation_tests {
         assert_eq!(fitting_size(OFFERED, (2560, 1440)), Some((2560, 1440)));
         // A wide client takes the widest that fits, by pixels.
         assert_eq!(fitting_size(OFFERED, (5120, 1440)), Some((5120, 1440)));
+    }
+
+    #[test]
+    fn a_16_by_10_size_is_named_for_a_window_of_that_shape_alone() {
+        let offered: Vec<(u32, u32)> = OFFERED.iter().copied().chain([(2560, 1600), (1920, 1200), (1280, 800)]).collect();
+        // Framed windows on 16:9 screens: 1920x1200 fits the first and has
+        // more pixels than 1920x1080.
+        assert_eq!(fitting_size(&offered, (2560, 1377)), Some((1920, 1080)));
+        assert_eq!(fitting_size(&offered, (3840, 2097)), Some((3440, 1440)));
+        assert_eq!(fitting_size(&offered, (2560, 1600)), Some((2560, 1600)));
+        assert_eq!(fitting_size(&offered, (1920, 1200)), Some((1920, 1200)));
     }
 
     #[test]
@@ -5297,6 +5325,9 @@ fn card_memory_line([own, shared]: [[u64; 4]; 2]) -> String {
 /// creation call for each. They are counted when the creation is made, not
 /// when the wait ends: a wait that ran out of its budget ends in one line
 /// and its creation may be counted in a later one, beside no ended wait.
+/// Last, where there are any, the draws left out in the stretch while their
+/// pipeline was being made, and the longest time an object was missing for
+/// that, of those whose pipeline was made in the stretch.
 fn pipelines_line(s: crate::pipeline::SinceReport) -> Option<String> {
     (s != crate::pipeline::SinceReport::default()).then(|| {
         let mut line = format!(
@@ -5323,6 +5354,12 @@ fn pipelines_line(s: crate::pipeline::SinceReport) -> Option<String> {
                 s.in_play_from_blob_us as f64 / 1e3,
                 s.in_play_compiled,
                 s.in_play_compiled_us as f64 / 1e3,
+            ));
+        }
+        if s.left_out > 0 || s.missing_ms > 0 {
+            line.push_str(&format!(
+                "; {} draws left out while their pipeline was made, an object missing for up to {} ms",
+                s.left_out, s.missing_ms,
             ));
         }
         line
@@ -8237,6 +8274,10 @@ fn create() -> windows::core::Result<Host> {
             !on_wine() && desc.as_ref().is_some_and(|d| takes_rdna3_repairs(d.VendorId, d.DeviceId)),
             Ordering::Relaxed,
         );
+        WINDOWS_RX_6000_7000.store(
+            !on_wine() && desc.as_ref().is_some_and(|d| is_radeon_6000_or_7000(d.VendorId, d.DeviceId)),
+            Ordering::Relaxed,
+        );
         INTEL_BATTLEMAGE.store(
             !on_wine() && desc.as_ref().is_some_and(|d| is_battlemage_device(d.VendorId, d.DeviceId)),
             Ordering::Relaxed,
@@ -8569,7 +8610,7 @@ fn say_card(adapter: Option<&IDXGIAdapter3>) {
     // SAFETY: plain queries of a live adapter that fill our structures.
     let line = adapter.and_then(|adapter| unsafe {
         let desc = crate::adapter_ids::desc(adapter).ok()?;
-        crate::heaps::set_geometry_memory(desc.DedicatedVideoMemory as u64);
+        crate::heaps::set_card_memory(desc.DedicatedVideoMemory as u64);
         let end = desc.Description.iter().position(|&c| c == 0).unwrap_or(desc.Description.len());
         let name = String::from_utf16_lossy(&desc.Description[..end]);
         let driver = adapter.CheckInterfaceSupport(&IDXGIDevice::IID).ok().map(|v| v as u64);
@@ -13968,9 +14009,9 @@ struct CardWork {
     fetched: Option<(ID3D12Resource, usize, u64)>,
     /// Last time (ms) when `fetched` was allocated or used.
     fetched_used_ms: u64,
-    /// The dwords of `differs` taken by plans whose results were not read
-    /// yet.
-    taken: u32,
+    /// Which dwords of `differs` are taken by plans whose results were not
+    /// read yet.
+    results: card_results::Results,
     /// Plans made and not done with (`Host::card_done`).
     out: u32,
     /// The fetch inside flights ([`inflight_fetch`]), if it is on and was
@@ -14027,7 +14068,7 @@ struct CardWorkOutstanding {
 impl CardWorkOutstanding {
     fn of(work: &CardWork) -> Self {
         Self {
-            taken: work.taken,
+            taken: work.results.taken(),
             out: work.out,
             inflight_pending: work
                 .inflight
@@ -14527,6 +14568,9 @@ struct CardPlan {
     /// The lists of ours the plan recorded (whether the compare, the
     /// list), given back by `Host::card_done`.
     lists: Vec<(bool, Prelude)>,
+    /// Its number in [`CardWork`]`::results`, given back there too; 0 if it
+    /// compares nothing.
+    results: u64,
     /// With [`late`], the number of this plan's send of changed ranges
     /// (`QUEUE_ORDER`); else 0.
     sent_as: u64,
@@ -17867,6 +17911,9 @@ struct Line {
     /// With [`late`]: the bottom-of-pipe writes of the flights being
     /// landed (taken out of `line`, not done yet), for [`late_met`].
     in_hand: Vec<(usize, crate::queue::Written, usize)>,
+    /// The last card plan landed (`CardPlan::results`): its results and
+    /// those of the ones before it are given back.
+    results_landed: u64,
 }
 
 // Bottom-of-pipe writes still in flight or being landed (labels, fence
@@ -17891,6 +17938,7 @@ impl Line {
             poke: false,
             landed: Vec::new(),
             in_hand: Vec::new(),
+            results_landed: 0,
         }
     }
 
@@ -17900,6 +17948,17 @@ impl Line {
         }
         self.line.push(Late::Signal(crate::fence::FenceRef::retain(fence), value));
         true
+    }
+
+    /// Whether the card plans up to `oldest` are done with, or not in the
+    /// air. Those in a batch being landed own their results until it is done
+    /// (`settling`); by then the next batch may be taken, so the number of
+    /// the last one landed is asked first.
+    fn results_are_back(&self, oldest: u64) -> bool {
+        let holds = |plan: &CardPlan| (1..=oldest).contains(&plan.results);
+        self.results_landed >= oldest
+            || !self.settling
+                && !self.line.iter().any(|item| matches!(item, Late::Run(f) if f.card.as_ref().is_some_and(holds)))
     }
 
     /// Take the line for a fatal removal report; keep late signals queued until exit.
@@ -17971,9 +18030,10 @@ const WHY_RUN: usize = 7;
 const WHY_MOST: usize = 8;
 const WHY_REBIND: usize = 9;
 const WHY_FENCE: usize = 10;
+const WHY_RESULTS: usize = 11;
 
 /// Since the last frame-rate line: submissions sent without a wait;
-/// settles; settles by reason ([`WHY_SYNC`]..; 11 unused);
+/// settles; settles by reason ([`WHY_SYNC`] to [`WHY_RESULTS`]);
 /// microseconds settles waited for the card; value waits met by a flight's
 /// bottom-of-pipe write; fence signals set behind flights.
 /// Then: the settles for title memory read, by what read it (a buffer
@@ -17982,7 +18042,7 @@ static LATE_STATS: [std::sync::atomic::AtomicU64; 18] = [const { std::sync::atom
 
 /// Since the last frame-rate line: the microseconds settles waited for the
 /// card, by why they settled (the `WHY_` places).
-static LATE_WAITED: [std::sync::atomic::AtomicU64; 11] = [const { std::sync::atomic::AtomicU64::new(0) }; 11];
+static LATE_WAITED: [std::sync::atomic::AtomicU64; 12] = [const { std::sync::atomic::AtomicU64::new(0) }; 12];
 
 /// Diagnostics, since the last frame-rate line: the settles for title
 /// memory read with the relay: settles, flights in the air
@@ -19739,7 +19799,7 @@ fn relay_wait(why: usize, done: impl Fn(&Line) -> bool) {
     SubmissionPrep::waited(waited);
     let us = waited.as_micros() as u64;
     LATE_STATS[12].fetch_add(us, Ordering::Relaxed);
-    LATE_WAITED[why.min(10)].fetch_add(us, Ordering::Relaxed);
+    LATE_WAITED[why.min(WHY_RESULTS)].fetch_add(us, Ordering::Relaxed);
     SUBMISSION_US[1].fetch_add(us, Ordering::Relaxed);
 }
 
@@ -20101,7 +20161,7 @@ fn late_line(frames: f64) {
         "submissions sent ahead per frame: {:.1} in {:.1} settles, {:.1} ms waiting for the card in them; \
          settled for: a synchronous submission or present {:.1}, a wait for a memory value {:.1}, \
          title memory changed under shader writes {:.1}, title memory read {:.1} (by a buffer copy {:.1}, a fill of upload memory {:.1}, \
-         another copy {:.1}), a step of ours {:.1}, lists in the air {:.1}, \
+         another copy {:.1}), a step of ours {:.1}, lists in the air {:.1}, room for compares' results {:.1}, \
          a blocking fence wait {:.1}, view slots of a replaced alias pool {:.1}, pending buffer rebinds {:.1}; \
          {:.1} waits for memory values met by a flight's bottom-of-pipe write, {:.1} fence signals set behind flights",
         s[0],
@@ -20116,6 +20176,7 @@ fn late_line(frames: f64) {
         s[17],
         s[WHY_RUN],
         s[WHY_MOST],
+        s[WHY_RESULTS],
         s[WHY_FENCE],
         s[WHY_POOL],
         s[WHY_REBIND],
@@ -20142,7 +20203,8 @@ fn late_line(frames: f64) {
         tracing::debug!(
             "of the waiting for the card in settles, per frame, by what settled: a synchronous submission or present {:.1} ms, \
              a wait for a memory value {:.1}, title memory changed under shader writes {:.1}, \
-             title memory read {:.1}, a step of ours {:.1}, lists in the air {:.1}, a blocking fence wait {:.1}, \
+             title memory read {:.1}, a step of ours {:.1}, lists in the air {:.1}, room for compares' results {:.1}, \
+             a blocking fence wait {:.1}, \
              view slots of a replaced alias pool {:.1} ms, pending buffer rebinds {:.1} ms",
             w[WHY_SYNC],
             w[WHY_VALUE],
@@ -20150,6 +20212,7 @@ fn late_line(frames: f64) {
             w[WHY_READ],
             w[WHY_RUN],
             w[WHY_MOST],
+            w[WHY_RESULTS],
             w[WHY_FENCE],
             w[WHY_POOL],
             w[WHY_REBIND],
@@ -22346,9 +22409,7 @@ impl Host {
         }
         let code = code.ok_or_else(windows::core::Error::empty)?;
         let list = || self.own_pair().ok_or_else(windows::core::Error::empty);
-        // A megabyte of results: 262,144 pieces, 16 GB of declared ranges
-        // in one submission.
-        const RESULTS: u64 = 1 << 20;
+        const RESULTS: u64 = card_results::BYTES;
         let (differs, data) = self.shared_buffer(Pool::ReadBack, RESULTS).ok_or_else(windows::core::Error::empty)?;
         name(&differs, || "card compare results".into());
         let root = card_compare_root_signature(&self.device)?;
@@ -22372,7 +22433,7 @@ impl Host {
                 differs: (differs, data as usize, RESULTS),
                 fetched: None,
                 fetched_used_ms: 0,
-                taken: 0,
+                results: card_results::Results::new((RESULTS / 4) as u32, card_results::MOST_OF_A_PLAN),
                 out: 0,
                 inflight: if inflight_fetch() { self.make_card_inflight(RESULTS) } else { None },
             })
@@ -22748,13 +22809,15 @@ impl Host {
             check: None,
             _synced: synced,
             lists: used,
+            results: 0,
             sent_as,
             inflight: false,
             inflight_landed: 0,
         };
         // Each byte once, as the copy-back joins the declared ranges. The
-        // results go behind those of plans still in the air.
-        let mut at = work.taken;
+        // results go where no plan still in the air has its own.
+        let (place, end) = work.results.room();
+        let mut at = place;
         let mut compares = Vec::new();
         for (shadow, ranges) in &declared {
             let floor = compares.len();
@@ -22773,7 +22836,7 @@ impl Host {
                     continue;
                 };
                 let result = twin.then(|| plan_pieces(&mut compares, floor, plan.ranges.len(),
-                    span.skew, span.first, span.pieces, &mut at, work.differs.2 / 4)).flatten();
+                    span.skew, span.first, span.pieces, &mut at, u64::from(end))).flatten();
                 plan.ranges.push(CardRange {
                     shadow: shadow.clone(),
                     declared: (from, to),
@@ -22783,7 +22846,7 @@ impl Host {
                 });
             }
         }
-        work.taken = at;
+        plan.results = work.results.take(at - place);
         if !compares.is_empty() {
             let kind = _runs.last().map_or(crate::allocators::DIRECT, |list| list.list_kind());
             let Some(check) = work.check[kind].pop().or_else(|| self.own_pair_for(kind)) else {
@@ -22874,29 +22937,31 @@ impl Host {
         Some(plan)
     }
 
-    /// With [`late`]: whether the compare's result area is half taken by
-    /// plans in the air. It starts from the beginning only when no plan is
-    /// out, so the caller lets the flights land first.
-    fn card_results_low(&self) -> bool {
-        CARD_WORK
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .as_ref()
-            .is_some_and(|work| u64::from(work.taken) * 8 > work.differs.2)
+    /// With [`late`]: the plan whose flight has to land before the results
+    /// of the largest plan surely fit; `None` if they do now.
+    fn card_results_short(&self) -> Option<u64> {
+        CARD_WORK.lock().unwrap_or_else(|e| e.into_inner()).as_ref()?.results.short()
     }
 
-    // card_done resets the compare area after the last outstanding plan.
-    // A batch taken by relay_land still owns its slots until settling ends.
-    fn wait_card_results() {
-        relay_wait(WHY_MOST, |line| {
-            !line.settling && !line.line.iter().any(|l| matches!(l, Late::Run(f) if f.card.is_some()))
+    /// Waits until the flight of plan `oldest` and those ahead of it have
+    /// landed, if they are in the air: not for the later ones, which are the
+    /// card's work meanwhile.
+    fn wait_card_results(oldest: u64) {
+        let waiting = std::time::Instant::now();
+        relay_wait(WHY_RESULTS, |line| line.results_are_back(oldest));
+        static SAID: std::sync::Once = std::sync::Once::new();
+        SAID.call_once(|| {
+            tracing::info!(
+                "card copies: the results of the compares in the air left no room for the largest submission; waited \
+                 {:.1} ms for the oldest ones to land (said once)",
+                waiting.elapsed().as_secs_f64() * 1000.0
+            );
         });
     }
 
     /// The plan's submission has run and its results were read
-    /// ([`Host::card_back`]): its lists are free for the next plan. Called
-    /// when nothing of ours is on the card, so the compare's results start
-    /// from the beginning again.
+    /// ([`Host::card_back`]): its lists and the place of its results are free
+    /// for the next plan.
     fn card_done(&self, plan: CardPlan) {
         let mut work = CARD_WORK.lock().unwrap_or_else(|e| e.into_inner());
         let Some(work) = work.as_mut() else {
@@ -22913,11 +22978,7 @@ impl Host {
             }
         }
         work.out = work.out.saturating_sub(1);
-        // With the relay other plans may be on the card, their results
-        // not read yet: the area starts again only when none is out.
-        if !late() || work.out == 0 {
-            work.taken = 0;
-        }
+        work.results.give_back(plan.results);
     }
 
     /// The relay's own list, fence, event for [`Host::relay_card_back`].
@@ -23434,6 +23495,7 @@ impl Host {
         }
         // In the order given: what tells the title the card is done.
         let mut last = 0;
+        let mut results = 0;
         let mut landed = Vec::new();
         for item in items {
             match item {
@@ -23441,6 +23503,7 @@ impl Host {
                     last = flight.number;
                     land_lists(&flight.lists, &flight.order, &mut flight.layers, flight.queue, flight.sent_at);
                     if let Some(card) = flight.card {
+                        results = card.results.max(results);
                         self.card_done(card);
                     }
                     landed.push((flight.lists, flight.order));
@@ -23466,8 +23529,10 @@ impl Host {
                 poke,
                 landed: kept,
                 in_hand,
+                results_landed,
                 ..
             } = &mut *line;
+            *results_landed = results.max(*results_landed);
             if !landed.is_empty() {
                 let at = std::time::Instant::now();
                 kept.extend(landed.into_iter().map(|(lists, order)| (at, lists, order)));
@@ -24284,8 +24349,8 @@ impl Host {
         // Absorb existing result pressure before taking a turn, so a
         // present or synchronous send can proceed. Recheck inside each
         // group because another submitter can claim space in between.
-        if self.card_results_low() {
-            Self::wait_card_results();
+        if let Some(oldest) = self.card_results_short() {
+            Self::wait_card_results(oldest);
         }
         let mut submitted = {
             let _zone = crate::submitzones::enter(crate::submitzones::Place::Lock);
@@ -25285,8 +25350,8 @@ impl Host {
         // up ahead of the lists, and a compare of what the shaders may
         // write follows them in the same submission.
         let flown = late;
-        if flown && self.card_results_low() {
-            Self::wait_card_results();
+        if flown && let Some(oldest) = self.card_results_short() {
+            Self::wait_card_results(oldest);
         }
         // The pieces' uploads (`crate::pieces`): ahead of everything of
         // this submission (merged into `small_and_heap_send` when copy batching is ON).
@@ -30763,12 +30828,15 @@ fn downscaled(output: (u32, u32), client: (u32, u32)) -> Option<(f64, f64, f64)>
 }
 
 /// The largest of the `offered` output sizes (by pixels) that a `client`-sized
-/// window shows whole, if one does.
+/// window shows whole, if one does. A size taller than 16:9 only for a window
+/// that is: any other would show it between bars.
 fn fitting_size(offered: &[(u32, u32)], client: (u32, u32)) -> Option<(u32, u32)> {
+    let taller = larp_core::taller_than_16_by_9;
     offered
         .iter()
         .copied()
         .filter(|&(w, h)| w > 0 && h > 0 && w <= client.0 && h <= client.1)
+        .filter(|&size| taller(client) || !taller(size))
         .max_by_key(|&(w, h)| u64::from(w) * u64::from(h))
 }
 
@@ -33123,6 +33191,15 @@ mod meter_tests {
         let compiled_time_only = SinceReport { in_play_compiled_us: 1_500, ..SinceReport::default() };
         assert!(pipelines_line(compiled_time_only)
             .is_some_and(|l| l.ends_with("; in play: 0 from their blob (0.0 ms), 0 compiled (1.5 ms)")));
+        // Draws left out, an object missing for 1.2 s; either alone is said too (a pipeline can
+        // be made in a later stretch than the last draw it cost).
+        for (left_out, missing_ms) in [(80, 1200), (80, 0), (0, 1200)] {
+            let missing = SinceReport { left_out, missing_ms, ..SinceReport::default() };
+            let end = format!(
+                "0 queued; {left_out} draws left out while their pipeline was made, an object missing for up to {missing_ms} ms"
+            );
+            assert!(pipelines_line(missing).is_some_and(|l| l.ends_with(&end)), "{end}");
+        }
         // None in play: the line ends at the queue.
         let none = SinceReport { made: 5, ..SinceReport::default() };
         assert!(pipelines_line(none).is_some_and(|l| l.ends_with("0 queued")));
@@ -42298,6 +42375,7 @@ pub(crate) mod pix_test_support {
         refs: AtomicU32,
         ops: Arc<Mutex<Vec<MockListPixOp>>>,
         buffer_barriers: Arc<Mutex<Vec<(usize, crate::barriers::Global)>>>,
+        texture_syncs: Arc<Mutex<Vec<[u32; 2]>>>,
         failures: Arc<Mutex<Vec<String>>>,
         clear_states: Arc<AtomicU32>,
         shading_rates: Arc<AtomicU32>,
@@ -42306,6 +42384,8 @@ pub(crate) mod pix_test_support {
     pub(crate) struct MockListLog {
         pub(crate) ops: Arc<Mutex<Vec<MockListPixOp>>>,
         pub(crate) buffer_barriers: Arc<Mutex<Vec<(usize, crate::barriers::Global)>>>,
+        /// The stages before and after of each texture barrier.
+        pub(crate) texture_syncs: Arc<Mutex<Vec<[u32; 2]>>>,
         pub(crate) failures: Arc<Mutex<Vec<String>>>,
         pub(crate) clear_states: Arc<AtomicU32>,
         pub(crate) shading_rates: Arc<AtomicU32>,
@@ -42482,6 +42562,14 @@ pub(crate) mod pix_test_support {
                 }
             } else {
                 obj.ops.lock().unwrap_or_else(|e| e.into_inner()).push(MockListPixOp::Barrier(group.NumBarriers));
+                // SAFETY: the third and last type; its arm points at the group's texture barriers.
+                let textures = unsafe {
+                    std::slice::from_raw_parts(group.Anonymous.pTextureBarriers, group.NumBarriers as usize)
+                };
+                obj.texture_syncs
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .extend(textures.iter().map(|t| [t.SyncBefore.0 as u32, t.SyncAfter.0 as u32]));
             }
         }
     }
@@ -42973,9 +43061,15 @@ pub(crate) mod pix_test_support {
 
     /// Builds a standalone [`HostList`] backed by an in-memory COM vtable so
     /// list PIX marker/depth/close unit tests never create a hardware D3D12 device.
+    /// Of each texture the list's barriers name: whether one states SYNC_NONE before, and after.
+    pub(crate) fn stated_nones(list: &HostList) -> Vec<[bool; 2]> {
+        list.recording().named.values().map(|n| n.none).collect()
+    }
+
     pub(crate) fn mock_host_list() -> (HostList, MockListLog) {
         let ops = Arc::new(Mutex::new(Vec::new()));
         let buffer_barriers = Arc::new(Mutex::new(Vec::new()));
+        let texture_syncs = Arc::new(Mutex::new(Vec::new()));
         let failures = Arc::new(Mutex::new(Vec::new()));
         let clear_states = Arc::new(AtomicU32::new(0));
         let shading_rates = Arc::new(AtomicU32::new(0));
@@ -42984,6 +43078,7 @@ pub(crate) mod pix_test_support {
             refs: AtomicU32::new(2),
             ops: Arc::clone(&ops),
             buffer_barriers: Arc::clone(&buffer_barriers),
+            texture_syncs: Arc::clone(&texture_syncs),
             failures: Arc::clone(&failures),
             clear_states: Arc::clone(&clear_states),
             shading_rates: Arc::clone(&shading_rates),
@@ -43054,7 +43149,7 @@ pub(crate) mod pix_test_support {
             #[cfg(feature = "diagnostics")]
             barrier_marks: Mutex::default(),
         };
-        (host_list, MockListLog { ops, buffer_barriers, failures, clear_states, shading_rates })
+        (host_list, MockListLog { ops, buffer_barriers, texture_syncs, failures, clear_states, shading_rates })
     }
 
     #[test]
@@ -43425,6 +43520,19 @@ fn is_rx_6000(device_id: u32) -> bool {
 
 #[cfg(test)]
 mod rx_6000_tests {
+    #[test]
+    fn a_card_of_the_two_families_is_told_from_a_chip_inside_a_processor() {
+        // RX 6800 XT, 6600 XT, 7900 XTX, 7800 XT, 7600.
+        for id in [0x73bf, 0x73ff, 0x744c, 0x747e, 0x7480] {
+            assert!(super::is_radeon_6000_or_7000(0x1002, id), "{id:#x}");
+            assert!(!super::is_radeon_6000_or_7000(0x10de, id), "{id:#x}");
+        }
+        // Steam Deck, 680M, 780M, 890M; RX 5700 XT, RX 9070 XT.
+        for id in [0x163f, 0x1681, 0x15bf, 0x150e, 0x731f, 0x7550] {
+            assert!(!super::is_radeon_6000_or_7000(0x1002, id), "{id:#x}");
+        }
+    }
+
     #[test]
     fn rx_6000_cards_are_told_by_their_device_id() {
         // RX 6800/6900 XT, 6700 XT, 6650 XT, 6600 XT, 6500 XT.

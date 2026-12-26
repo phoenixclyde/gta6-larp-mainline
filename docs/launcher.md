@@ -111,7 +111,7 @@ The launcher and the F10 menu write the same line, so a choice made in the launc
 
 ### NVIDIA shader heap
 
-On Windows with an NVIDIA card, **Game and folders** says whether the driver's shader heap is set for `larp.exe` and which size is recommended for the card's memory: 1024 MiB below 11000 MiB of reported dedicated memory (the approximate 11 GB class), else 2048 MiB. This is the driver profile setting, not a reading or cap of actual VRAM residency. Setting it needs an administrator, and the launcher does not ask for those rights. **Copy the command** copies the line for a PowerShell that was opened as administrator; **Look again** reads the setting anew. It counts from the next start of the game. While it is too small, Home has a note.
+On Windows with an NVIDIA card, **Game and folders** says whether the driver's shader heap is set for `larp.exe` and which size is recommended for the card's memory (the line names the card; of two NVIDIA cards it is the one with more memory): 1024 MiB below 11000 MiB of reported dedicated memory (the approximate 11 GB class), else 2048 MiB. This is the driver profile setting, not a reading or cap of actual VRAM residency. Setting it needs an administrator, and the launcher does not ask for those rights. **Copy the command** copies the line for a PowerShell that was opened as administrator; **Look again** reads the setting anew. It counts from the next start of the game. While it is too small, Home has a note.
 
 ### Safe mode after a crash
 
@@ -120,6 +120,17 @@ When a run did not end cleanly, LARP asks at the next start: **Yes** starts norm
 **Input preset** sets the same switches as the keyboard and gamepad launchers in `docs/launchers`.
 
 Also in Settings: the look, text size (80 % to 200 %), reduce motion, the system title bar, the game folder, save and cache folders, save backups, save sync, release sources, and any previously configured Discord rich presence or launcher-update address (those sections are hidden when unused).
+
+### Disk space
+
+**Disk space**, under **Game and folders**, says how much the compiled shaders, the rest of the cache, the logs, the save backups and the downloaded packages take. It is counted in the background when Settings is opened, not while the game runs.
+
+On Windows, **Clear ... of leftovers** deletes compiled shaders that nothing installed uses any more, after asking:
+
+- the folders `pipelines\blobs-windows-v1-...` of a graphics driver that is not installed any more, when the same card has a folder for the driver that is;
+- the folders `pipelines\blobs` and `pipelines\blobs-pix` of LARP versions that did not tell drivers apart.
+
+If you go back to such a driver or version, its next start takes longer, because its shaders are compiled again. Everything else stays: the shaders in use, those of another card, saves and settings. Nothing is cleared while the game is open, and nothing in a folder that is reached through a link. The `shaders` folder also keeps what older versions made, and nothing in it says which version that was, so the launcher leaves it alone. If you delete the whole cache by hand, the next start takes as long as the very first one.
 
 ### Check game files
 
@@ -130,6 +141,8 @@ A check without findings is not proof that every file is whole: a file cut off a
 ## Saves
 
 **Back up saves now** writes a zip of every profile's `saves` and `storage` folders to the launcher's `save-backups` folder. **Restore** first backs up what is there now, then puts the chosen backup in place; the two folders always move together. If either cannot be replaced (the game is still open, for example), both are put back as they were. Should that fail as well, the message gives the full path of the backup made just before, and of the folder your saves were kept in.
+
+**Copy saves by itself** is on until you turn it off. **PLAY** copies the saves before the game starts, and the launcher copies them again when the game has closed, each time only if there is no automatic copy of these very saves yet. They are named `saves-...-auto-before.zip` and `saves-...-auto-after.zip`. The newest 10 are kept. A backup you made yourself is never deleted, and neither is an automatic copy once you have pressed **Keep** beside it or restored it. A copy is made only while the game is closed, and only of saves that do not change meanwhile. If it cannot be made (the drive is full, for example), the launcher says so once and the game starts all the same; it also starts when the copy takes longer than 5 seconds.
 
 If the launcher is closed or the PC goes off while saves are being replaced, `saves` and `storage` may not belong together. The next **PLAY** then asks before anything starts. **Restore the backup and play** goes back to the saves from before, **Play with what is there** starts with the saves as they are. Until you have chosen, save sync sends nothing.
 

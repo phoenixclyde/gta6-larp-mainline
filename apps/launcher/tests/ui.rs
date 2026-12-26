@@ -35,6 +35,7 @@ fn demo_app(tag: &str) -> App {
     cfg.save(&d.dirs).unwrap();
     let mut app = App::new(d.dirs, Net::new(false), GpuInfo::default());
     app.dry_open = true;
+    app.cfg.auto_save_copies = false; // PLAY starts at once.
     app
 }
 
@@ -178,10 +179,12 @@ fn onboarding_and_home_with_the_keyboard_only() {
         );
     }
     press(&mut h, Key::Enter);
+    // As it comes, the saves are copied first.
+    let app = &h.state().app;
     assert!(
-        h.state().app.running.is_some() || h.state().app.last_session.is_some(),
+        app.copies.starting() || app.running.is_some() || app.last_session.is_some(),
         "{:?}",
-        h.state().app.notices
+        app.notices
     );
     let start = Instant::now();
     while h.state().app.last_session.is_none() {
@@ -1046,6 +1049,36 @@ fn messages_leave_by_themselves_but_problems_stay() {
     assert!(!has(&h, "Problem:"));
 }
 
+#[test]
+fn an_automatic_save_copy_can_be_kept_for_good() {
+    use larpcity_launcher::core::savecopies::{self, Job, When};
+    use larpcity_launcher::ui::app::SAVES_SECTION;
+    let mut app = demo_app("ui-copies");
+    app.backup_saves();
+    let own = app.backups[0].name.clone();
+    let job = Job {
+        home: app.dirs.root.clone(),
+        data: app.data_dir(),
+        profile: larpcity_launcher::demo::PROFILE.into(),
+        backups: app.dirs.save_backups(),
+        larp_exe: app.larp_root().join("bin/larp.exe"),
+        when: When::BeforePlay,
+        now: 1_766_700_000,
+    };
+    savecopies::run(&job, &Default::default()).unwrap();
+    app.reload_files();
+    let copy = app.copies.names[0].clone();
+    app.go_to_section(SAVES_SECTION);
+    let mut h = harness(app, [1400.0, 800.0]);
+    h.run_steps(3);
+    assert!(has(&h, "Copy saves by itself") && has(&h, &own) && has(&h, &copy));
+    // One button: the player's own backup needs none.
+    click_in_view(&mut h, "Keep");
+    h.run_steps(2);
+    let app = &h.state().app;
+    assert!(app.copies.names.is_empty() && app.backups.iter().any(|b| b.name == copy));
+}
+
 /// A run that fails says why, by the log of that run, and leads to the zip for a report.
 #[test]
 fn a_failed_run_says_why_and_offers_the_logs() {
@@ -1442,6 +1475,38 @@ fn the_shader_heap_is_told_with_the_command_for_the_card() {
     assert!(app.shader_heap_line().is_none() && !app.shader_heap_too_small());
 }
 
+/// With two cards the size is for the one with more memory, and the game may run on the
+/// other: the line says which card it speaks of.
+#[test]
+fn the_shader_heap_names_its_card_where_there_are_two() {
+    use larpcity_launcher::core::Os;
+    use larpcity_launcher::core::shaderheap::{Profile, ShaderHeap};
+    use larpcity_launcher::ui::app::shader_heap::Look;
+    let card = |name: &str, mb: u64| Adapter {
+        name: name.into(),
+        vendor: Vendor::Nvidia,
+        vram: mb << 20,
+        driver: "1.0".into(),
+    };
+    let (small, large) = (card("Example Card A", 8188), card("Example Card B", 16_376));
+    for cards in [vec![small.clone(), large.clone()], vec![large, small]] {
+        let mut app = demo_app("ui-shader-heap-two");
+        app.os = Os::Windows;
+        app.gpu = GpuInfo::from_adapters(cards);
+        let exe = app.larp_exe();
+        for (request, answer) in [
+            (1, Ok(ShaderHeap { mb: None, profile: Profile::Larp })),
+            (2, Err("The driver did not answer.".to_owned())),
+        ] {
+            app.shader_heap = Some(Look::pending(exe.clone(), request));
+            app.shader_heap_read(exe.clone(), request, answer);
+            let line = app.shader_heap_line().unwrap();
+            assert!(line.ends_with("Recommended for Example Card B (16 GB): 2048 MiB."), "{line}");
+            assert!(!line.contains("Example Card A"), "{line}");
+        }
+    }
+}
+
 #[test]
 fn home_offers_an_old_shader_cache_until_told_no() {
     let mut app = demo_app("ui-old-cache");
@@ -1490,6 +1555,39 @@ fn home_offers_an_old_shader_cache_until_told_no() {
     h.state_mut().app.page = Page::Settings;
     h.run_steps(3);
     assert!(has(&h, "Copy an old shader cache"));
+}
+
+#[test]
+fn settings_says_what_the_folders_take_and_asks_before_clearing() {
+    use larpcity_launcher::core::disk::{Leftovers, Line, Size, Usage};
+    use larpcity_launcher::ui::app::{Confirm, FOLDERS_SECTION};
+    let mut app = demo_app("ui-disk");
+    app.go_to_section(FOLDERS_SECTION);
+    let mut h = harness(app, [1400.0, 800.0]);
+    let start = Instant::now();
+    while h.state().app.disk.usage.is_none() {
+        assert!(start.elapsed() < Duration::from_secs(30));
+        std::thread::sleep(Duration::from_millis(20));
+        h.run_steps(1);
+    }
+    h.run_steps(2);
+    assert!(has(&h, "Compiled shaders: ") && has(&h, "Nothing is left over"));
+    assert!(!has(&h, "of leftovers…"), "nothing to clear, so no button for it");
+    h.state_mut().app.disk.usage = Some(Usage {
+        lines: vec![Line {
+            name: "Compiled shaders",
+            size: Size { bytes: 9 << 30, at_least: true },
+        }],
+        leftovers: Leftovers { folders: 2, bytes: 6 << 30 },
+    });
+    h.run_steps(3);
+    assert!(has(&h, "Compiled shaders: at least 9.0 GB"));
+    click_in_view(&mut h, "Clear 6.0 GB of leftovers…");
+    assert!(matches!(h.state().app.confirm, Some(Confirm::ClearLeftovers(_))));
+    assert!(has(&h, "its next start takes longer") && has(&h, "Saves, settings and the shaders in use stay"));
+    h.get_by_label("Cancel").click();
+    h.run_steps(3);
+    assert!(h.state().app.confirm.is_none() && h.state().app.task.is_none());
 }
 
 #[test]

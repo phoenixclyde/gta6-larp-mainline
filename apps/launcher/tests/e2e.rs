@@ -265,6 +265,7 @@ fn setup(tag: &str) -> Fixture {
     cfg.save(&dirs).unwrap();
     let mut app = App::new(dirs, Net::new(true), nvidia());
     app.dry_open = true;
+    app.cfg.auto_save_copies = false; // PLAY starts at once; the copies have tests of their own.
     Fixture {
         server,
         home,
@@ -1548,6 +1549,7 @@ fn app_here(tag: &str) -> (demo::Demo, TestApp) {
     let d = demo::build(&scratch(tag).join("demo"));
     let mut app = App::new(d.dirs.clone(), Net::new(true), nvidia());
     app.dry_open = true;
+    app.cfg.auto_save_copies = false; // PLAY starts at once; the copies have tests of their own.
     (d, TestApp(app))
 }
 
@@ -1629,6 +1631,51 @@ fn an_old_shader_cache_is_copied_after_asking() {
         assert_eq!(last_kind(&app), NoticeKind::Error, "{:?}", app.notices);
         assert!(app.confirm.is_none());
     }
+}
+
+/// Settings says what the folders take, and clears old drivers' shaders after asking.
+#[test]
+fn leftovers_of_an_old_driver_are_cleared_after_asking() {
+    use larpcity_launcher::ui::app::Confirm;
+    let (_, mut app) = windows_app("leftovers");
+    app.gpu.adapters[0].driver = "32.0.15.7270".into();
+    let pipelines = app.places().cache.join("pipelines");
+    let card = "ab".repeat(32);
+    let of = |driver: &str| pipelines.join(format!("blobs-windows-v1-{card}-{driver}-plain/0a"));
+    // The driver above in the game's own writing, and the one before it.
+    let (now, before) = (of("00200000000f1c66"), of("00200000000f1bbc"));
+    for dir in [&now, &before] {
+        std::fs::create_dir_all(dir).unwrap();
+        std::fs::write(dir.join("entry"), [1; 2048]).unwrap();
+    }
+    let slot = app.saves_folder().join("saves/0001/slot.bin");
+
+    app.poll();
+    assert!(app.disk.usage.is_none() && !app.disk.counting(), "only Settings asks for it");
+    app.page = Page::Settings;
+    wait(&mut app, "the count", |a| a.disk.usage.is_some() && a.cannot_clear().is_none());
+    let found = app.disk.usage.clone().unwrap().leftovers;
+    assert_eq!((found.folders, found.bytes), (1, 2048));
+
+    // Never beside the game. Windows keeps a running program's file from being written.
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        const SHARE_READ: u32 = 1;
+        let game = std::fs::OpenOptions::new().read(true).share_mode(SHARE_READ).open(app.larp_exe());
+        app.confirmed(Confirm::ClearLeftovers(found));
+        assert_eq!(last_kind(&app), NoticeKind::Error);
+        assert!(app.task.is_none() && before.is_dir());
+        drop(game.unwrap());
+    }
+
+    app.confirmed(Confirm::ClearLeftovers(found));
+    assert!(app.can_play().is_err(), "no start while folders are cleared");
+    wait(&mut app, "the clearing", |a| a.task.is_none());
+    assert_eq!(last_kind(&app), NoticeKind::Success, "{:?}", app.notices);
+    assert!(now.join("entry").is_file() && !before.exists());
+    assert_eq!(read(&slot), "demo save");
+    wait(&mut app, "a new count", |a| a.disk.usage.as_ref().is_some_and(|u| u.leftovers.folders == 0));
 }
 
 /// The report: frame generation chosen in the launcher could not be changed in F10,
@@ -1911,6 +1958,79 @@ fn second_pc(tag: &str, shared: &Path, slot: &str) -> TestApp {
     app.choose_sync_folder(&shared.to_string_lossy());
     wait(&mut app, "the first sync", |a| !a.sync.busy());
     app
+}
+
+/// As it comes: a copy before the game and one after it, then the sync.
+#[test]
+fn saves_are_copied_around_the_game_when_they_changed() {
+    let (d, mut app) = app_here("save-copies");
+    app.cfg.auto_save_copies = Config::default().auto_save_copies;
+    let slot = app.saves_folder().join("saves/0001/slot.bin");
+    let shared = d.home.join("Shared");
+    std::fs::create_dir_all(&shared).unwrap();
+    app.choose_sync_folder(&shared.to_string_lossy());
+    wait(&mut app, "the first sync", |a| !a.sync.busy());
+
+    let sessions = app.stats.count();
+    let over = |n: usize| move |a: &App| a.stats.count() == n && !a.copies.busy() && !a.sync.busy();
+    app.play();
+    wait(&mut app, "the copy", |a| a.copies.starting());
+    assert!(app.running.is_none() && app.can_play().is_err());
+    wait(&mut app, "the start", |a| a.running.is_some());
+    assert_eq!(app.copies.names.len(), 1, "{:?}", app.copies.status);
+    // The game saves.
+    std::fs::write(&slot, "played").unwrap();
+    wait(&mut app, "the first run", over(sessions + 1));
+    assert_eq!(app.copies.names.len(), 2, "{:?}", app.copies.status);
+    assert!(app.copies.names[0].contains("-auto-before") && app.copies.names[1].contains("-auto-after"));
+    assert!(app.sync.status.text.contains("in the sync folder"), "{:?}", app.sync.status);
+
+    // Nothing new: no more copies.
+    app.play();
+    wait(&mut app, "the second run", over(sessions + 2));
+    assert_eq!(app.copies.names.len(), 2);
+
+    // Going back to one makes it the player's.
+    let first = app.dirs.save_backups().join(&app.copies.names[0]);
+    app.restore_saves(&first);
+    assert_eq!(read(&slot), "demo save");
+    assert!(first.is_file() && app.copies.names.len() == 1);
+
+    // Switched off, there is no waiting either.
+    app.sync_off();
+    app.cfg.auto_save_copies = false;
+    app.play();
+    assert!(app.running.is_some(), "{:?}", app.notices);
+    wait(&mut app, "the third run", over(sessions + 3));
+    assert_eq!(app.copies.names.len(), 1);
+}
+
+#[test]
+fn a_copy_that_fails_or_hangs_never_keeps_the_game_from_starting() {
+    let (_, mut app) = app_here("save-copies-fail");
+    app.cfg.auto_save_copies = true;
+    let said = |a: &App| a.notices.iter().filter(|n| n.text.contains("could not be copied")).count();
+    // A folder in the place of the launcher's list: it can be neither read nor written.
+    let list = app.dirs.root.join("save-copies.json");
+    std::fs::create_dir_all(&list).unwrap();
+    let sessions = app.stats.count();
+    for n in 1..=2 {
+        app.play();
+        wait(&mut app, "a run without a copy", |a| a.stats.count() == sessions + n && !a.copies.busy());
+        assert!(app.copies.status.problem);
+    }
+    assert_eq!(said(&app), 1, "{:?}", app.notices);
+    assert!(app.backups.is_empty(), "{:?}", app.backups);
+
+    std::fs::remove_dir(&list).unwrap();
+    let (_never_ends, given_up) = app.copies.hanging_for_test();
+    app.copies.patience = Duration::ZERO;
+    app.play();
+    assert!(app.running.is_none());
+    wait(&mut app, "the start", |a| a.running.is_some());
+    assert!(given_up.load(std::sync::atomic::Ordering::SeqCst), "it must not appear later");
+    wait(&mut app, "the last run", |a| a.stats.count() == sessions + 3 && !a.copies.busy());
+    assert!(!app.copies.status.problem && app.backups.len() == 1, "{:?}", app.copies.status);
 }
 
 #[test]
