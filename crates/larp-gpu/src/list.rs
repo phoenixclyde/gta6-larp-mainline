@@ -5724,6 +5724,11 @@ pub(crate) fn thin_submitted(lists: &[This]) -> Vec<This> {
     thin::submitted(lists)
 }
 
+/// Diagnostic only (T-317): what still holds live serial `serial`.
+pub(crate) fn thin_live_diag(serial: u64) -> String {
+    thin::diag_live(serial)
+}
+
 /// Before the title rewrites a global block's table (the caller lets one
 /// rewrite run at a time): while the returned guard lives, the persistent
 /// tables this thread writes are kept from draws being translated (none unless

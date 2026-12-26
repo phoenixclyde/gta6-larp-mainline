@@ -271,12 +271,24 @@ impl Front {
     /// memory. The title keeps such lists for as long as it likes, and a place
     /// of theirs would keep all that is freed meanwhile.
     #[cold]
-    fn take_place(&mut self) {
+    fn take_place(&mut self, first: u64) {
         self.placed = true;
         if crate::perf_flags::hold_freed()
             && let Some(recording) = &self.recording
         {
-            held(&recording.live).begin_tagged((std::ptr::from_ref(recording) as u64 & !0xF) | 3);
+            let serial = held(&recording.live).begin_tagged((std::ptr::from_ref(recording) as u64 & !0xF) | 3);
+            if serial != 0 {
+                // Diagnostic only (T-317): what made this serial live, kept so
+                // the staged-views warning can say what is still holding it.
+                held(&DIAG_LIVE).push(LiveNote {
+                    serial,
+                    weak: Arc::downgrade(recording),
+                    kind: recording.kind,
+                    first_op: first,
+                    thread: std::thread::current().name().map(str::to_owned),
+                    at: std::time::Instant::now(),
+                });
+            }
         }
     }
 
@@ -300,7 +312,7 @@ impl Front {
             return;
         }
         if !self.placed && op != RESET && op != CLOSE {
-            self.take_place();
+            self.take_place(op);
         }
         let need = 1 + args.len();
         if self.buffer_direct && self.words.len().saturating_add(need) > merge::HOLD_LIMIT {
@@ -325,7 +337,7 @@ impl Front {
             return;
         }
         if !self.placed {
-            self.take_place();
+            self.take_place(op);
         }
         let need = 1 + args.len() + blobs.iter().map(|blob| blob.len().div_ceil(8)).sum::<usize>();
         if self.buffer_direct && self.words.len().saturating_add(need) > merge::HOLD_LIMIT {
@@ -676,6 +688,49 @@ impl Inner {
 /// Words of one list waiting for a thread of ours past which the title's
 /// thread that writes it down waits (3 MiB).
 const BACKLOG: usize = if cfg!(test) { 4 * CHUNK } else { 1024 * CHUNK };
+
+/// Diagnostic only (T-317): one note per live serial a [`Recording`] began,
+/// to say which call made it live and whether the recording still lives.
+struct LiveNote {
+    serial: u64,
+    weak: std::sync::Weak<Recording>,
+    kind: u32,
+    first_op: u64,
+    thread: Option<String>,
+    at: std::time::Instant,
+}
+
+static DIAG_LIVE: Mutex<Vec<LiveNote>> = Mutex::new(Vec::new());
+
+/// Diagnostic only: what still holds live serial `serial` (a [`Recording`] or
+/// nothing), and its state.
+pub(crate) fn diag_live(serial: u64) -> String {
+    let notes = held(&DIAG_LIVE);
+    let Some(note) = notes.iter().rev().find(|n| n.serial == serial) else {
+        return format!("serial {serial}: no note (not a recording of ours)");
+    };
+    let Some(recording) = note.weak.upgrade() else {
+        return format!("serial {serial}: recording dropped");
+    };
+    let inner = held(&recording.inner);
+    format!(
+        "serial {serial}: kind={} first_op={:#x} thread={:?} strong={} abandoned={} done={} closed={} scheduled={} back={:#x} queued={} chunks={} handed={} translated={} age={:.1}s",
+        note.kind,
+        note.first_op,
+        note.thread,
+        Arc::strong_count(&recording),
+        recording.abandoned.load(Relaxed),
+        recording.done(),
+        inner.closed,
+        inner.scheduled,
+        inner.back,
+        inner.queued,
+        inner.chunks.len(),
+        recording.handed.load(Relaxed),
+        recording.translated.load(Relaxed),
+        note.at.elapsed().as_secs_f64(),
+    )
+}
 
 // A speculative prefix can be replayed after a later graphics command,
 // external call or runtime compute fallback. Only reset and plain binding
@@ -1130,7 +1185,7 @@ impl Front {
         let rt_first = _rt && self.classify_whole && !self.words.is_empty();
         // The call names memory as one written down does, and may be the only one.
         if !self.placed && !self.closed && self.recording.is_some() {
-            self.take_place();
+            self.take_place(1 << 63);
         }
         self.hand_over_now();
         let Some(recording) = &self.recording else { return std::ptr::null() };

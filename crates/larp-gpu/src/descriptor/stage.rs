@@ -568,11 +568,13 @@ fn retire_all(ended: impl IntoIterator<Item = Ended>) {
                 LIVE_TAGS.lock().unwrap_or_else(|e| e.into_inner()).iter().rev().find(|&&(serial, _)| serial == s).map(|&(_, tag)| tag)
             }).unwrap_or(0);
             ONCE.call_once(|| {
+                let detail = oldest.map(crate::list::thin_live_diag).unwrap_or_default();
                 tracing::warn!(
                     waiting = order.ended.len(),
                     lists = age,
                     oldest = oldest.unwrap_or(0),
                     tag = tag,
+                    detail = %detail,
                     "staged views: ended views and sets wait for a list made live that many lists ago, their slots \
                      are not given back while it is live"
                 )
