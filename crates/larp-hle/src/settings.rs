@@ -568,6 +568,7 @@ fn env_with(
             "2" if s.target == Target::TextureDetail => Some(2.0),
             t => s.choices.iter().find(|c| c.text.eq_ignore_ascii_case(t)).map(|c| c.value),
         },
+        Target::TextureSharpness => larp_gpu::parse_texture_sharpness(&text).map(f64::from),
         Target::NvapiCvv
         | Target::SmallCard
         | Target::HdrOutput
@@ -577,7 +578,9 @@ fn env_with(
         | Target::LensFlares
         | Target::WeatherFix
         | Target::RayReconstruction
-        | Target::AntiLag2 => switch_value(&text),
+        | Target::AntiLag2
+        | Target::AnisotropicFiltering
+        | Target::FullReflections => switch_value(&text),
         // A switch word, or the number of the type whose sky every rain
         // type takes (on; `crate::weather` reads the number at start).
         Target::WeatherRainSky => switch_value(&text).or_else(|| crate::weather::rain_sky_type(&text).map(|_| 1.0)),
@@ -653,6 +656,7 @@ fn env_values(s: &Setting) -> String {
             format!("{}, 4k, 2160p, 1440p, 1080p, 936p, 720p", names())
         }
         Target::TextureDetail => format!("{}, or 0 to 2", names()),
+        Target::TextureSharpness => format!("{}, or 1, on, 0, off, false", names()),
         Target::FirstPersonOnFoot | Target::FirstPersonVehicle => format!("{}, or 0 or 1", names()),
         Target::NvapiCvv
         | Target::SmallCard
@@ -663,7 +667,9 @@ fn env_values(s: &Setting) -> String {
         | Target::LensFlares
         | Target::WeatherFix
         | Target::RayReconstruction
-        | Target::AntiLag2 => "on, off, 1, 0, true, false, yes, no".to_owned(),
+        | Target::AntiLag2
+        | Target::AnisotropicFiltering
+        | Target::FullReflections => "on, off, 1, 0, true, false, yes, no".to_owned(),
         Target::WeatherRainSky => "on, off, 1, 0, true, false, yes, no, or a weather type from 2 to 167".to_owned(),
         Target::HdrPaperWhite => format!("{}, or a number of nits from 80 to 500", names()),
         Target::HdrPeakNits => format!("{}, or a number of nits from 200 to 10000", names()),
@@ -715,6 +721,11 @@ fn ours(target: Target, value: Option<f64>) {
         Target::HudScale => larp_gpu::hud_layout::ask_scale(value.unwrap_or(1.0)),
         Target::FrameGenerator => larp_gpu::dlssfg::ask_generator(value.map(|v| v as u32)),
         Target::TextureDetail => larp_gpu::cardmem::ask_texture_drop(value.unwrap_or(0.0) as u32),
+        // Read once, with the first sampler and with the device.
+        Target::TextureSharpness => larp_gpu::ask_texture_sharpness(value.unwrap_or(0.0) as u32),
+        Target::AnisotropicFiltering => larp_gpu::ask_aniso16(value == Some(1.0)),
+        // Read once, when the title's quality table is patched at start.
+        Target::FullReflections => crate::reflection_size::ask_every_tier(value == Some(1.0)),
         Target::NvapiCvv => larp_gpu::nvapi::ask(value.is_some_and(|v| v >= 0.5)),
         Target::SmallCard => small_card::set(value.is_some_and(|v| v >= 0.5)),
         Target::FirstPersonOnFoot => crate::firstperson::set_on_foot(first_person_allowed(value)),
@@ -760,6 +771,8 @@ fn display_choice(target: Target, text: &str) -> String {
         "ultra performance" => Some("menu.choice.ultra_performance"),
         "boost" => Some("menu.choice.boost"),
         "full" => Some("menu.choice.full"),
+        "sharp" => Some("menu.choice.sharp"),
+        "soft" => Some("menu.choice.soft"),
         "1 level down" => Some("menu.choice.1_level_down"),
         "2 levels down" => Some("menu.choice.2_levels_down"),
         "auto" => Some("menu.choice.auto"),
@@ -789,7 +802,10 @@ fn ours_status(target: Target) -> String {
         Target::NvapiCvv => larp_gpu::nvapi::status(),
         Target::WeatherFix => crate::weather::status(),
         Target::WeatherRainSky => crate::weather::rain_sky_status(),
-        Target::Language
+        Target::TextureSharpness
+        | Target::AnisotropicFiltering
+        | Target::FullReflections
+        | Target::Language
         | Target::SmallCard
         | Target::FirstPersonOnFoot | Target::FirstPersonVehicle
         | Target::Vignette
@@ -1760,6 +1776,9 @@ unsafe fn get(block: *const u8, target: Target) -> Option<f64> {
             | Target::FrameGeneration
             | Target::FrameGenerator
             | Target::TextureDetail
+            | Target::TextureSharpness
+            | Target::AnisotropicFiltering
+            | Target::FullReflections
             | Target::WeatherFix
             | Target::WeatherRainSky
             | Target::NvapiCvv
@@ -1818,6 +1837,9 @@ unsafe fn put(block: *mut u8, target: Target, v: f64) {
             | Target::FrameGeneration
             | Target::FrameGenerator
             | Target::TextureDetail
+            | Target::TextureSharpness
+            | Target::AnisotropicFiltering
+            | Target::FullReflections
             | Target::WeatherFix
             | Target::WeatherRainSky
             | Target::NvapiCvv
@@ -3409,6 +3431,59 @@ mod tests {
         assert_eq!(own_env(def, "168"), None);
         assert_eq!(own_env(def, "rain"), None);
         assert_eq!(own_env(def, " "), None);
+    }
+
+    /// `texture_sharpness` takes its three names in `settings.ini`; from
+    /// `LARP_SECONDARY_MIP_BIAS` its names and the words of the on/off switch
+    /// it replaces (`1`/`on`/`true`/`yes` are `sharp`, `0`/`off`/`false`/`no`
+    /// are `off`). Ported from VODKA `951d032`.
+    #[test]
+    fn texture_sharpness_takes_its_modes_and_the_old_switch_words() {
+        let s = SETTINGS.iter().find(|s| s.key == "texture_sharpness").expect("the sharpness option");
+        assert_eq!(s.env, Some("LARP_SECONDARY_MIP_BIAS"));
+        assert_eq!(s.target.layer_default(), Some("sharp"));
+        for (i, (name, value)) in [("sharp", 0.0), ("soft", 1.0), ("off", 2.0)].into_iter().enumerate() {
+            assert_eq!(parse(s, name), Some(Some(i)), "file {name}");
+            assert_eq!(own_env(s, name), Some((name.to_owned(), value)), "variable {name}");
+        }
+        for (word, value) in [("1", 0.0), ("on", 0.0), ("TRUE", 0.0), ("0", 2.0), ("off", 2.0), ("NO", 2.0)] {
+            assert_eq!(own_env(s, word).map(|(_, v)| v), Some(value), "variable {word}");
+        }
+        assert_eq!(parse(s, "default"), Some(None));
+        // The file also takes a choice's number (`settings.ini` reads numbers
+        // as the choices' values: 0 sharp, 1 soft, 2 off), while the variable
+        // keeps the old switch's words above and refuses numbers but `0`/`1`.
+        for (n, name) in ["sharp", "soft", "off"].into_iter().enumerate() {
+            assert_eq!(parse(s, &n.to_string()), Some(Some(n)), "file number {n}");
+            assert_eq!(parse(s, name), Some(Some(n)), "file {name}");
+        }
+        for refused in ["softer", "auto"] {
+            assert_eq!(parse(s, refused), None, "file {refused:?}");
+        }
+        for refused in ["2", "softer", "auto"] {
+            assert_eq!(own_env(s, refused), None, "variable {refused:?}");
+        }
+        assert_eq!(larp_gpu::parse_texture_sharpness(" soft "), Some(1));
+    }
+
+    /// The two switches read the shared switch words from their variables, and
+    /// both are off unless asked for here (VODKA `951d032` has 16x on by
+    /// default).
+    #[test]
+    fn the_anisotropic_and_reflection_switches_take_the_shared_words() {
+        for key in ["anisotropic_filtering", "full_reflections"] {
+            let s = SETTINGS.iter().find(|s| s.key == key).expect("the option");
+            assert_eq!(s.target.layer_default(), Some("off"), "{key}");
+            for off in ["0", "off", " OFF ", "false", "no"] {
+                assert_eq!(own_env(s, off).map(|(_, v)| v), Some(0.0), "{key}={off:?}");
+            }
+            for on in ["1", "on", "True", " yes\t"] {
+                assert_eq!(own_env(s, on).map(|(_, v)| v), Some(1.0), "{key}={on:?}");
+            }
+            for junk in ["", "2", "maybe"] {
+                assert_eq!(own_env(s, junk), None, "{key}={junk:?}");
+            }
+        }
     }
 
     /// Every value a variable's warning lists by name is one the variable

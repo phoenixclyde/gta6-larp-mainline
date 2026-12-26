@@ -1588,8 +1588,10 @@ impl HostPipeline {
         let mut ranges: Vec<D3D12_DESCRIPTOR_RANGE1> = Vec::new();
         let mut samplers = Vec::new();
         let mut bound = Vec::new();
-        // Each stage's static samplers, for their places (`super::samplers`).
-        let mut sampled: Vec<&[larp_shader::emit::StaticSampler]> = Vec::new();
+        // Each stage's static samplers as this run asks for them (16x
+        // anisotropic filtering where asked for, `super::samplers::asked`),
+        // for the root signature and their places (`super::samplers`).
+        let mut sampled: Vec<Vec<larp_shader::emit::StaticSampler>> = Vec::new();
         // A replacement retry must select the same layout as building its
         // unreplaced shaders directly, including the blob name.
         let selected = |k: usize| {
@@ -1800,8 +1802,8 @@ impl HostPipeline {
                     ShaderVisibility: visibility,
                 });
             }
-            sampled.push(&t.static_samplers);
-            for (n, s) in t.static_samplers.iter().enumerate() {
+            let own_samplers = super::samplers::asked(&t.static_samplers);
+            for (n, s) in own_samplers.iter().enumerate() {
                 samplers.push(D3D12_STATIC_SAMPLER_DESC {
                     Filter: D3D12_FILTER(s.filter as i32),
                     AddressU: D3D12_TEXTURE_ADDRESS_MODE(s.address[0] as i32),
@@ -1818,6 +1820,7 @@ impl HostPipeline {
                     ShaderVisibility: visibility,
                 });
             }
+            sampled.push(own_samplers);
             bound.push(stage);
         }
         if !bind_descriptor_ranges(&mut params, &ranges) {
@@ -1858,6 +1861,7 @@ impl HostPipeline {
         };
         // Where the driver keeps the static samplers: a part of the blobs'
         // names beside the root signature.
+        let sampled: Vec<&[larp_shader::emit::StaticSampler]> = sampled.iter().map(Vec::as_slice).collect();
         let places = super::samplers::places(device, &sampled);
         // A root signature holds 64 dwords. One that passes them with table
         // views bound as root views (a pixel stage's beside a first stage

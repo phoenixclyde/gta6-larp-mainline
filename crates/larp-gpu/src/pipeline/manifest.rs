@@ -570,6 +570,18 @@ const RUNTIME_ONLY: &[&str] = &[
     // globals and one hook on its CPU code. No pipeline's description or
     // translation follows from it, so its off switch keeps the warm manifest.
     "LARP_RT_HIGH_FULL_REFLECTIONS",
+    // Reflections at the full grid at every GI tier (`full_reflections`,
+    // `larp_hle::reflection_size`): the same table's Low and Medium rows at
+    // start, no pipeline.
+    "LARP_FULL_REFLECTIONS",
+    // The title's upscaler LOD bias (`texture_sharpness`): the samplers the
+    // title makes while it runs, in descriptor heaps; no pipeline
+    // description, root signature or shader follows from it.
+    "LARP_SECONDARY_MIP_BIAS",
+    // 16x anisotropic filtering (`anisotropic_filtering`): it changes
+    // pipelines, but the settings file does the same and `Parts::aniso16`
+    // holds the outcome, so the variable's spelling is not hashed again.
+    "LARP_ANISO_16",
     // The way a thing just made is said to have moved (`larp_hle::first_move`):
     // one store of the title's CPU code, a word of its instance records.
     "LARP_FIRST_MOVE",
@@ -1418,6 +1430,10 @@ struct Parts {
     /// under Wine the listed samplers past them), as many as were placed, or
     /// unordered.
     samplers: &'static [u8],
+    /// Whether the title's static and heap samplers filter at 16x
+    /// (`crate::sampler::aniso16`): asked by the settings file
+    /// (`anisotropic_filtering`) or `LARP_ANISO_16`.
+    aniso16: bool,
     /// The loaded D3D12 runtime's modules: path, size and time.
     modules: [Vec<u8>; 2],
     /// The `LARP_` and `VKD3D_` variables that may change a description.
@@ -1452,6 +1468,12 @@ impl Parts {
             Some(true) => 2,
         }]);
         part(self.samplers);
+        // Only when asked for: a run at the title's own levels keeps the
+        // byte stream it had before the option existed, so no manifest is
+        // rebuilt for a player who did not ask for 16x.
+        if self.aniso16 {
+            part(b"LARP_ANISO_16=1");
+        }
         for module in &self.modules {
             part(module);
         }
@@ -1488,6 +1510,7 @@ fn identity_now(dir: &Path) -> [u8; IDENTITY] {
         native_16bit_ops: crate::host::native_16bit_ops(),
         // After the host is made: its device primes the samplers.
         samplers: super::samplers::identity(),
+        aniso16: crate::sampler::aniso16(),
         modules: [module("d3d12.dll"), module("D3D12Core.dll")],
         env: blob_env(std::env::vars_os()),
     };
@@ -1730,6 +1753,7 @@ mod tests {
             is_amd: false,
             native_16bit_ops: None,
             samplers: b"title places",
+            aniso16: false,
             modules: [b"d3d12.dll: C:/w/d3d12.dll".to_vec(), b"D3D12Core.dll: not loaded".to_vec()],
             env: vec![(b"LARP_X".to_vec(), b"1".to_vec())],
         }
@@ -1766,7 +1790,7 @@ mod tests {
     #[test]
     fn every_part_changes_the_identity() {
         type Flip = fn(&mut Parts);
-        let flips: [(&str, Flip); 22] = [
+        let flips: [(&str, Flip); 23] = [
             ("dir", |p| p.dir.push(b'2')),
             ("sources", |p| p.sources[31] ^= 1),
             ("build config", |p| p.build_config = "features=diagnostics;profile=release"),
@@ -1787,6 +1811,8 @@ mod tests {
                 p.samplers = b"title places\x19\0\0\0"
             }),
             ("samplers unordered", |p| p.samplers = b"unordered"),
+            // The 16x samplers of the title, on every card.
+            ("the title's own anisotropy", |p| p.aniso16 = true),
             ("d3d12", |p| p.modules[0].push(b'!')),
             ("d3d12core", |p| p.modules[1] = b"D3D12Core.dll: C:/w/D3D12Core.dll".to_vec()),
             ("env value", |p| p.env[0].1 = b"2".to_vec()),
@@ -2191,6 +2217,33 @@ mod tests {
         assert!(!affects_blobs(OsStr::new("LARP_RT_HIGH_FULL_REFLECTIONS")));
         assert!(!affects_blobs(OsStr::new("LARP_RT_LOADING_ZEROS")));
         assert_ne!(with(Some(("LARP_RESOLUTION", "3840x2160"))), base);
+    }
+
+    /// 16x anisotropic filtering changes pipelines, and `Parts::aniso16`
+    /// holds the outcome: the variable's spelling adds nothing, and the flag
+    /// itself changes the identity on every card. The other new switches
+    /// reach no pipeline's description.
+    #[test]
+    fn the_anisotropy_switch_and_the_sampler_options_keep_or_change_the_manifest() {
+        let with = |aniso: bool, extra: Option<(&str, &str)>| {
+            let mut p = parts();
+            p.aniso16 = aniso;
+            let vars = [("LARP_SHADER_REPLACE", "1")].into_iter().chain(extra);
+            p.env = blob_env(vars.map(|(k, v)| (OsString::from(k), OsString::from(v))));
+            p.identity()
+        };
+        let base = with(false, None);
+        for value in ["0", "1", "on"] {
+            assert_eq!(with(false, Some(("LARP_ANISO_16", value))), base, "LARP_ANISO_16={value}");
+        }
+        assert_ne!(with(true, None), base, "16x asked for is another identity");
+        assert_eq!(with(true, Some(("LARP_ANISO_16", "1"))), with(true, None));
+        assert_eq!(with(false, Some(("LARP_FULL_REFLECTIONS", "1"))), base);
+        assert_eq!(with(false, Some(("LARP_SECONDARY_MIP_BIAS", "soft"))), base);
+        for knob in ["LARP_ANISO_16", "LARP_FULL_REFLECTIONS", "LARP_SECONDARY_MIP_BIAS"] {
+            assert!(RUNTIME_ONLY.contains(&knob), "{knob}");
+            assert!(!affects_blobs(OsStr::new(knob)), "{knob}");
+        }
     }
 
     /// How many people and cars the title places is no input of a pipeline.

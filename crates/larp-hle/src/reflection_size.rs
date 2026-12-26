@@ -34,16 +34,27 @@
 //! `LARP_RT_HIGH_FULL_REFLECTIONS=0` is the game's own path at every tier:
 //! nothing of the image is read, changed or hooked, so High stays at half
 //! size and Ultra keeps the game's upscale byte.
+//!
+//! The `full_reflections` option (`LARP_FULL_REFLECTIONS`, off by default;
+//! VODKA `951d032`) takes the one choice of Ultra's to the levels below High
+//! as well: at start the Low and Medium rows' three shifts go from 1 to 0 when
+//! they are the retail ones, and the upscale byte is then 0 at every tier
+//! ([`full_at`]). No other cost of Ultra's is taken and no shader or code of
+//! the title's is changed. `LARP_RT_HIGH_FULL_REFLECTIONS=0` still leaves the
+//! whole table as the game has it.
 
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicI32, AtomicU8, AtomicUsize, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU8, AtomicUsize, Ordering::Relaxed};
 
 use larp_loader::callhook::{self, Regs};
 
 /// The retail build these offsets are for (1.0.2.1, the BLAKE3 of the exe).
 const RETAIL_BUILD: &str = "b99f876b74d4a77f03af5f878223b27bd647b5c35a79d5decd9f716504239e93";
 
-/// The ray-tracing quality table's High (tier 2) and Ultra (tier 3) rows.
+/// The ray-tracing quality table (stride 0x100): Low (0), Medium (1), High
+/// (2) and Ultra (3) rows.
+const LOW_ROW: usize = 0x6b4_d760;
+const MEDIUM_ROW: usize = 0x6b4_d860;
 const HIGH_ROW: usize = 0x6b4_d960;
 const ULTRA_ROW: usize = 0x6b4_da60;
 /// A row's three reflection size shifts.
@@ -56,10 +67,32 @@ const SR_UPSCALE: usize = 0x6b4_df58;
 const SR_RESET: usize = 0x1ee_a9e0;
 const SR_RESET_PROLOGUE: [u8; 7] = [0x55, 0x41, 0x57, 0x41, 0x56, 0x41, 0x55];
 
-/// Whether GI `tier` traces reflections at the full render size once
-/// [`install`] has set the High row: High and Ultra.
+/// Whether the `full_reflections` option was asked for this run
+/// (`larp_hle::settings` `ours`).
+static EVERY_TIER: AtomicBool = AtomicBool::new(false);
+
+/// Asks for the full render size at every GI tier (`full_reflections`,
+/// `LARP_FULL_REFLECTIONS`). Read at [`install`], before the title runs.
+pub fn ask_every_tier(on: bool) {
+    EVERY_TIER.store(on, Relaxed);
+}
+
+/// Whether every tier was asked for.
+fn every_tier() -> bool {
+    EVERY_TIER.load(Relaxed)
+}
+
+/// Whether GI `tier` traces reflections at the full render size: High and
+/// Ultra once [`install`] has set the High row, and every tier when the
+/// `full_reflections` option asked for it.
+fn full_for(tier: i32, every_tier: bool) -> bool {
+    every_tier || tier >= 2
+}
+
+/// [`full_for`] with this run's option: [`install`] has set the rows by the
+/// time a reset or a frame asks.
 fn full_at(tier: i32) -> bool {
-    tier >= 2
+    full_for(tier, every_tier())
 }
 
 /// What [`install`] does with the image, from the switch and the build
@@ -107,17 +140,33 @@ fn high_full_wanted() -> bool {
 /// What the title's globals must be before anything is written.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Found {
+    low: [i32; 3],
+    medium: [i32; 3],
     high: [i32; 3],
     ultra: [i32; 3],
     upscale: u8,
 }
 
-/// Why the globals are not the retail ones (`None` when they are).
+/// Why the globals are not the retail ones (`None` when they are): Ultra's
+/// shifts 0, Low, Medium and High's 1, and the upscale byte 1. `High` is
+/// checked before any write of [`install`] (it runs once).
 fn not_retail(found: Found) -> Option<String> {
     if found.ultra != [0; 3] {
         return Some(format!(
             "Ultra's reflection size shifts are {:?}, not [0, 0, 0]",
             found.ultra
+        ));
+    }
+    if found.low != [1; 3] {
+        return Some(format!(
+            "Low's reflection size shifts are {:?}, not [1, 1, 1]",
+            found.low
+        ));
+    }
+    if found.medium != [1; 3] {
+        return Some(format!(
+            "Medium's reflection size shifts are {:?}, not [1, 1, 1]",
+            found.medium
         ));
     }
     if found.high != [1; 3] {
@@ -283,6 +332,8 @@ pub unsafe fn install(blake3_hex: &str, base: usize) {
     };
     // SAFETY: as above.
     let found = Found {
+        low: row(LOW_ROW),
+        medium: row(MEDIUM_ROW),
         high: row(HIGH_ROW),
         ultra: row(ULTRA_ROW),
         upscale: unsafe { byte(base, SR_UPSCALE) }.load(Relaxed),
@@ -306,10 +357,27 @@ pub unsafe fn install(blake3_hex: &str, base: usize) {
         // SAFETY: the retail image's data globals, checked above.
         unsafe { dword(base, HIGH_ROW + s) }.store(0, Relaxed);
     }
+    // `full_reflections`: the rows below High to the full render size too
+    // (the half-grid switches of VODKA `951d032`, the same three dwords).
+    if every_tier() {
+        for at in [LOW_ROW, MEDIUM_ROW] {
+            for s in SHIFTS {
+                // SAFETY: the retail image's data globals, checked above.
+                unsafe { dword(base, at + s) }.store(0, Relaxed);
+            }
+        }
+    }
     BASE.store(base, Relaxed);
-    tracing::info!(
-        "RT reflection size: full render size at GI High and Ultra (LARP_RT_HIGH_FULL_REFLECTIONS=0 leaves the game's own sizes)"
-    );
+    if every_tier() {
+        tracing::info!(
+            "RT reflection size: full render size at every GI tier (full_reflections; \
+             LARP_RT_HIGH_FULL_REFLECTIONS=0 leaves the game's own sizes)"
+        );
+    } else {
+        tracing::info!(
+            "RT reflection size: full render size at GI High and Ultra (LARP_RT_HIGH_FULL_REFLECTIONS=0 leaves the game's own sizes)"
+        );
+    }
 }
 
 #[cfg(test)]
@@ -317,6 +385,8 @@ mod tests {
     use super::*;
 
     const RETAIL: Found = Found {
+        low: [1, 1, 1],
+        medium: [1, 1, 1],
         high: [1, 1, 1],
         ultra: [0, 0, 0],
         upscale: 1,
@@ -540,10 +610,42 @@ mod tests {
 
     #[test]
     fn high_and_ultra_are_the_full_size_tiers() {
-        // Tiers 0 Low, 1 Medium, 2 High, 3 Ultra.
+        // Tiers 0 Low, 1 Medium, 2 High, 3 Ultra, without `full_reflections`...
         assert_eq!(
-            (0..=3).map(full_at).collect::<Vec<_>>(),
+            (0..=3).map(|t| full_for(t, false)).collect::<Vec<_>>(),
             [false, false, true, true]
+        );
+        // ...and with it, Ultra's choice at every tier.
+        assert_eq!(
+            (0..=3).map(|t| full_for(t, true)).collect::<Vec<_>>(),
+            [true; 4]
+        );
+    }
+
+    /// `full_reflections` (`ask_every_tier`, the option's `ours`) makes every
+    /// GI tier full size. Run in a process of its own: the flag is one for
+    /// the process, as in the game.
+    #[test]
+    fn the_option_makes_every_gi_tier_full_size() {
+        const ALONE: &str = "TEST_REFLECTION_SIZE_EVERY_TIER";
+        if std::env::var_os(ALONE).is_some() {
+            assert!(!every_tier(), "off unless asked for");
+            ask_every_tier(true);
+            assert!(every_tier());
+            assert_eq!((0..=3).map(full_at).collect::<Vec<_>>(), [true; 4]);
+            return;
+        }
+        let current = std::thread::current();
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", current.name().expect("named libtest thread")])
+            .env(ALONE, "1")
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            output.status.success() && stdout.contains("test result: ok. 1 passed"),
+            "{stdout} {}",
+            String::from_utf8_lossy(&output.stderr)
         );
     }
 
@@ -591,6 +693,18 @@ mod tests {
             "{:?}",
             not_retail(ultra_moved)
         );
+        // The rows `full_reflections` zeroes are checked as shipped too,
+        // before anything is written.
+        for (what, found) in [
+            ("Low's", Found { low: [0, 1, 1], ..RETAIL }),
+            ("Medium's", Found { medium: [1, 0, 1], ..RETAIL }),
+        ] {
+            assert!(
+                not_retail(found).is_some_and(|w| w.contains(what)),
+                "{:?}",
+                not_retail(found)
+            );
+        }
         let upscale_off = Found {
             upscale: 0,
             ..RETAIL

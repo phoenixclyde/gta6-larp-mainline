@@ -233,6 +233,13 @@ fn start_reason_key(why: &str) -> Option<&'static str> {
         "host GPU upload buffers are chosen once at device startup" => "setting.start_reason.upload_buffers",
         "the experimental HUD frame reset is unavailable" => "setting.start_reason.hud_reset",
         "the console and the output size are set before the title starts" => "setting.start_reason.small_card",
+        "the title's samplers are made with it once, at start" => {
+            "setting.start_reason.texture_sharpness"
+        },
+        "the title's samplers and pipelines are made with it" => {
+            "setting.start_reason.anisotropic_filtering"
+        },
+        "the title's quality table is changed at the start" => "setting.start_reason.full_reflections",
         _ => return None,
     };
     Some(key)

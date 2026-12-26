@@ -100,6 +100,48 @@ const TITLE: [Words; 27] = [
     [0x0, 0x3, 0x3, 0x1, 0x0, 0x1, 0x1, 0x0, 0x0, 0x41400000],
 ];
 
+/// The anisotropic ones of [`TITLE`] at 16x (its entries 10, 14, 16 and 17,
+/// and 18), made after it when this run filters at 16x (`crate::sampler::aniso16`,
+/// the `anisotropic_filtering` option or `LARP_ANISO_16`). Places of their own:
+/// pipelines without them keep their blobs whichever way the option is, and
+/// those with them have one blob for each. Appended after [`TITLE`], never
+/// before or between its entries. (larp-more-better, VODKA `951d032`.)
+const TITLE_ANISO16: [Words; 4] = [
+    [0x55, 0x1, 0x1, 0x1, 0x0, 0x10, 0x1, 0x0, 0x0, 0x41400000],
+    [0x55, 0x4, 0x4, 0x4, 0x0, 0x10, 0x1, 0x0, 0x0, 0x41400000],
+    [0x55, 0x3, 0x3, 0x3, 0x0, 0x10, 0x1, 0x0, 0x0, 0x41400000],
+    [0x55, 0x1, 0x1, 0x1, 0xbfc00000, 0x10, 0x1, 0x0, 0x0, 0x41400000],
+];
+
+/// The title's samplers for a run that filters at 16x or at its own level
+/// (`aniso16`): [`TITLE`], then [`TITLE_ANISO16`] when asked for. The places
+/// of [`TITLE`] stay the first 27 either way.
+fn listed(aniso16: bool) -> Vec<Words> {
+    let more: &[Words] = if aniso16 { &TITLE_ANISO16 } else { &[] };
+    TITLE.iter().chain(more).copied().collect()
+}
+
+/// The title's samplers this run starts from (`crate::sampler::aniso16`).
+fn title() -> Vec<Words> {
+    listed(crate::sampler::aniso16())
+}
+
+/// The static samplers of a shader with the anisotropy asked for
+/// ([`TITLE_ANISO16`]): what [`places`] and the root signature take. One of a
+/// single tap stays: a point sampler and a linear one look the same here
+/// (`StaticSampler::from_words`), and a point sampler must not get more.
+pub(crate) fn asked(samplers: &[StaticSampler]) -> Vec<StaticSampler> {
+    raised(samplers, crate::sampler::aniso16())
+}
+
+fn raised(samplers: &[StaticSampler], aniso16: bool) -> Vec<StaticSampler> {
+    let one = |s: &StaticSampler| StaticSampler {
+        max_anisotropy: crate::sampler::ratio(s.filter, s.max_anisotropy, aniso16 && s.max_anisotropy > 1),
+        ..*s
+    };
+    samplers.iter().map(one).collect()
+}
+
 /// How the driver is given a sampler for it to take its place.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Method {
@@ -337,7 +379,7 @@ impl Refused {
 fn refused(method: Method, at: usize) -> Refused {
     match method {
         Method::RootSignature => Refused::Prefix,
-        Method::Pipeline if at < TITLE.len() => Refused::Unordered,
+        Method::Pipeline if at < title().len() => Refused::Unordered,
         Method::Pipeline => Refused::Prefix,
     }
 }
@@ -385,10 +427,10 @@ fn method(wine: bool, nvidia: impl FnOnce() -> bool) -> Option<Method> {
     }
 }
 
-/// The order every run starts with: [`TITLE`], then those of `listed` not in
-/// it, each once, in their order.
+/// The order every run starts with: the title's ([`listed`]), then those of
+/// `listed` (the list under Wine) not in it, each once, in their order.
 fn every_run(listed: &[Words]) -> Vec<Words> {
-    let mut order = TITLE.to_vec();
+    let mut order = title();
     for w in listed {
         if !order.contains(w) {
             order.push(*w);
@@ -931,6 +973,54 @@ mod tests {
     fn the_titles_samplers_are_distinct() {
         let distinct: std::collections::HashSet<_> = TITLE.iter().collect();
         assert_eq!(distinct.len(), TITLE.len());
+        let all = listed(true);
+        let distinct: std::collections::HashSet<_> = all.iter().collect();
+        assert_eq!(distinct.len(), all.len(), "the 16x forms are distinct from the title's and each other");
+    }
+
+    /// With the option off the title's list is [`TITLE`] alone; at 16x the
+    /// four forms follow it and cover its anisotropic entries (10, 14, 16,
+    /// 17 and 18), which the test of [`raised`] pins.
+    #[test]
+    fn the_16x_samplers_follow_the_titles_and_cover_its_anisotropic_ones() {
+        assert_eq!(listed(false), TITLE);
+        assert!(listed(true).starts_with(&TITLE));
+        let own: Vec<_> = TITLE.iter().map(sampler).collect();
+        assert_eq!(raised(&own, false), own);
+        let mut found = Vec::new();
+        for (place, (s, own)) in raised(&own, true).iter().zip(&own).enumerate() {
+            if own.filter == 0x55 {
+                assert_eq!(*s, StaticSampler { max_anisotropy: 16, ..*own });
+                found.push((place, listed(true).iter().position(|w| *w == words(s)).unwrap()));
+            } else {
+                assert_eq!(s, own, "place {place}");
+            }
+        }
+        assert_eq!(found, [(10, 27), (14, 28), (16, 29), (17, 29), (18, 30)]);
+    }
+
+    #[test]
+    fn a_static_sampler_of_one_tap_is_not_raised() {
+        // Anisotropic point filters in the words, with a ratio of 1 and of 4.
+        let sampler = |ratio: u32| StaticSampler::from_words([ratio << 9, 0xfff << 12, 2 << 20 | 2 << 22 | 1 << 26, 0]);
+        assert_eq!((sampler(0).filter, sampler(0).max_anisotropy), (0x55, 1));
+        assert_eq!(raised(&[sampler(0)], true), [sampler(0)]);
+        assert_eq!(raised(&[sampler(2)], true)[0].max_anisotropy, 16);
+        // Off: the title's own words, whatever the filter.
+        assert_eq!(raised(&[sampler(2)], false), [sampler(2)]);
+    }
+
+    /// The title's order is [`TITLE`] alone unless 16x is asked for, and the
+    /// identity of the order tells a run at 16x from one at the title's own
+    /// levels (a manifest made under one is not read under the other).
+    #[test]
+    fn the_16x_order_is_the_titles_and_the_list_and_another_identity() {
+        assert_eq!(title(), TITLE, "off unless asked for");
+        assert_ne!(identity_of(&[&TITLE[..], &TITLE_ANISO16[..]].concat()), b"title places");
+        assert_ne!(
+            identity_of(&[&TITLE[..], &TITLE_ANISO16[..], &[other(1)][..]].concat()),
+            identity_of(&[&TITLE[..], &[other(1)][..]].concat())
+        );
     }
 
     /// A sampler outside [`TITLE`], told apart by its least LOD.

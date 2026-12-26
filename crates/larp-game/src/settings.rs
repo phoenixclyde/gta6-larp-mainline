@@ -71,6 +71,17 @@ pub enum Target {
     /// The levels below the title's choice every streamed texture is asked
     /// for (`larp_gpu::cardmem` `ask_texture_drop`): 0 to 2.
     TextureDetail,
+    /// How much of the bias the title gives its material textures for the
+    /// upscaler is used (`larp_gpu::ask_texture_sharpness`): 0 all of it
+    /// (default), 1 one level softer, 2 none.
+    TextureSharpness,
+    /// Whether the title's anisotropic samplers filter at 16x
+    /// (`larp_gpu::ask_aniso16`): 0 at its own level (default), 1 at 16x.
+    AnisotropicFiltering,
+    /// Reflections at the full render size at every quality level, as the
+    /// title's Ultra does (`larp_hle::reflection_size`): 0 the level's own
+    /// (default), 1 the full size.
+    FullReflections,
     /// Opt-in NVAPI CPU-Visible VRAM (CVV) for NVIDIA GPUs with Resizable BAR /
     /// expanded BAR1 (> 256 MiB) when D3D12 `GPU_UPLOAD` is unavailable: 0 off, 1 on.
     NvapiCvv,
@@ -137,6 +148,8 @@ impl Target {
             Target::FrameGeneration => Some("off"),
             Target::FrameGenerator => Some("DLSS where the card has it, else FSR"),
             Target::TextureDetail => Some("full"),
+            Target::TextureSharpness => Some("sharp"),
+            Target::AnisotropicFiltering | Target::FullReflections => Some("off"),
             Target::NvapiCvv | Target::SmallCard => Some("off"),
             Target::Language => Some("auto"),
             Target::FirstPersonOnFoot | Target::FirstPersonVehicle => Some("on"),
@@ -168,6 +181,9 @@ impl Target {
             | Target::FrameGeneration
             | Target::FrameGenerator
             | Target::TextureDetail
+            | Target::TextureSharpness
+            | Target::AnisotropicFiltering
+            | Target::FullReflections
             | Target::WeatherFix
             | Target::WeatherRainSky
             | Target::NvapiCvv
@@ -705,6 +721,36 @@ pub const SETTINGS: &[Setting] = &[
         env: Some("LARP_TEXTURE_DETAIL"),
     },
     Setting {
+        key: "texture_sharpness",
+        page: Page::Picture,
+        label: "Texture sharpness",
+        about: "How much of the bias the title gives its material textures for the upscaler is used. Sharp keeps fine texture detail when upscaling, as the title asks. Soft is one level softer, for grating or fabric that shimmers. Off ignores it and looks blurry.",
+        target: Target::TextureSharpness,
+        choices: &[c("sharp", 0.0), c("soft", 1.0), c("off", 2.0)],
+        when: When::Start("the title's samplers are made with it once, at start"),
+        env: Some("LARP_SECONDARY_MIP_BIAS"),
+    },
+    Setting {
+        key: "anisotropic_filtering",
+        page: Page::Picture,
+        label: "16x anisotropic filtering",
+        about: "Keeps roads, floors and walls sharp when seen at a low angle: the title's anisotropic samplers filter at 16x instead of its own, lower levels. Off leaves them as the title made them (the default). A change makes some pipelines again.",
+        target: Target::AnisotropicFiltering,
+        choices: SWITCH,
+        when: When::Start("the title's samplers and pipelines are made with it"),
+        env: Some("LARP_ANISO_16"),
+    },
+    Setting {
+        key: "full_reflections",
+        page: Page::Picture,
+        label: "Full-detail reflections",
+        about: "Ray-traced reflections at the full render size at every quality level, as the title's Ultra does, not only at GI High and Ultra. Costs GPU time. Off leaves each level its own size (the default).",
+        target: Target::FullReflections,
+        choices: SWITCH,
+        when: When::Start("the title's quality table is changed at the start"),
+        env: Some("LARP_FULL_REFLECTIONS"),
+    },
+    Setting {
         key: "draw_scale",
         page: Page::Picture,
         label: "Draw distance scale",
@@ -1231,5 +1277,38 @@ mod locale_tests {
                 );
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod sampler_option_tests {
+    use super::{SETTINGS, Target, When};
+
+    /// The three options of VODKA `951d032`: sharp by default as the title
+    /// has it, 16x anisotropic filtering and full-detail reflections opt-in
+    /// (both off by default in this tree; VODKA's 16x is on by default).
+    #[test]
+    fn the_sampler_and_reflection_options_keep_their_defaults_and_variables() {
+        for (key, target, env, default) in [
+            ("texture_sharpness", Target::TextureSharpness, "LARP_SECONDARY_MIP_BIAS", "sharp"),
+            ("anisotropic_filtering", Target::AnisotropicFiltering, "LARP_ANISO_16", "off"),
+            ("full_reflections", Target::FullReflections, "LARP_FULL_REFLECTIONS", "off"),
+        ] {
+            let s = SETTINGS
+                .iter()
+                .find(|s| s.key == key)
+                .unwrap_or_else(|| panic!("{key} is no option"));
+            assert_eq!((s.target, s.env), (target, Some(env)), "{key}");
+            assert!(matches!(s.when, When::Start(_)), "{key}");
+            assert!(!s.target.in_block(), "{key}");
+            let named = s.target.layer_default().expect("a layer option names its default");
+            assert_eq!(named, default, "{key}");
+            assert!(s.choices.iter().any(|c| c.text == named), "{key}: the default is one of the choices");
+        }
+        let sharpness = SETTINGS.iter().find(|s| s.key == "texture_sharpness").unwrap();
+        assert_eq!(
+            sharpness.choices.iter().map(|c| (c.text, c.value)).collect::<Vec<_>>(),
+            [("sharp", 0.0), ("soft", 1.0), ("off", 2.0)]
+        );
     }
 }

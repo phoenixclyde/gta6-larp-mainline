@@ -166,6 +166,7 @@ pub mod rootsize;
 pub mod rr;
 mod rt;
 mod sampler;
+pub use sampler::{ask_aniso16, ask_texture_sharpness, parse_texture_sharpness, sampler_options};
 mod sessionwatch;
 pub mod shader_cache;
 pub mod shader_replace;

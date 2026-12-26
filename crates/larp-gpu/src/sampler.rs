@@ -4,6 +4,7 @@
 //! translation.)
 
 use std::sync::OnceLock;
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 
 use windows::Win32::Graphics::Direct3D12::*;
 
@@ -43,8 +44,25 @@ impl Fields {
         aniso_point_mip: bool,
         upscaler_scale: Option<f32>,
     ) -> D3D12_SAMPLER_DESC {
+        self.host_with(aniso_point_mip, upscaler_scale, upscaler_bias(), aniso16())
+    }
+
+    /// [`Self::host_with_upscale`] with this run's options given, so that the
+    /// tests do not depend on the process's settings.
+    fn host_with(
+        &self,
+        aniso_point_mip: bool,
+        upscaler_scale: Option<f32>,
+        bias: UpscalerBias,
+        aniso16: bool,
+    ) -> D3D12_SAMPLER_DESC {
         let linear = |f: u32| u32::from(f == 1 || f == 3);
-        let aniso = self.mag >= 2 || self.min >= 2;
+        // Anisotropic point with one tap reads one texel: a point sampler.
+        // As an anisotropic one the host would smooth it. Taken when the 16x
+        // filtering is asked for so that raising does not smooth it
+        // (larp-more-better); without it the title's own translation stays.
+        let one_tap = aniso16 && self.mag == 2 && self.min == 2 && self.anisotropy <= 1;
+        let aniso = !one_tap && (self.mag >= 2 || self.min >= 2);
         // The console compares when the instruction says so, with the
         // sampler's function; the host needs a comparison sampler for that.
         // A sampler given a real test (less ... greater-or-equal) is one;
@@ -65,6 +83,10 @@ impl Fields {
         } else {
             linear(self.min) << 4 | linear(self.mag) << 2 | u32::from(self.mip == 2)
         };
+        // The filter as the host is given it, reduction type included: only
+        // `D3D12_FILTER_ANISOTROPIC` (0x55) is raised to 16x below, not the
+        // comparison or minimum and maximum ones.
+        let filter = reduction << 7 | filter;
         let min_lod = finite_lod(self.min_lod, 0.0);
         // Without a mip filter the console clamps sampling to `min_lod`.
         let max_lod = if self.mip == 0 {
@@ -88,17 +110,20 @@ impl Fields {
             && self.mip != 0
             && min_lod < max_lod
             && (aniso || linear(self.min) != 0 || linear(self.mag) != 0);
+        // Word 12 through the option (`texture_sharpness`): sharp as the
+        // title gives it, soft one level up (never above 0), off none.
+        let secondary = bias.of(self.bias[1]);
         let secondary = if filtered_mipped
-            && self.bias[1].is_finite()
-            && self.bias[1] < 0.0
+            && secondary.is_finite()
+            && secondary < 0.0
             && let Some(floor) = nyquist_secondary_floor(upscaler_scale)
         {
-            self.bias[1].max(floor)
+            secondary.max(floor)
         } else {
-            self.bias[1]
+            secondary
         };
         D3D12_SAMPLER_DESC {
-            Filter: D3D12_FILTER((reduction << 7 | filter) as i32),
+            Filter: D3D12_FILTER(filter as i32),
             AddressU: address_mode(self.address[0]),
             AddressV: address_mode(self.address[1]),
             AddressW: address_mode(self.address[2]),
@@ -111,7 +136,7 @@ impl Fields {
             // full bias within D3D12's range when no attenuation applies.
             MipLODBias: larp_shader::emit::lod_bias(self.bias[0], secondary),
             MaxAnisotropy: if aniso {
-                self.anisotropy.clamp(1, 16)
+                ratio(filter, self.anisotropy.clamp(1, 16), aniso16)
             } else {
                 1
             },
@@ -125,6 +150,153 @@ impl Fields {
             MaxLOD: max_lod,
         }
     }
+}
+
+/// What becomes of the bias the title sets for its upscaler: the second LOD
+/// bias word of its samplers (word 12), chosen with the option
+/// `texture_sharpness` or `LARP_SECONDARY_MIP_BIAS`.
+///
+/// The title leaves the primary bias (word 11) at 0 and writes
+/// `log2(render / output) - 1` into word 12 of its numbered material
+/// samplers, the NVIDIA-recommended bias for DLSS, with every upscaler.
+/// Samplers its code makes for post-processing carry 0, and so does a
+/// `manual_mip_bias`: word 12 never stacks on another bias.
+///
+/// Ported from VODKA `951d032` (GPL-3.0-or-later), where `soft` was a
+/// separate option (`LARP_SECONDARY_MIP_BIAS`). This tree always applied
+/// word 12 with the upscaler's Nyquist floor, which is `sharp` here: the
+/// default is `sharp`, the same as the VODKA commit.
+///
+/// The numbers are the option's (`larp_game::settings`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+enum UpscalerBias {
+    /// Word 12 as the title gives it.
+    Sharp = 0,
+    /// One level softer and never above 0, which is `log2(render / output)`:
+    /// the level the output size calls for. Fine repeating textures (metal
+    /// grating, woven fabric) shimmer less.
+    Soft = 1,
+    /// Word 12 ignored, the primary bias alone: what the title asked for
+    /// before the toggles.
+    Off = 2,
+}
+
+/// The mode unless another is asked for: the title's own bias, as this tree
+/// has always given it.
+const DEFAULT_UPSCALER_BIAS: UpscalerBias = UpscalerBias::Sharp;
+
+/// The mode [`ask_texture_sharpness`] was given last.
+static ASKED: AtomicU8 = AtomicU8::new(DEFAULT_UPSCALER_BIAS as u8);
+
+/// Chooses how much of the title's upscaler bias its textures get: 0 all of
+/// it, 1 one level less, 2 none. Given by `larp_hle::settings` when it loads,
+/// before the title runs. Read once, with the first sampler, so a later call
+/// changes nothing until the next start.
+pub fn ask_texture_sharpness(mode: u32) {
+    ASKED.store(UpscalerBias::from_number(mode) as u8, Ordering::Relaxed);
+}
+
+/// The number [`ask_texture_sharpness`] takes for a word of
+/// `LARP_SECONDARY_MIP_BIAS`. `None`: it names no mode.
+pub fn parse_texture_sharpness(word: &str) -> Option<u32> {
+    UpscalerBias::parse(word).map(|mode| mode as u32)
+}
+
+impl UpscalerBias {
+    /// The mode a value names, with the words the switch took when it was on
+    /// or off only. `None`: a value that names no mode.
+    fn parse(value: &str) -> Option<Self> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "sharp" | "1" | "on" | "true" | "yes" => Some(Self::Sharp),
+            "soft" => Some(Self::Soft),
+            "off" | "0" | "false" | "no" => Some(Self::Off),
+            _ => None,
+        }
+    }
+
+    /// The mode of a number, the default for one that is none.
+    fn from_number(mode: u32) -> Self {
+        match mode {
+            0 => Self::Sharp,
+            1 => Self::Soft,
+            2 => Self::Off,
+            _ => DEFAULT_UPSCALER_BIAS,
+        }
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            Self::Sharp => "sharp",
+            Self::Soft => "soft",
+            Self::Off => "off",
+        }
+    }
+
+    /// What this mode makes of word 12. Only a negative value is the
+    /// upscaler's; a positive one (none was seen) is a sampler's own blur and
+    /// is kept whole unless off.
+    fn of(self, secondary: f32) -> f32 {
+        match self {
+            Self::Off => 0.0,
+            Self::Sharp => secondary,
+            Self::Soft => {
+                let given = if secondary.is_finite() { secondary } else { 0.0 };
+                if given < 0.0 {
+                    // Before any clamp, so that Ultra Performance (-2.585)
+                    // gives log2(1/3) and not -1.
+                    (given + 1.0).min(0.0)
+                } else {
+                    given
+                }
+            }
+        }
+    }
+}
+
+/// The mode for this run, logged once, when the first sampler is made.
+fn upscaler_bias() -> UpscalerBias {
+    static MODE: OnceLock<UpscalerBias> = OnceLock::new();
+    *MODE.get_or_init(|| {
+        let mode = UpscalerBias::from_number(ASKED.load(Ordering::Relaxed).into());
+        tracing::info!(mode = mode.name(), "sampler: the title's upscaler LOD bias (texture_sharpness, LARP_SECONDARY_MIP_BIAS)");
+        mode
+    })
+}
+
+/// What [`ask_aniso16`] was given last. Off unless asked for (VODKA `951d032`
+/// has it on by default; this tree keeps its own lower levels as the default).
+static ASKED_ANISO16: AtomicBool = AtomicBool::new(false);
+
+/// Chooses whether the title's anisotropic samplers filter at 16x or at its
+/// own level. Given like [`ask_texture_sharpness`], but read once with the
+/// device: the static samplers are part of the pipelines.
+pub fn ask_aniso16(on: bool) {
+    ASKED_ANISO16.store(on, Ordering::Relaxed);
+}
+
+/// Whether this run filters at 16x, logged once.
+pub(crate) fn aniso16() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = ASKED_ANISO16.load(Ordering::Relaxed);
+        tracing::info!(on, "sampler: 16x anisotropic filtering (anisotropic_filtering, LARP_ANISO_16)");
+        on
+    })
+}
+
+/// The anisotropy of a sampler with this `D3D12_FILTER`, `own` the title's: at
+/// 16x every one that filters anisotropically already, however little. Others
+/// stay as they are: point, linear, comparison, minimum and maximum ones. The
+/// choice of samplers is larp-more-better's (VODKA `951d032`).
+pub(crate) fn ratio(filter: u32, own: u32, aniso16: bool) -> u32 {
+    if aniso16 && filter == D3D12_FILTER_ANISOTROPIC.0 as u32 { 16 } else { own }
+}
+
+/// What this run's samplers are made with, as [`ask_texture_sharpness`] and
+/// [`ask_aniso16`] take it. Fixes both for the run, like a first sampler.
+pub fn sampler_options() -> (u32, bool) {
+    (upscaler_bias() as u32, aniso16())
 }
 
 /// Nyquist floor for negative console secondary LOD bias under an active
@@ -688,5 +860,194 @@ mod tests {
         assert_eq!(filtered(0.0, -1.5).host_with_upscale(true, Some(0.0)).MipLODBias, -1.5);
         assert_eq!(filtered(0.0, -1.5).host_with_upscale(true, Some(f32::NAN)).MipLODBias, -1.5);
         assert_eq!(filtered(0.5, f32::NAN).host_with_upscale(true, Some(1.0)).MipLODBias, 0.5);
+    }
+
+    const MODES: [UpscalerBias; 3] = [UpscalerBias::Sharp, UpscalerBias::Soft, UpscalerBias::Off];
+
+    /// Console sampler fields with the shape the option tests ask for.
+    fn shaped(mag: u32, min: u32, anisotropy: u32, change: impl FnOnce(&mut Fields)) -> Fields {
+        let mut fields = Fields {
+            mag,
+            min,
+            mip: 2,
+            mode: 0,
+            address: [1, 1, 1],
+            anisotropy,
+            compare: 0,
+            min_lod: 0.0,
+            max_lod: 12.0,
+            bias: [0.0; 2],
+            border: [0.0; 4],
+        };
+        change(&mut fields);
+        fields
+    }
+
+    /// Textures stay sharp by default: the mode this tree has always given is
+    /// the default and the one the menu names (`texture_sharpness`).
+    #[test]
+    fn textures_are_sharp_unless_asked() {
+        assert_eq!(DEFAULT_UPSCALER_BIAS, UpscalerBias::Sharp);
+        assert_eq!(UpscalerBias::from_number(u32::MAX), UpscalerBias::Sharp);
+    }
+
+    /// `LARP_SECONDARY_MIP_BIAS` takes the mode names and the words the
+    /// switch took when it was only on or off.
+    #[test]
+    fn the_switch_takes_its_modes_and_the_old_words() {
+        for (words, mode) in [
+            (&["sharp", "1", "on", "true", "yes", " Sharp ", "1 ", "Yes\r\n"][..], Some(UpscalerBias::Sharp)),
+            (&["soft", "SOFT", " soft\t"][..], Some(UpscalerBias::Soft)),
+            (&["off", "0", "false", "no", "OFF", " 0 "][..], Some(UpscalerBias::Off)),
+            (&["", "  ", "2", "-0.5", "auto", "softer"][..], None),
+        ] {
+            for word in words {
+                assert_eq!(UpscalerBias::parse(word), mode, "{word:?}");
+            }
+        }
+        for mode in MODES {
+            assert_eq!(UpscalerBias::parse(mode.name()), Some(mode));
+            assert_eq!(UpscalerBias::from_number(mode as u32), mode);
+            assert_eq!(parse_texture_sharpness(mode.name()), Some(mode as u32));
+        }
+    }
+
+    /// Sharp is word 12 as the title gives it, soft one level up and never
+    /// above 0, off none of it; a positive word 12 is a sampler's own blur,
+    /// kept whole unless off, and the primary bias stays either way.
+    #[test]
+    fn each_mode_bends_word_12_as_the_option_says() {
+        let bias = |primary: f32, secondary: f32, mode: UpscalerBias| {
+            shaped(3, 3, 8, |f| f.bias = [primary, secondary])
+                .host_with(true, None, mode, false)
+                .MipLODBias
+        };
+        for (secondary, sharp, soft, off) in [
+            (-1.5f32, -1.5f32, -0.5f32, 0.0f32),
+            (-1.0, -1.0, 0.0, 0.0),
+            (-2.0, -2.0, -1.0, 0.0),
+            (-0.0, -0.0, -0.0, -0.0),
+            (0.0, 0.0, 0.0, 0.0),
+            (0.75, 0.75, 0.75, 0.0),
+        ] {
+            for (mode, expected) in MODES.into_iter().zip([sharp, soft, off]) {
+                let got = bias(0.0, secondary, mode);
+                assert!((got - expected).abs() < 1e-6, "{mode:?} {secondary}: {got} != {expected}");
+            }
+        }
+        // The primary bias stays with every mode.
+        assert_eq!(bias(0.5, -1.5, UpscalerBias::Sharp), -1.0);
+        assert_eq!(bias(0.5, -1.5, UpscalerBias::Soft), 0.0);
+        assert_eq!(bias(0.5, -1.5, UpscalerBias::Off), 0.5);
+        // A non-finite word 12 is no bias: soft and off drop it, sharp passes
+        // it on to the shared clamp as before.
+        for (value, soft, off) in [
+            (f32::NAN, 0.0f32, 0.0f32),
+            (f32::INFINITY, 0.0, 0.0),
+            (f32::NEG_INFINITY, 0.0, 0.0),
+        ] {
+            for (mode, expected) in [(UpscalerBias::Soft, soft), (UpscalerBias::Off, off)] {
+                let got = bias(0.0, value, mode);
+                assert_eq!(got, expected, "{mode:?} {value}");
+            }
+        }
+    }
+
+    /// At each upscaler mode: without one of ours, word 12 as the title wrote
+    /// it; with one, the Nyquist floor this tree has always applied holds
+    /// sharp and soft at `log2(render / output)`.
+    #[test]
+    fn the_modes_follow_the_render_scale_and_the_titles_own_bias() {
+        let bias = |mode: UpscalerBias, scale: Option<f32>, word12: f32| {
+            shaped(3, 3, 8, |f| f.bias = [0.0, word12])
+                .host_with(true, scale, mode, false)
+                .MipLODBias
+        };
+        // The title's own upscaler (DLAA, quality, balanced, performance, ultra
+        // performance), as the title writes word 12 there.
+        for (word12, sharp, soft) in [
+            (-1.0f32, -1.0f32, 0.0f32),
+            (-1.585, -1.585, -0.585),
+            (-1.786, -1.786, -0.786),
+            (-2.0, -2.0, -1.0),
+            (-2.585, -2.585, -1.585),
+        ] {
+            assert!((bias(UpscalerBias::Sharp, None, word12) - sharp).abs() < 1e-6, "{word12}");
+            assert!((bias(UpscalerBias::Soft, None, word12) - soft).abs() < 1e-6, "{word12}");
+            assert_eq!(bias(UpscalerBias::Off, None, word12), 0.0);
+        }
+        // With ours at a scale.
+        for (scale, word12) in [(1.0f32, -1.0f32), (2.0 / 3.0, -1.585), (0.58, -1.786), (0.5, -2.0), (1.0 / 3.0, -2.585)] {
+            let want = scale.log2();
+            for mode in [UpscalerBias::Sharp, UpscalerBias::Soft] {
+                let got = bias(mode, Some(scale), word12);
+                assert!((got - want).abs() < 1e-3, "{mode:?} at {scale}: {got} != {want}");
+            }
+            assert_eq!(bias(UpscalerBias::Off, Some(scale), word12), 0.0);
+        }
+    }
+
+    /// With the option off, the anisotropic filtering is the title's own
+    /// levels; with it on, every sampler that filters anisotropically goes to
+    /// 16x and nothing else moves. Raised, an anisotropic point sampler with
+    /// one tap stays a point sampler.
+    #[test]
+    fn aniso16_raises_what_the_title_filters_anisotropically_and_nothing_else() {
+        let ratios = |fields: Fields| {
+            [false, true].map(|on| fields.host_with(true, None, UpscalerBias::Sharp, on).MaxAnisotropy)
+        };
+        for (mag, min) in [(3, 3), (1, 3), (3, 1), (2, 3), (2, 1)] {
+            for own in [1, 2, 4, 8, 16] {
+                assert_eq!(ratios(shaped(mag, min, own, |_| ())), [own, 16], "{mag} {min} {own}");
+            }
+        }
+        // The linear mips the host takes make the filter 0x55 (`D3D12_FILTER_ANISOTROPIC`);
+        // point mips where the host has them (0x54) are not raised.
+        assert_eq!(shaped(3, 3, 4, |f| f.mip = 2).host_with(true, None, UpscalerBias::Sharp, true).Filter.0, 0x55);
+        assert_eq!(ratios(shaped(3, 3, 4, |f| f.mip = 1)), [4, 4]);
+        for (what, fields) in [
+            ("trilinear", shaped(1, 1, 4, |_| ())),
+            ("point", shaped(0, 0, 4, |_| ())),
+        ] {
+            assert_eq!(ratios(fields), [1, 1], "{what}");
+        }
+        for (what, fields) in [
+            ("comparison", shaped(3, 3, 4, |f| f.compare = 4)),
+            ("minimum", shaped(3, 3, 4, |f| f.mode = 1)),
+            ("maximum", shaped(3, 3, 4, |f| f.mode = 2)),
+        ] {
+            assert_eq!(ratios(fields), [4, 4], "{what}");
+        }
+    }
+
+    #[test]
+    fn an_anisotropic_point_sampler_with_one_tap_is_a_point_sampler_with_aniso16() {
+        for own in [0, 1] {
+            for (mip, filter) in [
+                (1, D3D12_FILTER_MIN_MAG_MIP_POINT),
+                (2, D3D12_FILTER_MIN_MAG_POINT_MIP_LINEAR),
+            ] {
+                let fields = shaped(2, 2, own, |f| f.mip = mip);
+                // Raised to 16x it must stay a point sampler.
+                let on = fields.host_with(true, None, UpscalerBias::Sharp, true);
+                assert_eq!((on.Filter, on.MaxAnisotropy), (filter, 1));
+                assert_eq!(ratio(on.Filter.0 as u32, on.MaxAnisotropy, true), 1);
+                // Without the option the title's own translation is kept: the
+                // anisotropic filter with one tap (`0x54`, with linear mips 1).
+                let off = fields.host_with(true, None, UpscalerBias::Sharp, false);
+                assert_eq!((off.Filter.0, off.MaxAnisotropy), (0x54 | i32::from(mip == 2), 1));
+            }
+        }
+        // Without a mip filter it reads its first mip, as every sampler does.
+        let flat = shaped(2, 2, 1, |f| (f.mip, f.min_lod, f.max_lod) = (0, 2.0, 9.0));
+        let d = flat.host_with(true, None, UpscalerBias::Sharp, true);
+        assert_eq!((d.Filter, d.MinLOD, d.MaxLOD), (D3D12_FILTER_MIN_MAG_MIP_POINT, 2.0, 2.0));
+        // The rest of it stays, its bias too.
+        let own = shaped(2, 2, 1, |f| (f.min_lod, f.max_lod, f.bias[0]) = (1.0, 9.0, -0.5));
+        let d = own.host_with(true, None, UpscalerBias::Sharp, true);
+        assert_eq!((d.MinLOD, d.MaxLOD, d.MipLODBias), (1.0, 9.0, -0.5));
+        // Two taps are anisotropic as they were.
+        let more = shaped(2, 2, 2, |_| ()).host_with(true, None, UpscalerBias::Sharp, true);
+        assert_eq!((more.Filter.0, more.MaxAnisotropy), (0x55, 16));
     }
 }
