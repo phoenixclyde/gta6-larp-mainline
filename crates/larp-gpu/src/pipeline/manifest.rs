@@ -463,13 +463,15 @@ const RUNTIME_ONLY: &[&str] = &[
     // (`larp_loader::crash`): logging only, never a pipeline input.
     "LARP_EXCEPTION_LOG_ALL",
     "LARP_TITLE_WATCHDOG",
-    // The world table clear's and record peer's diagnostic VEH and skip
-    // switches (#2568, record peer): title CPU code only, never a pipeline's
-    // description or translation.
+    // The world table clear's, record peer's and type-2 sort's diagnostic
+    // VEH and skip switches (#2568, record peer, T-319): title CPU code
+    // only, never a pipeline's description or translation.
     "LARP_WORLD_TABLE_GUARD",
     "LARP_TABLE_CLEAR_GUARD",
     "LARP_RECORD_PEER_GUARD",
     "LARP_RECORD_PEER_SKIP",
+    "LARP_SORT_NULL_GUARD",
+    "LARP_SORT_NULL_SKIP",
     // Startup window rectangle (`larp_hle::modules::lifecycle`): window only,
     // never a pipeline blob input.
     "LARP_WINDOW_AT",
@@ -2565,6 +2567,10 @@ mod tests {
         assert!(!affects_blobs(OsStr::new("LARP_RECORD_PEER_GUARD")));
         assert!(RUNTIME_ONLY.contains(&"LARP_RECORD_PEER_SKIP"));
         assert!(!affects_blobs(OsStr::new("LARP_RECORD_PEER_SKIP")));
+        assert!(RUNTIME_ONLY.contains(&"LARP_SORT_NULL_GUARD"));
+        assert!(!affects_blobs(OsStr::new("LARP_SORT_NULL_GUARD")));
+        assert!(RUNTIME_ONLY.contains(&"LARP_SORT_NULL_SKIP"));
+        assert!(!affects_blobs(OsStr::new("LARP_SORT_NULL_SKIP")));
         assert!(RUNTIME_ONLY.contains(&"LARP_FRAME_PACING"));
         assert!(!affects_blobs(OsStr::new("LARP_FRAME_PACING")));
         assert!(RUNTIME_ONLY.contains(&"LARP_TEX_CONSOLIDATE"));

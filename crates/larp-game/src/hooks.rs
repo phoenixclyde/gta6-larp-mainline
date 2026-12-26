@@ -1666,6 +1666,10 @@ pub struct Hooks {
     /// The title's record peer update, which faults on a corrupt peer
     /// pointer (`apps/larp` `hooks.rs` `record_peer_guard`).
     pub record_peer: Option<RecordPeer>,
+    /// The title's type-2 sort on a corrupt record (`count=8, ptr=0`),
+    /// which faults at `title+0x1e7923` reading `[0x1c]`
+    /// (`apps/larp` `hooks.rs` `title_sort_null_guard`).
+    pub title_sort_null: Option<TitleSortNull>,
     /// Offsets in the image of `mov r8d, 10h` (`41 B8 10 00 00 00`), the
     /// alignment each function that uploads a constant buffer passes to
     /// the transient pool's allocator for it: the deferred uploads
@@ -2788,6 +2792,33 @@ const HOOKS: &[Hooks] = &[Hooks {
             0x8A, 0x86, 0x94, 0x00, 0x00, 0x00, 0x45, 0x84, 0xDB, 0x74, 0x08, 0x24, 0x7F, 0x88,
         ],
     }),
+    title_sort_null: Some(TitleSortNull {
+        site: 0x1E_7923,
+        skip_to: 0x1E_7A1D,
+        caller_loop_a: 0x50A_110A,
+        caller_loop_b: 0x50A_112A,
+        // test byte [rdi+1Ch], 4; je +0Bh; add rdi, 20h; cmp rdi, rax; jne -0Fh (to its start)
+        expected_site: &[
+            0xF6, 0x47, 0x1C, 0x04, 0x74, 0x0B, 0x48, 0x83, 0xC7, 0x20, 0x48, 0x39, 0xC7, 0x75, 0xF1,
+        ],
+        // mov r15, rsi; mov r12, rsi; cmp rdi, rsi; je +0A5h (to the sort's
+        // empty-count path +0x1E_7AD1 when rdi == rsi == 0)
+        expected_skip: &[0x49, 0x89, 0xF7, 0x49, 0x89, 0xF4, 0x48, 0x39, 0xF7, 0x0F, 0x84, 0xA5, 0x00, 0x00, 0x00],
+        // Loop A: cmp dword [rsi+24h], 2; jl +0x50A1100; mov rcx, rsi;
+        // call +0x50A1150 (returns to +0x50A1118); mov rcx, rsi;
+        // call +0x50A1190; jmp +0x50A1100
+        expected_loop_a: &[
+            0x83, 0x7E, 0x24, 0x02, 0x7C, 0xF0, 0x48, 0x89, 0xF1, 0xE8, 0x38, 0x00, 0x00, 0x00, 0x48, 0x89, 0xF1, 0xE8,
+            0x70, 0x00, 0x00, 0x00, 0xEB, 0xDE,
+        ],
+        // Loop B: cmp dword [rsi+24h], 2; jge +0x50A113C; add rsi, 30h;
+        // add rdi, -30h; jne +0x50A112A; jmp +0x50A1146; mov rcx, rsi;
+        // call +0x50A1150 (returns to +0x50A1144); jmp +0x50A1130
+        expected_loop_b: &[
+            0x83, 0x7E, 0x24, 0x02, 0x7D, 0x0C, 0x48, 0x83, 0xC6, 0x30, 0x48, 0x83, 0xC7, 0xD0, 0x75, 0xF0, 0xEB, 0x0A,
+            0x48, 0x89, 0xF1, 0xE8, 0x0C, 0x00, 0x00, 0x00, 0xEB, 0xEA,
+        ],
+    }),
     population: Some(Population {
         // sub rsp, 48h; vmovaps [rsp+30h], xmm7.
         ped_budget: Function {
@@ -3057,6 +3088,40 @@ pub struct RecordPeer {
     pub expected_read: &'static [u8],
     /// The bytes at `skip_to`, compared too.
     pub expected_skip: &'static [u8],
+}
+
+/// The title's `type=2` sort on a corrupt record (crash at `title+0x1e7923`,
+/// read `0x1c`, T-319). The record's type dispatcher (`+0x50a1150`) loads
+/// `type` at `+4` (2), `count` at `+0x24` (8) and the array pointer at
+/// `+0x28` (0) and jumps to the sort `F0` at `title+0x1e78f0`, which walks
+/// `count` elements of `0x20` bytes at the pointer: the first round's
+/// `test byte [rdi+0x1c], 4` faults with `rdi=0`. The empty state is
+/// `count=0`, which `F0`'s entry takes to `skip_to`. The handler
+/// (`larp_loader::title_sort_null_guard`) logs the record, and with
+/// `LARP_SORT_NULL_SKIP=1` marks the record's count 1 and resumes at
+/// `skip_to` for at most four skips a process.
+#[derive(Debug, Clone, Copy)]
+pub struct TitleSortNull {
+    /// Offset in the image of the element flag read (`test byte
+    /// [rdi+0x1c], 4`), where the crash faults.
+    pub site: usize,
+    /// Offset in the image of `F0`'s empty-count path (`count == 0`), where
+    /// a skipped record resumes.
+    pub skip_to: usize,
+    /// Offset in the image of the first caller loop (`+0x50a110a`); its
+    /// `call +0x50a1150` returns to `+0x50a1118`.
+    pub caller_loop_a: usize,
+    /// Offset in the image of the second caller loop (`+0x50a112a`); its
+    /// `call +0x50a1150` returns to `+0x50a1144`.
+    pub caller_loop_b: usize,
+    /// The bytes at `site`, compared before the handler is registered.
+    pub expected_site: &'static [u8],
+    /// The bytes at `skip_to`, compared too.
+    pub expected_skip: &'static [u8],
+    /// The bytes at `caller_loop_a`, compared too.
+    pub expected_loop_a: &'static [u8],
+    /// The bytes at `caller_loop_b`, compared too.
+    pub expected_loop_b: &'static [u8],
 }
 
 /// The title's getters of how full the city is (`larp_hle::population`).

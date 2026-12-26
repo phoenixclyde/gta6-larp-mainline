@@ -69,6 +69,7 @@ mod stacks;
 pub mod table_clear_guard;
 mod threads;
 mod thunks;
+pub mod title_sort_null_guard;
 mod tls;
 #[cfg(feature = "diagnostics")]
 mod tls_watch;

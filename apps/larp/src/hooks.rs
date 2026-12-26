@@ -1046,6 +1046,70 @@ pub fn record_peer_guard(blake3_hex: &str, base: usize, image_size: usize, skip:
     }
 }
 
+/// Whether `LARP_SORT_NULL_GUARD=1` asks for the type-2 sort's diagnostic
+/// hook on a corrupt record (`title+0x1e7923`, read `0x1c`). Only `1` opts
+/// in.
+pub fn sort_null_guard_enabled(value: Option<&std::ffi::OsStr>) -> bool {
+    value == Some(std::ffi::OsStr::new("1"))
+}
+
+/// Whether `LARP_SORT_NULL_SKIP=1` asks the type-2 sort handler to mark the
+/// corrupt record's count 1 and resume at the empty-count path (installed
+/// by `LARP_SORT_NULL_GUARD=1`). Only `1` opts in.
+pub fn sort_null_skip_enabled(value: Option<&std::ffi::OsStr>) -> bool {
+    value == Some(std::ffi::OsStr::new("1"))
+}
+
+/// Diagnoses, and when `skip` is asked for skips past, a corrupt `type=2`
+/// sort record (`count=8`, `ptr=0`) at `title+0x1e7923` in the image at
+/// `base` (`larp_game::hooks::TitleSortNull`, T-319). The handler is placed
+/// only when the image's bytes at the site, the empty-count path and both
+/// caller loops are as expected; every other exception goes on to the
+/// search as it would, including the crash report for this one when
+/// skipping is off or used up. Call before the title runs.
+pub fn title_sort_null_guard(blake3_hex: &str, base: usize, image_size: usize, skip: bool) {
+    const WITHOUT: &str = "a record with count>0 and a null array faults the title's type-2 sort (title+0x1e7923)";
+    let Some(t) = larp_game::hooks::hooks(blake3_hex).and_then(|h| h.title_sort_null.as_ref()) else {
+        tracing::debug!("hook: none for this build (title sort null): {WITHOUT}");
+        return;
+    };
+    let guard = larp_loader::title_sort_null_guard::TitleSortNull {
+        base,
+        image_size,
+        site: base + t.site,
+        skip_to: base + t.skip_to,
+        caller_loop_a: base + t.caller_loop_a,
+        caller_loop_b: base + t.caller_loop_b,
+        skip,
+        expected_site: t.expected_site,
+        expected_skip: t.expected_skip,
+        expected_loop_a: t.expected_loop_a,
+        expected_loop_b: t.expected_loop_b,
+    };
+    // SAFETY: `base` is the mapped title image of `image_size` bytes matching `blake3_hex`;
+    // `install` checks all four sites' bytes inside the image before registering anything.
+    use larp_loader::title_sort_null_guard::Install;
+    match unsafe { larp_loader::title_sort_null_guard::install(guard) } {
+        Install::Done => tracing::info!(
+            site = format_args!("{:#x}", t.site),
+            skip_to = format_args!("{:#x}", t.skip_to),
+            caller_loop_a = format_args!("{:#x}", t.caller_loop_a),
+            caller_loop_b = format_args!("{:#x}", t.caller_loop_b),
+            skip,
+            "hook: title sort null guard placed (title+0x1e7923)"
+        ),
+        Install::AlreadyInstalled => tracing::debug!("hook: title sort null guard already in place"),
+        Install::RegistrationFailed => tracing::warn!(
+            "hook: title sort null at title+{:#x} not placed: the system did not register the exception handler; {WITHOUT}",
+            t.site
+        ),
+        Install::ImageMismatch(mismatch) => tracing::warn!(
+            "hook: title sort null at title+{:#x} not placed: image byte check failed: {mismatch}; {WITHOUT}",
+            t.site
+        ),
+    }
+}
+
 #[cfg(test)]
 mod world_table_clear_tests {
     use super::{RETAIL_BUILD, table_clear_guard_enabled, world_table_guard_enabled};
@@ -1215,6 +1279,123 @@ mod record_peer_guard_tests {
                     t.expected_read,
                     t.skip_to,
                     t.expected_skip
+                )
+                .is_err(),
+                "{name}"
+            );
+        }
+    }
+}
+
+#[cfg(test)]
+mod title_sort_null_guard_tests {
+    use super::{RETAIL_BUILD, sort_null_guard_enabled, sort_null_skip_enabled};
+
+    #[test]
+    fn requires_explicit_opt_in() {
+        for enabled in [
+            sort_null_guard_enabled as fn(Option<&std::ffi::OsStr>) -> bool,
+            sort_null_skip_enabled,
+        ] {
+            assert!(!enabled(None));
+            for value in ["", "0", "true", " 1", "2", "yes"] {
+                assert!(!enabled(Some(value.as_ref())), "{value:?}");
+            }
+            assert!(enabled(Some("1".as_ref())));
+        }
+    }
+
+    fn title_sort_null() -> larp_game::hooks::TitleSortNull {
+        larp_game::hooks::hooks(RETAIL_BUILD)
+            .and_then(|h| h.title_sort_null)
+            .expect("the build's entry")
+    }
+
+    #[test]
+    fn retail_title_sort_null_names_the_reported_sites_and_bytes() {
+        let t = title_sort_null();
+        assert_eq!(t.site, 0x1E_7923);
+        assert_eq!(t.skip_to, 0x1E_7A1D);
+        assert_eq!(t.caller_loop_a, 0x50A_110A);
+        assert_eq!(t.caller_loop_b, 0x50A_112A);
+        assert_eq!(
+            t.expected_site,
+            &[0xF6, 0x47, 0x1C, 0x04, 0x74, 0x0B, 0x48, 0x83, 0xC7, 0x20, 0x48, 0x39, 0xC7, 0x75, 0xF1]
+        );
+        assert_eq!(t.expected_site.len(), 15);
+        assert_eq!(&t.expected_site[..4], &[0xF6, 0x47, 0x1C, 0x04][..], "test byte [rdi+0x1c], 4");
+        assert_eq!(
+            t.expected_skip,
+            &[0x49, 0x89, 0xF7, 0x49, 0x89, 0xF4, 0x48, 0x39, 0xF7, 0x0F, 0x84, 0xA5, 0x00, 0x00, 0x00]
+        );
+        assert_eq!(t.expected_skip.len(), 15);
+        assert_eq!(
+            t.expected_loop_a,
+            &[
+                0x83, 0x7E, 0x24, 0x02, 0x7C, 0xF0, 0x48, 0x89, 0xF1, 0xE8, 0x38, 0x00, 0x00, 0x00, 0x48, 0x89, 0xF1, 0xE8,
+                0x70, 0x00, 0x00, 0x00, 0xEB, 0xDE,
+            ]
+        );
+        assert_eq!(t.expected_loop_a.len(), 24);
+        assert_eq!(
+            t.expected_loop_b,
+            &[
+                0x83, 0x7E, 0x24, 0x02, 0x7D, 0x0C, 0x48, 0x83, 0xC6, 0x30, 0x48, 0x83, 0xC7, 0xD0, 0x75, 0xF0, 0xEB, 0x0A,
+                0x48, 0x89, 0xF1, 0xE8, 0x0C, 0x00, 0x00, 0x00, 0xEB, 0xEA,
+            ]
+        );
+        assert_eq!(t.expected_loop_b.len(), 28);
+        // Each loop's call to the type dispatcher returns to the address the
+        // handler checks.
+        assert_eq!(t.caller_loop_a + 0x0E, larp_loader::title_sort_null_guard::RETURN_LOOP_A_RVA);
+        assert_eq!(t.caller_loop_b + 0x1A, larp_loader::title_sort_null_guard::RETURN_LOOP_B_RVA);
+    }
+
+    #[test]
+    fn the_title_sort_null_bytes_accept_an_image_built_from_the_table_and_reject_a_changed_byte() {
+        let t = title_sort_null();
+        let len = (t.site + t.expected_site.len())
+            .max(t.skip_to + t.expected_skip.len())
+            .max(t.caller_loop_a + t.expected_loop_a.len())
+            .max(t.caller_loop_b + t.expected_loop_b.len());
+        let mut image = vec![0u8; len];
+        image[t.site..t.site + t.expected_site.len()].copy_from_slice(t.expected_site);
+        image[t.skip_to..t.skip_to + t.expected_skip.len()].copy_from_slice(t.expected_skip);
+        image[t.caller_loop_a..t.caller_loop_a + t.expected_loop_a.len()].copy_from_slice(t.expected_loop_a);
+        image[t.caller_loop_b..t.caller_loop_b + t.expected_loop_b.len()].copy_from_slice(t.expected_loop_b);
+        assert_eq!(
+            larp_loader::title_sort_null_guard::check_sites(
+                &image,
+                t.site,
+                t.expected_site,
+                t.skip_to,
+                t.expected_skip,
+                t.caller_loop_a,
+                t.expected_loop_a,
+                t.caller_loop_b,
+                t.expected_loop_b,
+            ),
+            Ok(())
+        );
+        for (at, name) in [
+            (t.site + 13, "site"),
+            (t.skip_to + 7, "skip"),
+            (t.caller_loop_a + 16, "loop A"),
+            (t.caller_loop_b + 21, "loop B"),
+        ] {
+            let mut changed = image.clone();
+            changed[at] ^= 0x01;
+            assert!(
+                larp_loader::title_sort_null_guard::check_sites(
+                    &changed,
+                    t.site,
+                    t.expected_site,
+                    t.skip_to,
+                    t.expected_skip,
+                    t.caller_loop_a,
+                    t.expected_loop_a,
+                    t.caller_loop_b,
+                    t.expected_loop_b,
                 )
                 .is_err(),
                 "{name}"

@@ -340,6 +340,10 @@ pub fn run(
         let skip = crate::hooks::record_peer_skip_enabled(std::env::var_os("LARP_RECORD_PEER_SKIP").as_deref());
         crate::hooks::record_peer_guard(&hash, image.base(), image.info().size_of_image as usize, skip);
     }
+    if crate::hooks::sort_null_guard_enabled(std::env::var_os("LARP_SORT_NULL_GUARD").as_deref()) {
+        let skip = crate::hooks::sort_null_skip_enabled(std::env::var_os("LARP_SORT_NULL_SKIP").as_deref());
+        crate::hooks::title_sort_null_guard(&hash, image.base(), image.info().size_of_image as usize, skip);
+    }
     let sections = image.info().sections.iter().map(|s| (s.name.as_str(), s.rva, s.virtual_size));
     // SAFETY: the mapped title image, never unmapped; no title thread runs yet.
     unsafe { crate::stale_job::install(&hash, image.base(), crate::stale_job::constant_data(sections)) };
