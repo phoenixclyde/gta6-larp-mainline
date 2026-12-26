@@ -380,6 +380,9 @@ const RUNTIME_ONLY: &[&str] = &[
     "LARP_FG_TRIM_INPUTS",
     // When the first generated picture is shown. Present timing only.
     "LARP_FG_EVEN_STEPS",
+    // Whether the shown frames are paced from when the GPU made the first
+    // generated picture. Present timing only.
+    "LARP_FG_PACE_MADE",
     // Reuses present-side textures, not any title pipeline description.
     "LARP_FG_PICTURE_REUSE",
     "LARP_FG_PARKED_MVFG_TRIM",
@@ -1910,6 +1913,8 @@ mod tests {
             ("LARP_MVFG_HISTORY_MEMBER_REUSE", "0"),
             ("LARP_MVFG_HISTORY_MEMBER_REUSE", "1"),
             ("LARP_FG_EVEN_STEPS", "0"),
+            ("LARP_FG_PACE_MADE", "0"),
+            ("LARP_FG_PACE_MADE", "1"),
             ("LARP_FG_PICTURE_REUSE", "1"),
             ("LARP_FG_PICTURE_REUSE", "0"),
             ("LARP_FG_HUDLESS_LAZY", "1"),
