@@ -7,10 +7,10 @@
 //! read as with XInput (`host::keys`).
 //!
 //! One thread owns SDL. It starts it, then every [`TICK`] ([`IDLE_TICK`] while
-//! no pad is open) updates open pad
-//! states and writes snapshots. It enumerates the device list on the first
-//! tick at least [`PLUG_SCAN`] (8 ms) after the last successful scan. A
-//! disconnected open handle forces an early scan.
+//! no pad is open) updates open pad states and writes snapshots. It refreshes
+//! the device list every [`PLUG_SCAN`] (8 ms), or immediately on a gamepad
+//! add/remove/remap event. Open-handle connection checks happen only during
+//! enumeration, not sampling.
 //! It also applies the motor speeds the title asked for.
 //! [`Sdl::pad`] reads the snapshot and never calls SDL. Pads take the lowest
 //! free slot in the order SDL lists them (the order they connected); a slot
@@ -54,8 +54,8 @@ const IDLE_TICK: Duration = Duration::from_millis(16);
 /// Refresh the SDL device list at 125 Hz, not on every 1 ms state sample.
 const PLUG_SCAN: Duration = Duration::from_millis(8);
 
-fn plug_scan_due(last: Option<Instant>, now: Instant, disconnected: impl FnOnce() -> bool) -> bool {
-    last.is_none_or(|last| now.saturating_duration_since(last) >= PLUG_SCAN) || disconnected()
+fn plug_scan_due(last: Option<Instant>, now: Instant, hotplug: bool) -> bool {
+    hotplug || last.is_none_or(|last| now.saturating_duration_since(last) >= PLUG_SCAN)
 }
 /// How long the hub's start waits for SDL to start before it gives up on it.
 const START_WAIT: Duration = Duration::from_secs(10);
@@ -75,6 +75,40 @@ const REOPEN_MAX: Duration = Duration::from_secs(8);
 const TRIGGER_DOWN: i16 = 16384;
 
 const SDL_INIT_GAMEPAD: u32 = 0x2000;
+// SDL_events.h: only notifications that change SDL_GetGamepads().
+const SDL_EVENT_GAMEPAD_ADDED: u32 = 0x653;
+const SDL_EVENT_GAMEPAD_REMOVED: u32 = 0x654;
+const SDL_EVENT_GAMEPAD_REMAPPED: u32 = 0x655;
+
+// Disable sample events, enable only device notifications, and verify SDL's event mask.
+fn configure_device_events(
+    mut set: impl FnMut(u32, bool),
+    mut is_enabled: impl FnMut(u32) -> bool,
+) -> bool {
+    for event in 0x600..=0x608 {
+        set(event, false);
+    }
+    for event in 0x650..=0x65b {
+        set(event, false);
+    }
+    let device_events = [
+        SDL_EVENT_GAMEPAD_ADDED,
+        SDL_EVENT_GAMEPAD_REMOVED,
+        SDL_EVENT_GAMEPAD_REMAPPED,
+    ];
+    for event in device_events {
+        set(event, true);
+    }
+    device_events.into_iter().all(|event| is_enabled(event))
+}
+
+fn has_gamepad_events(mut has: impl FnMut(u32, u32) -> bool) -> bool {
+    has(SDL_EVENT_GAMEPAD_ADDED, SDL_EVENT_GAMEPAD_REMAPPED)
+}
+
+fn flush_gamepad_events(mut flush: impl FnMut(u32, u32)) {
+    flush(SDL_EVENT_GAMEPAD_ADDED, SDL_EVENT_GAMEPAD_REMAPPED);
+}
 
 /// `SDL_GamepadButton` by position (south: Xbox A, PlayStation cross), and
 /// our bit for it. Touchpad click (20) maps to `VIEW` alongside Back (4),
@@ -235,6 +269,10 @@ api! {
     free: c"SDL_free" => unsafe extern "C" fn(*mut c_void),
     set_joystick_events_enabled: c"SDL_SetJoystickEventsEnabled" => unsafe extern "C" fn(bool),
     set_gamepad_events_enabled: c"SDL_SetGamepadEventsEnabled" => unsafe extern "C" fn(bool),
+    set_event_enabled: c"SDL_SetEventEnabled" => unsafe extern "C" fn(u32, bool),
+    event_enabled: c"SDL_EventEnabled" => unsafe extern "C" fn(u32) -> bool,
+    has_events: c"SDL_HasEvents" => unsafe extern "C" fn(u32, u32) -> bool,
+    flush_events: c"SDL_FlushEvents" => unsafe extern "C" fn(u32, u32),
     update_gamepads: c"SDL_UpdateGamepads" => unsafe extern "C" fn(),
     get_gamepads: c"SDL_GetGamepads" => unsafe extern "C" fn(*mut c_int) -> *mut u32,
     open_gamepad: c"SDL_OpenGamepad" => unsafe extern "C" fn(u32) -> Gamepad,
@@ -289,20 +327,21 @@ impl Api {
         unsafe { text((self.get_error)()) }
     }
 
-    /// The pads SDL lists now, in the order they connected; `None` when SDL
-    /// fails to say.
-    fn gamepads(&self) -> Option<Vec<u32>> {
+    /// Replaces `out` with SDL's current pad list; false when SDL cannot list devices.
+    fn gamepads(&self, out: &mut Vec<u32>) -> bool {
         let mut count = 0;
         // SAFETY: room for the count.
         let list = unsafe { (self.get_gamepads)(&mut count) };
         if list.is_null() {
-            return None;
+            return false;
         }
         // SAFETY: SDL's array of `count` ids, freed with SDL_free.
-        let ids = unsafe { std::slice::from_raw_parts(list, count.max(0) as usize) }.to_vec();
+        let ids = unsafe { std::slice::from_raw_parts(list, count.max(0) as usize) };
+        out.clear();
+        out.extend_from_slice(ids);
         // SAFETY: as above.
         unsafe { (self.free)(list.cast()) };
-        Some(ids)
+        true
     }
 }
 
@@ -322,9 +361,12 @@ unsafe fn text(s: *const c_char) -> String {
 /// SDL_GamepadType from SDL 3.4 headers. Do not infer a family
 /// from a device name, or classify unrelated/unknown types as Nintendo.
 fn input_kind(gamepad_type: c_int) -> LastInput {
+    const PS4: c_int = 5;
+    const PS5: c_int = 6;
     const NINTENDO_SWITCH_PRO: c_int = 7;
     const NINTENDO_SWITCH_JOYCON_PAIR: c_int = 10;
     match gamepad_type {
+        PS4 | PS5 => LastInput::PlayStationPad,
         NINTENDO_SWITCH_PRO | NINTENDO_SWITCH_JOYCON_PAIR => LastInput::NintendoPad,
         _ => LastInput::Pad,
     }
@@ -382,6 +424,10 @@ impl Source for Sdl {
         Some(pad.state)
     }
 
+    fn input_kind(&self, slot: usize) -> Option<LastInput> {
+        self.packets.input_kind(slot)
+    }
+
     fn steam_pads(&self) -> [Option<Sony>; PADS] {
         self.steam
     }
@@ -431,11 +477,11 @@ pub(super) fn start() -> Result<Box<dyn Source>, String> {
 }
 
 /// SDL loaded, its hints set and its gamepads started.
-fn sdl() -> Result<(Api, String), String> {
+fn sdl() -> Result<(Api, String, bool), String> {
     let (api, path) = Api::load()?;
     // SAFETY: SDL's functions, called on the one thread that calls SDL, with
     // terminated strings.
-    unsafe {
+    let hotplug_events_enabled = unsafe {
         // SDL_Init refuses a process whose entry point is not SDL's without it.
         (api.set_main_ready)();
         for (name, value) in HINTS {
@@ -449,9 +495,22 @@ fn sdl() -> Result<(Api, String), String> {
             (api.quit)();
             return Err(format!("SDL's gamepads did not start: {why}"));
         }
-        // Nothing reads SDL's events here: the state is read from the pads.
+        // Sample state directly; only gamepad device notifications are needed.
         (api.set_joystick_events_enabled)(false);
         (api.set_gamepad_events_enabled)(false);
+        configure_device_events(
+            |event, enabled| {
+                // SAFETY: this SDL-owned thread configures a valid SDL event type.
+                unsafe { (api.set_event_enabled)(event, enabled) }
+            },
+            |event| {
+                // SAFETY: this SDL-owned thread queries a valid SDL event type.
+                unsafe { (api.event_enabled)(event) }
+            },
+        )
+    };
+    if !hotplug_events_enabled {
+        tracing::warn!("SDL gamepad notifications unavailable; using the 8 ms enumeration fallback");
     }
     // SAFETY: as above.
     let version = unsafe { (api.get_version)() };
@@ -462,7 +521,7 @@ fn sdl() -> Result<(Api, String), String> {
         version % 1000,
         path.display()
     );
-    Ok((api, what))
+    Ok((api, what, hotplug_events_enabled))
 }
 
 /// Has SDL leave the PlayStation pads to `playstation.rs`'s HID reader, before
@@ -625,8 +684,12 @@ fn reopen_wait(failures: u32) -> Duration {
 /// What the thread keeps across ticks.
 struct Thread<'a> {
     api: Api,
+    /// SDL confirmed the required gamepad device notifications are enabled.
+    hotplug_events_enabled: bool,
     shared: &'a Shared,
     pads: [Option<Pad>; PADS],
+    /// IDs from the last successful enumeration; retain capacity across scans.
+    listed: Vec<u32>,
     /// Per slot, the changes of its state seen, a pad coming counting as
     /// one: it only rises, whichever pad is in the slot.
     changes: [u32; PADS],
@@ -649,7 +712,7 @@ fn period<T>(pads: &[Option<T>]) -> Duration {
 /// The thread that owns SDL: starts it, tells `ready` how it went, then
 /// ticks for as long as the process runs.
 fn run(ready: SyncSender<Result<String, String>>, shared: &Shared) {
-    let (api, what) = match sdl() {
+    let (api, what, hotplug_events_enabled) = match sdl() {
         Ok(started) => started,
         Err(why) => {
             let _ = ready.send(Err(why));
@@ -658,8 +721,10 @@ fn run(ready: SyncSender<Result<String, String>>, shared: &Shared) {
     };
     let mut thread = Thread {
         api,
+        hotplug_events_enabled,
         shared,
         pads: [const { None }; PADS],
+        listed: Vec::with_capacity(PADS),
         changes: [0; PADS],
         last_plug_scan: None,
         refused: Refused::default(),
@@ -684,14 +749,29 @@ impl Thread<'_> {
 
     fn tick_with_clock(&mut self, now: impl Fn() -> Instant) {
         pump();
-        // SAFETY: SDL's call, on its thread.
+        // SDL_UpdateGamepads updates joysticks and queues enabled gamepad notifications.
+        // SAFETY: SDL's call, on its owning thread.
         unsafe { (self.api.update_gamepads)() };
-        if plug_scan_due(self.last_plug_scan, now(), || {
-            self.pads.iter().flatten().any(|pad| {
-                // SAFETY: this SDL thread owns each open handle until plug() closes it.
-                unsafe { !(self.api.gamepad_connected)(pad.gamepad) }
-            })
-        }) {
+        let tick_now = now();
+        let periodic_due = plug_scan_due(self.last_plug_scan, tick_now, false);
+        // The 8 ms fallback handles empty slots. With open pads, one queue query
+        // replaces a per-pad SDL_GamepadConnected check on every 1 ms sample.
+        let has_open_pads = self.pads.iter().any(Option::is_some);
+        let hotplug = self.hotplug_events_enabled
+            && (has_open_pads || periodic_due)
+            && has_gamepad_events(|first, last| {
+                // SAFETY: this SDL thread owns the API and the range is valid.
+                unsafe { (self.api.has_events)(first, last) }
+            });
+        if periodic_due || hotplug {
+            if hotplug || !self.hotplug_events_enabled {
+                // Enumeration below observes the current device set; discard queued notifications.
+                flush_gamepad_events(|first, last| {
+                    // SAFETY: this SDL thread owns the API and only gamepad device events are flushed.
+                    unsafe { (self.api.flush_events)(first, last) }
+                });
+            }
+            // Retry on the next tick if enumeration failed; timestamp successful scans afterward.
             self.last_plug_scan = self.plug().then(now);
         }
         self.read();
@@ -700,15 +780,16 @@ impl Thread<'_> {
 
     /// Closes the pads that went, opens those that came.
     fn plug(&mut self) -> bool {
-        let Some(listed) = self.api.gamepads() else {
+        if !self.api.gamepads(&mut self.listed) {
             return false;
-        };
+        }
         for slot in 0..PADS {
             let Some(pad) = &self.pads[slot] else {
                 continue;
             };
             // SAFETY: an open gamepad.
-            if listed.contains(&pad.id) && unsafe { (self.api.gamepad_connected)(pad.gamepad) } {
+            if self.listed.contains(&pad.id) && unsafe { (self.api.gamepad_connected)(pad.gamepad) }
+            {
                 continue;
             }
             tracing::info!(slot, "host pads: disconnected: {}", pad.name);
@@ -717,9 +798,9 @@ impl Thread<'_> {
             self.pads[slot] = None;
             lock(&self.shared.pads)[slot] = None;
         }
-        self.refused.forget_unlisted(&listed);
+        self.refused.forget_unlisted(&self.listed);
         let now = Instant::now();
-        for id in listed {
+        for &id in &self.listed {
             if self.refused.waiting(id, now) || self.pads.iter().flatten().any(|p| p.id == id) {
                 continue;
             }
@@ -910,20 +991,20 @@ mod tests {
     #[test]
     fn plug_scan_starts_immediately_then_waits_eight_ms() {
         let start = Instant::now();
-        assert!(plug_scan_due(None, start, || false));
+        assert!(plug_scan_due(None, start, false));
         assert!(!plug_scan_due(
             Some(start),
             start + Duration::from_millis(7),
-            || false
+            false
         ));
-        assert!(plug_scan_due(Some(start), start + PLUG_SCAN, || false));
+        assert!(plug_scan_due(Some(start), start + PLUG_SCAN, false));
     }
 
     #[test]
-    fn disconnected_pad_forces_scan_before_interval() {
+    fn gamepad_event_forces_scan_before_interval() {
         let start = Instant::now();
-        assert!(plug_scan_due(Some(start), start + TICK, || true));
-        assert!(!plug_scan_due(Some(start), start + TICK, || false));
+        assert!(plug_scan_due(Some(start), start + TICK, true));
+        assert!(!plug_scan_due(Some(start), start + TICK, false));
     }
 
     #[test]
@@ -933,12 +1014,129 @@ mod tests {
         let mut scans = 0;
         for ms in 0..1000 {
             let now = start + Duration::from_millis(ms);
-            if plug_scan_due(last, now, || false) {
+            if plug_scan_due(last, now, false) {
                 last = Some(now);
                 scans += 1;
             }
         }
         assert_eq!(scans, 125);
+    }
+
+    #[test]
+    fn gamepad_event_ranges_are_configured_checked_and_flushed() {
+        let enabled = std::cell::RefCell::new(std::collections::BTreeMap::new());
+        assert!(configure_device_events(
+            |event, state| {
+                enabled.borrow_mut().insert(event, state);
+            },
+            |event| enabled.borrow().get(&event).copied().unwrap_or(false),
+        ));
+        assert_eq!(enabled.borrow().len(), 21);
+        for event in (0x600..=0x608).chain(0x650..=0x65b) {
+            assert_eq!(
+                enabled.borrow().get(&event),
+                Some(&matches!(event, 0x653..=0x655)),
+                "event {event:#x}"
+            );
+        }
+
+        let incomplete = std::cell::RefCell::new(std::collections::BTreeMap::new());
+        assert!(!configure_device_events(
+            |event, state| {
+                if event != SDL_EVENT_GAMEPAD_REMAPPED {
+                    incomplete.borrow_mut().insert(event, state);
+                }
+            },
+            |event| incomplete.borrow().get(&event).copied().unwrap_or(false),
+        ));
+
+        assert!(!has_gamepad_events(|_, _| false));
+
+        let mut checked = Vec::new();
+        assert!(has_gamepad_events(|first, last| {
+            checked.push((first, last));
+            true
+        }));
+        assert_eq!(
+            checked,
+            [(SDL_EVENT_GAMEPAD_ADDED, SDL_EVENT_GAMEPAD_REMAPPED)]
+        );
+
+        let mut flushed = Vec::new();
+        flush_gamepad_events(|first, last| flushed.push((first, last)));
+        assert_eq!(
+            flushed,
+            [(SDL_EVENT_GAMEPAD_ADDED, SDL_EVENT_GAMEPAD_REMAPPED)]
+        );
+    }
+
+    /// Compare the old per-scan `to_vec` copy with a retained buffer.
+    /// This isolates the caller-side Vec; SDL's own device-list allocation is unchanged.
+    /// Run three times: `cargo test --release --locked -p larp-hle --lib gamepad_list_copy_allocation_benchmark -- --ignored --nocapture`.
+    #[test]
+    #[ignore = "manual gamepad-list allocation microbenchmark"]
+    fn gamepad_list_copy_allocation_benchmark() {
+        const SAMPLES: usize = 200_000;
+        let ids = [1_u32, 2, 3, 4];
+        let started = Instant::now();
+        for _ in 0..SAMPLES {
+            let copied = ids.to_vec();
+            std::hint::black_box(&copied);
+        }
+        let allocating = started.elapsed();
+        let mut reused = Vec::with_capacity(ids.len());
+        let started = Instant::now();
+        for _ in 0..SAMPLES {
+            reused.clear();
+            reused.extend_from_slice(&ids);
+            std::hint::black_box(&reused);
+        }
+        let reuse = started.elapsed();
+        assert!(reused.capacity() >= ids.len());
+        println!(
+            "four IDs x {SAMPLES}: to_vec={allocating:?} ({SAMPLES} allocations), retained buffer={reuse:?} (0 loop allocations; capacity reserved before timing)"
+        );
+    }
+
+    /// Run with `cargo test -p larp-hle --lib hotplug_query_call_count -- --ignored --nocapture`.
+    ///
+    /// The baseline models the previous per-pad connection-probe loop; the new
+    /// path models one gamepad-event-range query. Counts are exact; printed
+    /// timings cover mock control flow only, not SDL's native calls.
+    #[test]
+    #[ignore = "manual hotplug call-count microbenchmark"]
+    fn hotplug_query_call_count() {
+        const SAMPLES: usize = 200_000;
+        for pads in [1, 2, 4] {
+            let start = Instant::now();
+            let mut old_calls = 0usize;
+            let mut is_connected = || {
+                old_calls += 1;
+                true
+            };
+            for _ in 0..SAMPLES {
+                for _ in 0..pads {
+                    let _ = is_connected();
+                }
+            }
+            let old_elapsed = start.elapsed();
+
+            let start = Instant::now();
+            let mut new_calls = 0usize;
+            for _ in 0..SAMPLES {
+                let _ = has_gamepad_events(|_, _| {
+                    new_calls += 1;
+                    false
+                });
+            }
+            let new_elapsed = start.elapsed();
+
+            println!(
+                "pads={pads} samples={SAMPLES} old_gamepad_connected_calls={old_calls} new_event_queries={new_calls} old_mock={old_elapsed:?} new_mock={new_elapsed:?}"
+            );
+            assert_eq!(old_calls, SAMPLES * pads);
+            assert_eq!(new_calls, SAMPLES);
+        }
     }
 
     #[test]
@@ -1104,6 +1302,9 @@ mod tests {
         thread_local! {
             static CONNECTED: RefCell<Vec<u32>> = const { RefCell::new(Vec::new()) };
             static OPENS: Cell<u32> = const { Cell::new(0) };
+            static CONNECTION_CHECKS: Cell<usize> = const { Cell::new(0) };
+            static EVENT_CHECKS: Cell<usize> = const { Cell::new(0) };
+            static HOTPLUG: Cell<bool> = const { Cell::new(false) };
         }
         unsafe extern "C" fn gamepads(count: *mut c_int) -> *mut u32 {
             CONNECTED.with_borrow_mut(|ids| {
@@ -1122,6 +1323,7 @@ mod tests {
             }
         }
         unsafe extern "C" fn connected(pad: Gamepad) -> bool {
+            CONNECTION_CHECKS.set(CONNECTION_CHECKS.get() + 1);
             CONNECTED.with_borrow(|ids| ids.contains(&(pad.addr() as u32)))
         }
         unsafe extern "C" fn gamepad_type(_: Gamepad) -> c_int { 3 }
@@ -1133,6 +1335,17 @@ mod tests {
         // The test owns CONNECTED's storage; SDL's free must leave it intact.
         unsafe extern "C" fn free(_: *mut c_void) {}
         unsafe extern "C" fn events(_: bool) {}
+        unsafe extern "C" fn set_event_enabled(_: u32, _: bool) {}
+        unsafe extern "C" fn event_enabled(event: u32) -> bool {
+            matches!(event, SDL_EVENT_GAMEPAD_ADDED..=SDL_EVENT_GAMEPAD_REMAPPED)
+        }
+        unsafe extern "C" fn has_events(_: u32, _: u32) -> bool {
+            EVENT_CHECKS.set(EVENT_CHECKS.get() + 1);
+            HOTPLUG.get()
+        }
+        unsafe extern "C" fn flush_events(_: u32, _: u32) {
+            HOTPLUG.set(false);
+        }
         unsafe extern "C" fn close(_: Gamepad) {}
         unsafe extern "C" fn name(_: Gamepad) -> *const c_char { std::ptr::null() }
         unsafe extern "C" fn button(_: Gamepad, _: c_int) -> bool { false }
@@ -1142,6 +1355,7 @@ mod tests {
             get_version: version, set_main_ready: noop, set_hint: hint, init,
             quit: noop, get_error: text, free,
             set_joystick_events_enabled: events, set_gamepad_events_enabled: events,
+            set_event_enabled, event_enabled, has_events, flush_events,
             update_gamepads: noop, get_gamepads: gamepads, open_gamepad: open,
             close_gamepad: close, gamepad_connected: connected, get_gamepad_name: name,
             steam_handle: no_steam,
@@ -1150,12 +1364,19 @@ mod tests {
         };
         let shared = Shared { pads: Mutex::new([None; PADS]), rumble: Mutex::new([None; PADS]) };
         let mut thread = Thread {
-            api, shared: &shared, pads: [const { None }; PADS], changes: [0; PADS],
+            api,
+            hotplug_events_enabled: false,
+            shared: &shared,
+            pads: [const { None }; PADS],
+            listed: Vec::with_capacity(PADS),
+            changes: [0; PADS],
             last_plug_scan: None,
-            refused: Refused::default(), rumble_refused: false,
+            refused: Refused::default(),
+            rumble_refused: false,
         };
         CONNECTED.with_borrow_mut(|v| *v = vec![21]);
         thread.tick();
+        assert_eq!(EVENT_CHECKS.get(), 0, "disabled event notifications use periodic scans");
         assert!(lock(&shared.pads)[0].is_none(), "the first open failed");
         // Keep this deterministic if a slow runner delays the next tick past 500ms.
         thread.refused.0[0].1.at = Instant::now() + Duration::from_secs(60);
@@ -1173,11 +1394,14 @@ mod tests {
 
     #[test]
     fn nintendo_prompts_accept_switch_pro_and_paired_joycons_only() {
+        for kind in [5, 6] {
+            assert_eq!(input_kind(kind), LastInput::PlayStationPad, "SDL type {kind}");
+        }
         for kind in [7, 10] {
             assert_eq!(input_kind(kind), LastInput::NintendoPad);
         }
         // Individual Joy-Cons (8/9) and GameCube (11) have different layouts.
-        for kind in [-1, 0, 1, 2, 3, 4, 5, 6, 8, 9, 11, 12, 255, c_int::MAX] {
+        for kind in [-1, 0, 1, 2, 3, 4, 8, 9, 11, 12, 255, c_int::MAX] {
             assert_eq!(input_kind(kind), LastInput::Pad, "SDL type {kind}");
         }
     }
@@ -1191,6 +1415,9 @@ mod tests {
             static STEAM: Cell<u64> = const { Cell::new(0) };
             static LEFT_X: Cell<i16> = const { Cell::new(0) };
             static SCANS: Cell<usize> = const { Cell::new(0) };
+            static CONNECTION_CHECKS: Cell<usize> = const { Cell::new(0) };
+            static EVENT_CHECKS: Cell<usize> = const { Cell::new(0) };
+            static HOTPLUG: Cell<bool> = const { Cell::new(false) };
         }
         unsafe extern "C" fn gamepads(count: *mut c_int) -> *mut u32 {
             SCANS.set(SCANS.get() + 1);
@@ -1205,6 +1432,7 @@ mod tests {
             std::ptr::without_provenance_mut(id as usize)
         }
         unsafe extern "C" fn connected(pad: Gamepad) -> bool {
+            CONNECTION_CHECKS.set(CONNECTION_CHECKS.get() + 1);
             CONNECTED.with_borrow(|ids| ids.contains(&(pad.addr() as u32)))
         }
         unsafe extern "C" fn steam_handle(_: Gamepad) -> u64 { STEAM.get() }
@@ -1219,6 +1447,17 @@ mod tests {
         // The test owns CONNECTED's storage; SDL's free must leave it intact.
         unsafe extern "C" fn free(_: *mut c_void) {}
         unsafe extern "C" fn events(_: bool) {}
+        unsafe extern "C" fn set_event_enabled(_: u32, _: bool) {}
+        unsafe extern "C" fn event_enabled(event: u32) -> bool {
+            matches!(event, SDL_EVENT_GAMEPAD_ADDED..=SDL_EVENT_GAMEPAD_REMAPPED)
+        }
+        unsafe extern "C" fn has_events(_: u32, _: u32) -> bool {
+            EVENT_CHECKS.set(EVENT_CHECKS.get() + 1);
+            HOTPLUG.get()
+        }
+        unsafe extern "C" fn flush_events(_: u32, _: u32) {
+            HOTPLUG.set(false);
+        }
         unsafe extern "C" fn close(_: Gamepad) {}
         unsafe extern "C" fn name(_: Gamepad) -> *const c_char { std::ptr::null() }
         unsafe extern "C" fn button(_: Gamepad, button: c_int) -> bool { button == 0 }
@@ -1230,6 +1469,7 @@ mod tests {
             get_version: version, set_main_ready: noop, set_hint: hint, init,
             quit: noop, get_error: text, free,
             set_joystick_events_enabled: events, set_gamepad_events_enabled: events,
+            set_event_enabled, event_enabled, has_events, flush_events,
             update_gamepads: noop, get_gamepads: gamepads, open_gamepad: open,
             close_gamepad: close, gamepad_connected: connected, get_gamepad_name: name,
             steam_handle,
@@ -1238,27 +1478,79 @@ mod tests {
         };
         let shared = Shared { pads: Mutex::new([None; PADS]), rumble: Mutex::new([None; PADS]) };
         let mut thread = Thread {
-            api, shared: &shared, pads: [const { None }; PADS], changes: [0; PADS],
+            api,
+            hotplug_events_enabled: true,
+            shared: &shared,
+            pads: [const { None }; PADS],
+            listed: Vec::with_capacity(PADS),
+            changes: [0; PADS],
             last_plug_scan: None,
-            refused: Refused::default(), rumble_refused: false,
+            refused: Refused::default(),
+            rumble_refused: false,
         };
-        let connect = |ids: &[u32]| CONNECTED.with_borrow_mut(|v| *v = ids.to_vec());
+        let connect = |ids: &[u32]| {
+            CONNECTED.with_borrow_mut(|v| *v = ids.to_vec());
+            HOTPLUG.set(true);
+        };
         let start = Instant::now();
+        let listed_capacity = thread.listed.capacity();
+        assert!(
+            listed_capacity >= PADS,
+            "the SDL thread reserves the common pad count before its first scan"
+        );
         connect(&[20, 21]); // Switch Pro alongside Xbox
         thread.tick_with_clock(|| start);
         assert_eq!(SCANS.get(), 1);
+        assert_eq!(
+            thread.listed,
+            [20, 21],
+            "the first scan copies the current SDL IDs"
+        );
+        assert_eq!(
+            thread.listed.capacity(),
+            listed_capacity,
+            "the first scan uses the preallocated ID buffer"
+        );
+        assert_eq!(EVENT_CHECKS.get(), 1, "the initial scan checks queued device events");
+        let connection_checks = CONNECTION_CHECKS.get();
+        let event_checks = EVENT_CHECKS.get();
         thread.tick_with_clock(|| start + TICK);
         assert_eq!(SCANS.get(), 1, "connected pads don't force enumeration");
+        assert_eq!(
+            CONNECTION_CHECKS.get(),
+            connection_checks,
+            "1 ms sampling does not probe each open pad"
+        );
+        assert_eq!(
+            EVENT_CHECKS.get(),
+            event_checks + 1,
+            "one gamepad event-range query replaces per-pad connection probes"
+        );
         let first = *lock(&shared.pads);
         assert_eq!(first[0].unwrap().input, LastInput::NintendoPad);
         assert_eq!(first[1].unwrap().input, LastInput::Pad);
         assert_eq!(first[0].unwrap().state.buttons, A, "south keeps its positional binding");
+        let checks_before_disconnect = CONNECTION_CHECKS.get();
         connect(&[21]);
         thread.tick_with_clock(|| start + TICK * 2);
-        assert_eq!(SCANS.get(), 2, "disconnect forces a scan before the interval");
+        assert_eq!(SCANS.get(), 2, "device removal notification forces a scan");
+        assert_eq!(
+            thread.listed,
+            [21],
+            "the next scan replaces removed IDs in the reused buffer"
+        );
+        assert_eq!(
+            thread.listed.capacity(),
+            listed_capacity,
+            "repeated enumeration reuses the thread-owned ID buffer"
+        );
+        assert_eq!(
+            CONNECTION_CHECKS.get(),
+            checks_before_disconnect + 1,
+            "only the still-listed handle needs a connection check"
+        );
         assert!(lock(&shared.pads)[0].is_none());
         connect(&[23, 21]); // combined Joy-Con pair reuses the vacant slot
-        thread.last_plug_scan = None;
         thread.tick();
         let paired = *lock(&shared.pads);
         assert_eq!(paired[0].unwrap().input, LastInput::NintendoPad);
@@ -1271,11 +1563,9 @@ mod tests {
         assert_eq!(moved.input, LastInput::NintendoPad);
         assert!(moved.changes > paired[0].unwrap().changes);
         connect(&[21]);
-        thread.last_plug_scan = None;
         thread.tick();
         assert!(lock(&shared.pads)[0].is_none());
         connect(&[22]); // unknown replacement must not inherit Nintendo prompts
-        thread.last_plug_scan = None;
         thread.tick();
         assert_eq!(lock(&shared.pads)[0].unwrap().input, LastInput::Pad);
         assert!(lock(&shared.pads)[1].is_none());

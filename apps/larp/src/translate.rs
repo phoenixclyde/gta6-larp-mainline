@@ -15,7 +15,7 @@ use larp_shader::{
 };
 use larp_shader::{io, resource};
 
-use crate::shader::{MAX_FILE, Source, sources};
+use crate::shader::{MAX_FILE, Source, sources, visit_containers};
 use larp_hle::modules::d3d12x::shader_replace;
 
 /// Visit local shader inputs without loading a graphics host or touching a cache.
@@ -42,13 +42,7 @@ pub(crate) fn prepare_shaders(
         storage: title_data.join("storage"),
         ..title
     });
-    let chosen = larp_hle::settings::chosen_console(&settings);
-    larp_hle::settings::console_from_command_line(console.is_some());
-    let console = console.unwrap_or(if chosen == Some(true) {
-        crate::Console::SeriesS
-    } else {
-        crate::Console::SeriesX
-    });
+    let console = crate::run::console_of_run(console, &settings);
     larp_hle::console::set(match console {
         crate::Console::SeriesX => larp_hle::console::Console::SeriesX,
         crate::Console::SeriesS => larp_hle::console::Console::SeriesS,
@@ -81,15 +75,16 @@ pub(crate) fn prepare_shaders(
     Ok(())
 }
 
+mod input;
+
 struct Discovery {
     unique: usize,
     incomplete: usize,
 }
 
 fn scan_preparable_shaders(paths: &[PathBuf], mut prepare: impl FnMut(&[u8])) -> Result<Discovery> {
-    use std::io::Read as _;
-
-    // Keep at most one file, one unpacked record and the hash set in memory.
+    // Keep at most one candidate file, one unpacked record and the hash set in memory.
+    let mut probe = input::Probe::default();
     let mut seen = HashSet::new();
     let mut files = 0usize;
     let mut duplicates = 0usize;
@@ -114,22 +109,23 @@ fn scan_preparable_shaders(paths: &[PathBuf], mut prepare: impl FnMut(&[u8])) ->
                 ignored = ignored.saturating_add(1);
                 continue;
             }
-            if !entry.metadata().is_ok_and(|metadata| metadata.len() <= MAX_FILE) {
+            let examined = entry.metadata().ok().and_then(|metadata| {
+                if metadata.len() > MAX_FILE {
+                    return None;
+                }
+                let file = std::fs::File::open(entry.path()).ok()?;
+                probe.read(file, metadata.len(), MAX_FILE).ok()
+            });
+            let Some(input) = examined else {
                 incomplete = incomplete.saturating_add(1);
                 continue;
-            }
-            let mut data = Vec::new();
-            if std::fs::File::open(entry.path())
-                .and_then(|file| file.take(MAX_FILE + 1).read_to_end(&mut data))
-                .is_err()
-                || data.len() as u64 > MAX_FILE
-            {
-                incomplete = incomplete.saturating_add(1);
-                continue;
-            }
+            };
             files = files.saturating_add(1);
-            read_bytes = read_bytes.saturating_add(data.len() as u64);
-            duplicates = duplicates.saturating_add(discover_unique(&data, &mut seen, &mut prepare));
+            read_bytes = read_bytes.saturating_add(input.bytes_read);
+            if let Some(data) = input.candidate {
+                duplicates =
+                    duplicates.saturating_add(discover_unique(&data, &mut seen, &mut prepare));
+            }
             if last_report.elapsed().as_secs() >= 2 {
                 println!("containers   scanning: {files} files, {} unique", seen.len());
                 last_report = std::time::Instant::now();
@@ -149,16 +145,13 @@ fn discover_unique(
     mut prepare: impl FnMut(&[u8]),
 ) -> usize {
     let mut duplicates = 0usize;
-    for bytes in sources(data).iter().filter_map(Source::bytes) {
-        let Ok(container) = Container::parse(&bytes) else { continue };
-        // Raw entries are already trimmed by sources(); archive records can
-        // include padding after the parsed container.
-        if seen.insert(blake3::hash(container.raw)) {
-            prepare(container.raw);
+    visit_containers(data, |raw| {
+        if seen.insert(blake3::hash(raw)) {
+            prepare(raw);
         } else {
             duplicates = duplicates.saturating_add(1);
         }
-    }
+    });
     duplicates
 }
 
@@ -203,6 +196,73 @@ mod discovery_tests {
         assert_eq!(prepared, [ps.dxil, vs.dxil]);
         assert_eq!(seen.len(), 2);
     }
+
+    #[test]
+    fn streamed_discovery_matches_source_list_across_dense_and_malformed_inputs() {
+        let make = |n: u32| {
+            let mut raw = vec![0u8; 48];
+            raw[..4].copy_from_slice(b"DXBC");
+            raw[4..8].copy_from_slice(&n.to_le_bytes());
+            raw[24..28].copy_from_slice(&48u32.to_le_bytes());
+            raw[28] = 1;
+            raw[32] = 36;
+            raw[36..40].copy_from_slice(b"TEST");
+            raw[40] = 4;
+            raw
+        };
+        let mut data = b"DXBC invalid".to_vec();
+        for n in 0..1024 {
+            data.extend(make(n % 31));
+            if n % 17 == 0 {
+                data.extend_from_slice(b"DXBC truncated");
+            }
+        }
+        let mut expected = Vec::new();
+        for bytes in sources(&data).iter().filter_map(Source::bytes) {
+            if let Ok(c) = Container::parse(&bytes) {
+                expected.push(c.raw.to_vec());
+            }
+        }
+        let mut actual = Vec::new();
+        visit_containers(&data, |raw| actual.push(raw.to_vec()));
+        assert_eq!(actual, expected);
+        assert_eq!(actual.len(), 1024);
+        let mut unique = Vec::new();
+        let duplicates = discover_unique(&data, &mut HashSet::new(), |raw| unique.push(raw.to_vec()));
+        assert_eq!(duplicates, 1024 - 31);
+        assert_eq!(unique, (0..31).map(make).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn bounded_probe_preserves_packed_before_raw_order_and_duplicate_fallback() {
+        let mut raw = [0u8; 32];
+        raw[..4].copy_from_slice(b"DXBC");
+        raw[24] = 32;
+        // A stored shader may precede the file's SGD5 marker; offsets and padding
+        // alone cannot establish that the earlier bytes were irrelevant.
+        let packed = b"\x00\x32\x17\0\0\0\xe7\xdc\x0d\0\x17\0\0\0\x20\0\0\0\x73\x89\x70\x72\x66\xc0\x02\x14\xa0\x34\x00";
+        let mut file = vec![b'X'; 2 << 20];
+        file[64..64 + packed.len()].copy_from_slice(packed);
+        file[1 << 20..(1 << 20) + raw.len()].copy_from_slice(&raw);
+        let mut probe = input::Probe::default();
+        for packed_file in [false, true] {
+            if packed_file {
+                file[(1 << 20) + 99..(1 << 20) + 103].copy_from_slice(b"SGD5");
+            }
+            let size = file.len() as u64;
+            let filtered = probe.read(std::io::Cursor::new(&file), size, size).unwrap();
+            let scanned = |bytes: &[u8]| {
+                let mut unique = Vec::new();
+                let duplicates =
+                    discover_unique(bytes, &mut HashSet::new(), |s| unique.push(s.to_vec()));
+                (unique, duplicates)
+            };
+            let baseline = scanned(&file);
+            assert_eq!(baseline, (vec![raw.to_vec()], usize::from(packed_file)));
+            assert_eq!(scanned(&filtered.candidate.expect("raw shader")), baseline);
+        }
+    }
+
     #[test]
     fn discovery_counts_duplicates_across_raw_and_packed_inputs() {
         let mut shader = [0u8; 32];
@@ -410,6 +470,14 @@ pub fn run(
     let asked = larp_gpu::native16_env_override();
     let (checked, f32tof16) = if pipelines {
         let host = Host::new().map_err(anyhow::Error::msg)?;
+        // As the runtime decides for its device; without one (no `--pipelines`) the card's own
+        // f16 conversions stay off.
+        let f16_conversion =
+            larp_gpu::probe_device_f16_conversion(&host.device, None, host.f16_conversion(), asked);
+        larp_shader::emit::set_host_f16_conversion(f16_conversion);
+        if f16_conversion {
+            println!("f16          by the card's own conversions (RADV under Wine)");
+        }
         let native16 = larp_gpu::probe_device_native16(&host.device, None, asked);
         (Some(native16), Some(larp_gpu::probe_device_f32tof16(&host.device, None)))
     } else {
@@ -588,18 +656,29 @@ fn translate(
         Ok(p) => p,
         Err(e) => return t.fail(e.to_string(), example),
     };
-    translate_programs(&container, &hash, programs, &example, t, checks);
+    translate_programs(&container, &hash, emit::container_hash(&container), programs, &example, t, checks);
 }
 
+/// `hash64`: the container's hash as the layer takes it ([`emit::container_hash`]).
 fn translate_programs(
     container: &Container,
     hash: &str,
+    hash64: u64,
     programs: Vec<NativeProgram>,
     example: &dyn Fn() -> String,
     t: &mut Tally,
     checks: &mut Checks,
 ) {
-    for p in programs {
+    for mut p in programs {
+        // As the layer does with `LARP_DEPTH_OF_FIELD` off (`emit::translate_native`).
+        let left_out = emit::depth_of_field_left_out(hash64, &p);
+        if let Some(in_focus) = emit::without_depth_of_field(hash64, &p) {
+            p = in_focus;
+        }
+        if t.list && let Some(left_out) = left_out {
+            let what = if left_out { "translated without its blur" } else { "not as expected, keeps its blur" };
+            t.lines.push(format!("{} {:?}  {what}", example(), p.stage));
+        }
         // A pixel program whose killed lanes go on with their quad and does not translate so:
         // once more with them leaving at the kill, as `emit::translate` does
         // (`structure::without_live_quads`).
@@ -1080,5 +1159,112 @@ mod host_max_wave_tests {
         for value in [None, Some(""), Some("   "), Some("abc"), Some("4294967296")] {
             assert_eq!(host_max_wave_from_env(value), None, "{value:?}");
         }
+    }
+}
+
+#[cfg(test)]
+mod depth_of_field_tests {
+    use super::*;
+    use larp_shader::native::{ComputeIo, StageIo};
+    use larp_shader::{ResourceType, RootParam, UsedResource};
+
+    /// A program that clamps to the circle of confusion's range and stores the result.
+    fn clamps_and_stores() -> NativeProgram {
+        let words: [u32; 12] = [
+            0xbe85_0380, // s_mov_b32 s5, 0: the upper half of the table's address
+            0xf408_0202,
+            0xfa00_0000, // load the buffer's descriptor into s8..11
+            0x7e02_0c00, // v_cvt_f32_u32 v1, s0
+            0xbe8c_03ff,
+            (-23.0f32).to_bits(), // s_mov_b32 s12, -23.0
+            0xd557_0000,
+            0xff << 18 | 12 << 9 | 257,
+            23.0f32.to_bits(), // v_med3_f32 v0, v1, s12, 23.0
+            0xe070_0000,
+            0x8002_0000, // store v0
+            0xbf81_0000,
+        ];
+        let param = |root, sgprs, user_data, slot| RootParam {
+            root, table_offset_dwords: 0, sgprs, base_register: 0, user_data, slot,
+        };
+        NativeProgram {
+            stage: HwStage::Cs,
+            wave64: false,
+            vgprs: 16,
+            layout: vec![param(RootType::Constants, 4, 0, 0), param(RootType::Table, 1, 4, 1)],
+            used: vec![UsedResource {
+                kind: ResourceType::Uav,
+                root: RootType::Table,
+                table_offset_dwords: 0,
+                lower_bound: 0,
+                stride: 0,
+                dwords: 4,
+                user_data: 4,
+                slot: 1,
+            }],
+            io: StageIo::Cs(ComputeIo { rsrc2: 5 << 1, threads: [64, 1, 1] }),
+            code: words.iter().flat_map(|w| w.to_le_bytes()).collect(),
+        }
+    }
+
+    /// `larp translate` and the game's path (`emit::translate_native`) give the same program,
+    /// with `LARP_DEPTH_OF_FIELD` off and without it. A process reads the switch once, so each
+    /// value has a process of its own.
+    #[test]
+    fn the_offline_command_leaves_the_blur_out_as_the_game_does() {
+        const DIR: &str = "TEST_TRANSLATE_DEPTH_OF_FIELD_DIR";
+        const SWITCH: &str = "LARP_DEPTH_OF_FIELD";
+        const DUMP: &str = "LARP_EMIT_DUMP";
+        let Some(dir) = std::env::var_os(DIR).map(PathBuf::from) else {
+            let dir = std::env::temp_dir().join(format!("larp-translate-dof-{}", std::process::id()));
+            for value in [None, Some("1"), Some("0")] {
+                std::fs::create_dir_all(&dir).expect("a folder for the translations");
+                let mut cmd = std::process::Command::new(std::env::current_exe().expect("test binary"));
+                cmd.args([
+                    "--exact",
+                    "translate::depth_of_field_tests::the_offline_command_leaves_the_blur_out_as_the_game_does",
+                ])
+                .env(DIR, &dir)
+                .env(DUMP, &dir)
+                .env("LARP_SHADER_REPLACE", "0")
+                .env_remove(SWITCH);
+                if let Some(value) = value {
+                    cmd.env(SWITCH, value);
+                }
+                let out = cmd.output().expect("run the isolated switch test");
+                let _ = std::fs::remove_dir_all(&dir);
+                let stdout = String::from_utf8_lossy(&out.stdout);
+                assert!(
+                    out.status.success() && stdout.contains("test result: ok. 1 passed;"),
+                    "{SWITCH}={value:?}: {stdout}{}",
+                    String::from_utf8_lossy(&out.stderr)
+                );
+            }
+            return;
+        };
+
+        // As `run` does before the first program.
+        crate::open_shader_replacements().expect("no replacements");
+        let container = Container { digest: [0; 16], version: (0, 0), size: 0, parts: Vec::new(), raw: &[] };
+        let native = clamps_and_stores();
+        let translated = |hash64: u64| {
+            let hash = format!("{hash64:016x}");
+            let mut t = Tally { list: true, ..Tally::default() };
+            let mut checks = Checks { validator: None, host: None };
+            let programs = vec![native.clone()];
+            translate_programs(&container, &hash, hash64, programs, &|| format!("#{hash}"), &mut t, &mut checks);
+            assert_eq!(t.cs_emitted, 1, "{hash}: {:?}", t.failed);
+            let offline = std::fs::read(dir.join(format!("_{hash}_Cs.dxil"))).expect("the offline translation");
+            let (game, _) = emit::translate_native(&container, hash64, &native, false, false).expect("translate");
+            assert_eq!(offline, game.dxil, "{hash}");
+            (offline, t.lines.iter().any(|l| l.ends_with("translated without its blur")))
+        };
+        // CS_SceneColorTemporalResolveDOFAware, which has one clamp, and a program not listed.
+        const LISTED: u64 = 0x83d6_b673_93c1_aa6d;
+        let (listed, listed_said) = translated(LISTED);
+        let (other, other_said) = translated(LISTED ^ 1);
+        let out = std::env::var(SWITCH).is_ok_and(|v| v == "0");
+        assert_eq!(listed != other, out, "only the listed program changes, and only with the switch off");
+        assert_eq!((listed_said, other_said), (out, false));
     }
 }

@@ -10,6 +10,8 @@
 #![allow(non_snake_case)]
 #![allow(clippy::not_unsafe_ptr_arg_deref)]
 
+mod monitors;
+
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
@@ -235,12 +237,15 @@ impl Drop for WorkGuard {
         let dispatch = {
             let mut term = lock(&self.0.term);
             term.outstanding -= 1;
-            // A terminate waiting from inside a task of the queue waits for
-            // `outstanding` to fall to its own count, not to 0: once the
-            // queue is terminated, every decrement wakes it.
-            if term.outstanding == 0 || term.terminated {
-                self.0.term_cv.notify_all();
+            // Both termination wait predicates are registered only after
+            // XTaskQueueTerminate sets this flag under this same mutex. An
+            // open queue needs neither a condvar wake nor callback dispatch.
+            if !term.terminated {
+                return;
             }
+            // Reentrant termination may wait for a positive threshold, so
+            // keep the wake on every decrement after termination begins.
+            self.0.term_cv.notify_all();
             if term.outstanding == 0 {
                 self.0.take_ready_termination_callbacks(&mut term)
             } else {
@@ -485,7 +490,7 @@ enum PoolWork {
     Monitors {
         queue: Arc<Queue>,
         port: u32,
-        monitors: Arc<Vec<(u64, usize, usize)>>,
+        monitors: monitors::Snapshot,
     },
 }
 
@@ -1057,7 +1062,7 @@ fn deliver_delayed(delivery: DelayedDelivery) {
     // runs title code (`Immediate` port, monitor callbacks, or cancellation
     // callbacks) is handed off to `POOL`.
     let immediate = delivery.queue.ports[delivery.port as usize].mode == Mode::Immediate;
-    let has_monitors = !lock(&delivery.queue.monitors).is_empty();
+    let has_monitors = delivery.queue.monitors.any();
     if delivery.scheduled.is_canceled() || immediate || has_monitors {
         POOL.enqueue(PoolWork::Delayed(delivery));
         return;
@@ -1120,7 +1125,7 @@ struct TermState {
 pub struct Queue {
     ports: [Arc<Port>; 2],
     // Delivery clones only an Arc; writers copy on mutation while a callback is in flight.
-    monitors: Mutex<Arc<Vec<(u64, usize, usize)>>>,
+    monitors: monitors::Monitors,
     accounting: Arc<QueueAccounting>,
 }
 
@@ -1128,7 +1133,7 @@ impl Queue {
     fn new(ports: [Arc<Port>; 2]) -> Arc<Queue> {
         Arc::new(Queue {
             ports,
-            monitors: Mutex::new(Arc::new(Vec::new())),
+            monitors: monitors::Monitors::default(),
             accounting: QueueAccounting::new(),
         })
     }
@@ -1195,12 +1200,11 @@ impl Queue {
         Ok(())
     }
 
-    fn monitor_snapshot(&self) -> Option<Arc<Vec<(u64, usize, usize)>>> {
-        let monitors = lock(&self.monitors);
-        (!monitors.is_empty()).then(|| Arc::clone(&monitors))
+    fn monitor_snapshot(&self) -> Option<monitors::Snapshot> {
+        self.monitors.snapshot()
     }
 
-    fn invoke_monitors(self: &Arc<Self>, port: u32, monitors: Arc<Vec<(u64, usize, usize)>>) {
+    fn invoke_monitors(self: &Arc<Self>, port: u32, monitors: monitors::Snapshot) {
         for &(_, context, callback) in monitors.iter() {
             // SAFETY: stored from a `MonitorCallback` in `register_monitor`.
             let callback: MonitorCallback = unsafe { std::mem::transmute(callback) };
@@ -1479,9 +1483,7 @@ pub fn XTaskQueueRegisterMonitor(
         return E_INVALIDARG;
     }
     let id = NEXT_TOKEN.fetch_add(1, Ordering::Relaxed);
-    let mut monitors = lock(&queue.monitors);
-    Arc::make_mut(&mut *monitors).push((id, context as usize, callback as usize));
-    drop(monitors);
+    queue.monitors.register((id, context as usize, callback as usize));
     // SAFETY: checked non-null.
     unsafe { token.write(id) };
     S_OK
@@ -1489,8 +1491,7 @@ pub fn XTaskQueueRegisterMonitor(
 
 pub fn XTaskQueueUnregisterMonitor(handle: *const Queue, token: u64) {
     if let Some(queue) = queue(handle) {
-        let mut monitors = lock(&queue.monitors);
-        Arc::make_mut(&mut *monitors).retain(|m| m.0 != token);
+        queue.monitors.unregister(token);
     }
 }
 
@@ -1968,16 +1969,19 @@ pub fn finished_with(
     hr
 }
 
-/// Like [`finished_with`], but the result comes from `work`, run on a
-/// thread of ours; the call stays pending until it returns (a dialog, say).
+/// Like [`finished_with`], but `work` runs on a worker thread and keeps the
+/// call pending until it returns. If XAsyncCancel reaches the provider first,
+/// `cancel` runs once on the cancelling thread and should release blocking work.
 pub fn pending_with(
     block: *mut AsyncBlock,
     identity: *const c_void,
     work: impl FnOnce() -> Result<Vec<u8>, HRESULT> + Send + 'static,
+    cancel: impl FnOnce() + Send + 'static,
 ) -> HRESULT {
     type WorkFn = Box<dyn FnOnce() -> Result<Vec<u8>, HRESULT> + Send>;
+    type CancelFn = Box<dyn FnOnce() + Send>;
     struct PendingData {
-        inner: Mutex<(Option<WorkFn>, Vec<u8>)>,
+        inner: Mutex<(Option<WorkFn>, Option<CancelFn>, Vec<u8>)>,
         cleaned: AtomicBool,
     }
     extern "system" fn provider(op: u32, data: *const ProviderData) -> HRESULT {
@@ -1986,6 +1990,21 @@ pub fn pending_with(
         let data = unsafe { &*data };
         let state = data.context.cast::<PendingData>();
         match op {
+            OP_CANCEL => {
+                let cancel = {
+                    // SAFETY: provider context owns Arc<PendingData> until cleanup.
+                    let pending = unsafe { &*state };
+                    pending
+                        .inner
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .1
+                        .take()
+                };
+                if let Some(cancel) = cancel {
+                    cancel();
+                }
+            }
             OP_CLEANUP => {
                 // SAFETY: owned `Arc` reference from `pending_with`.
                 let arc = unsafe { Arc::from_raw(state) };
@@ -2014,7 +2033,11 @@ pub fn pending_with(
                         Err(hr) => (*hr, 0),
                     };
                     if let Ok(bytes) = result {
-                        worker_state.inner.lock().unwrap_or_else(|e| e.into_inner()).1 = bytes;
+                        worker_state
+                            .inner
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .2 = bytes;
                     }
                     // `worker_state` stays alive across `complete_with_context`,
                     // so `context` cannot alias a newer call at the same `block`.
@@ -2026,14 +2049,14 @@ pub fn pending_with(
                 let inner = (*state).inner.lock().unwrap_or_else(|e| e.into_inner());
                 data.buffer
                     .cast::<u8>()
-                    .copy_from(inner.1.as_ptr(), inner.1.len());
+                    .copy_from(inner.2.as_ptr(), inner.2.len());
             },
             _ => {}
         }
         S_OK
     }
     let state = Arc::new(PendingData {
-        inner: Mutex::new((Some(Box::new(work)), Vec::new())),
+        inner: Mutex::new((Some(Box::new(work)), Some(Box::new(cancel)), Vec::new())),
         cleaned: AtomicBool::new(false),
     });
     let context = Arc::into_raw(state);
@@ -2044,6 +2067,9 @@ pub fn pending_with(
     }
     hr
 }
+
+mod pending_status;
+pub(super) use pending_status::pending_status;
 
 /// The result of a call begun with [`finished_with`] for `identity`, as a
 /// `T` written through `out`.
@@ -2644,29 +2670,47 @@ mod tests {
         let identity = 0x1111usize as *const c_void;
         let (tx, rx) = std::sync::mpsc::channel::<()>();
         let (done_tx, done_rx) = std::sync::mpsc::channel::<()>();
+        let (cancel_tx, cancel_rx) = std::sync::mpsc::channel::<()>();
 
         assert_eq!(
-            pending_with(&mut *block, identity, move || {
-                let _ = rx.recv();
-                let _ = done_tx.send(());
-                Ok(vec![1, 2, 3, 4])
-            }),
+            pending_with(
+                &mut *block,
+                identity,
+                move || {
+                    let _ = rx.recv();
+                    let _ = done_tx.send(());
+                    Ok(vec![1, 2, 3, 4])
+                },
+                move || {
+                    let _ = cancel_tx.send(());
+                },
+            ),
             S_OK
         );
         assert_eq!(XAsyncGetStatus(&mut *block, false), E_PENDING);
 
         // Cancel while the worker is still blocked: triggers OP_CLEANUP immediately.
         XAsyncCancel(&mut *block);
+        assert_eq!(
+            cancel_rx.try_recv(),
+            Ok(()),
+            "provider cancellation callback did not run"
+        );
         assert_eq!(XAsyncGetStatus(&mut *block, false), E_ABORT);
 
         // Immediately reuse the exact same AsyncBlock for a new pending call.
         let (tx2, rx2) = std::sync::mpsc::channel::<()>();
         let identity2 = 0x2222usize as *const c_void;
         assert_eq!(
-            pending_with(&mut *block, identity2, move || {
-                let _ = rx2.recv();
-                Ok(vec![9, 8])
-            }),
+            pending_with(
+                &mut *block,
+                identity2,
+                move || {
+                    let _ = rx2.recv();
+                    Ok(vec![9, 8])
+                },
+                || {},
+            ),
             S_OK
         );
 
@@ -4969,4 +5013,110 @@ mod monitor_snapshot_tests {
 
         XTaskQueueCloseHandle(handle);
     }
+}
+
+#[cfg(test)]
+mod monitor_delivery_bench {
+    // Reproducible whole-service component benchmark: same fixture for base and head.
+    use super::*;
+    use std::{ffi::c_void, hint::black_box, sync::Barrier, time::Instant};
+    extern "system" fn task(ctx: *mut c_void, canceled: bool) {
+        black_box((ctx, canceled));
+    }
+    extern "system" fn mon(ctx: *mut c_void, q: *const Queue, p: u32) {
+        black_box((ctx, q, p));
+    }
+    /// Run this fixture unchanged on the base and candidate in the same profile.
+    #[test]
+    #[ignore = "component A/B; run separately on a quiet machine"]
+    fn immediate_monitor_delivery_cost() {
+        for count in [0, 1, 4] {
+            for readers in [1, 4] {
+                let mut q = std::ptr::null();
+                assert_eq!(XTaskQueueCreate(3, 3, &mut q), 0);
+                for _ in 0..count {
+                    let mut t = 0;
+                    assert_eq!(
+                        XTaskQueueRegisterMonitor(q, std::ptr::null_mut(), Some(mon), &mut t),
+                        0
+                    );
+                }
+                let addr = q as usize;
+                let mut result = Vec::new();
+                for pass in 0..6 {
+                    let b = Barrier::new(readers + 1);
+                    let go = Barrier::new(readers + 1);
+                    let ns = std::thread::scope(|s| {
+                        let hs: Vec<_> = (0..readers)
+                            .map(|_| {
+                                s.spawn(|| {
+                                    b.wait();
+                                    go.wait();
+                                    for _ in 0..25_000 {
+                                        assert_eq!(
+                                            XTaskQueueSubmitDelayedCallback(
+                                                addr as *const Queue,
+                                                0,
+                                                0,
+                                                std::ptr::null_mut(),
+                                                Some(task)
+                                            ),
+                                            0
+                                        )
+                                    }
+                                })
+                            })
+                            .collect();
+                        b.wait();
+                        let t = Instant::now();
+                        go.wait();
+                        for h in hs {
+                            h.join().unwrap()
+                        }
+                        t.elapsed().as_nanos() as f64 / (25_000 * readers) as f64
+                    });
+                    if pass >= 2 {
+                        result.push(ns)
+                    }
+                }
+                XTaskQueueCloseHandle(q);
+                println!("count={count} readers={readers} ns={result:?}");
+            }
+        }
+    }
+
+    /// Registration and removal must not reallocate on each empty-to-one
+    /// cycle. Also measure writers with a stable set of existing entries.
+    #[test]
+    #[ignore = "component A/B; run separately on a quiet machine"]
+    fn monitor_registration_churn_cost() {
+        for fixed in [0, 1, 4, 32] {
+            let mut queue = std::ptr::null();
+            assert_eq!(XTaskQueueCreate(3, 3, &mut queue), 0);
+            let pair = || {
+                let mut token = 0;
+                assert_eq!(
+                    XTaskQueueRegisterMonitor(queue, std::ptr::null_mut(), Some(mon), &mut token),
+                    0
+                );
+                token
+            };
+            for _ in 0..fixed {
+                let _ = pair();
+            }
+            let mut samples = Vec::new();
+            for pass in 0..8 {
+                let start = Instant::now();
+                for _ in 0..30_000 {
+                    XTaskQueueUnregisterMonitor(queue, pair());
+                }
+                if pass >= 2 {
+                    samples.push(start.elapsed().as_nanos() as f64 / 30_000.0);
+                }
+            }
+            XTaskQueueCloseHandle(queue);
+            println!("fixed={fixed} ns/register+unregister={samples:?}");
+        }
+    }
+
 }

@@ -24,8 +24,8 @@ Larp\
 ├── series-s.cmd
 ├── series-x.cmd
 ├── options.ini
-├── user.env              (optional — your own LARP_* variables, one NAME=value a line; copy user.example.env. Updates keep it)
-├── user.ps1              (optional — your own launch settings in PowerShell; copy user.example.ps1. Updates keep it)
+├── user.env              (optional — your own LARP_* variables, one NAME=value a line. The launcher's Settings has a button that makes and opens it. The game does not read user.example.env. Updates keep it)
+├── user.ps1              (optional — your own launch settings in PowerShell; copy user.example.ps1, which the game does not read. Updates keep it)
 ├── controls.ini          (optional — see docs/controls.example.ini)
 ├── game-dir.txt          (created by configure.cmd)
 ├── cache\, data\, logs\  (created by series-s.cmd / series-x.cmd: shader cache, saves and settings, play.log)
@@ -52,15 +52,17 @@ Larp\
 Double-click **`configure.cmd`** inside your `Larp\` folder and select your unpacked game directory (the folder containing `game_scarlett_master.exe`). This writes `game-dir.txt`.
 
 ### Step 2 — Apply the NVIDIA Shader Heap Fix (NVIDIA GPUs only)
+**On Linux, skip this step.** It changes a setting of the Windows driver; under Proton there is nothing to set ([Linux guide](linux.md)).
+
 By default, NVIDIA's D3D12 driver limits the shader heap to **512 MiB**, which causes **`exit -2005270523` (`0x887A0005` Device Removed)** right after the loading screen.
 
 With LarpCity's `larp.exe`, you **do not** need NVIDIA Profile Inspector. Open **Windows PowerShell as Administrator** and run **one** line (replace the path with your actual `Larp\bin\larp.exe` path):
 
-- **For 12 GB+ VRAM cards** (RTX 3060 12GB, 3080 12GB, 3090, 4070+, 5070+, 5080, 5090):
+- **For cards with 11 GB or more** (RTX 2080 Ti, 3060 12GB, 3080 12GB, 3090, 4070+, 5070+, 5080, 5090):
   ```powershell
   & "C:\path\to\Larp\bin\larp.exe" nv-profile --mb 2048
   ```
-- **For 8–10 GB VRAM cards** (RTX 3060 Ti, 3070, 3070 Ti, 3080 10GB, 4060, 4060 Ti 8GB):
+- **For cards with 10 GB or less** (RTX 2060, 2070, 2080, 3060 Ti, 3070, 3070 Ti, 3080 10GB, 4060, 4060 Ti 8GB):
   ```powershell
   & "C:\path\to\Larp\bin\larp.exe" nv-profile --mb 1024
   ```

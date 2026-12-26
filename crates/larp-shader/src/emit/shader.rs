@@ -23,6 +23,16 @@ pub const SAMPLER_SPACE: u32 = 0;
 /// `t<root parameter index>` in this space.
 pub const ROOT_CBV_SPACE: u32 = 1;
 
+/// The first register `t<PROMOTED_SRV_BASE + k>` in [`ROOT_CBV_SPACE`] of a
+/// table's untyped buffer view bound as a root shader resource view
+/// ([`super::HostShader::promoted_srvs`]): a raw buffer, as the title's own
+/// root SRVs are. The title's root views are bound at their root parameter's
+/// index, below it, and the host's own tables from `t248` up.
+pub const PROMOTED_SRV_BASE: u8 = 128;
+/// The most such views a program binds: each has two bits of the user-data
+/// dword [`USER_PROMOTED_SHIFTS`].
+pub const PROMOTED_SRV_MOST: u8 = 16;
+
 /// The root SRV `t<SLOT_STRIDES>` in [`ROOT_CBV_SPACE`] of a shader that
 /// reads buffers through descriptors it picks from the view heap at an
 /// index it computes (SM 6.6 dynamic resources): a raw buffer of
@@ -30,9 +40,8 @@ pub const ROOT_CBV_SPACE: u32 = 1;
 /// element of the buffer view at heap slot `i` (0: none or not a buffer).
 /// The console's descriptor holds that stride and its hardware multiplies
 /// the element index by it; the program's code does not say it, and the
-/// used-resource list only names what tables hold. A shader that has this
-/// root SRV also tells the host that the buffer views of the whole heap
-/// must be ready when it runs, not only those its tables name. The dword's
+/// used-resource list only names what tables hold. Heap access metadata
+/// survives even when this root is removed by DCE. The dword's
 /// top bits say more of a typed buffer view ([`VIEW_INTEGER`],
 /// [`VIEW_SIGNED`]): a reader of the stride takes [`VIEW_STRIDE_BITS`].
 pub const SLOT_STRIDES: u8 = 255;
@@ -220,6 +229,42 @@ pub const USER_GROUP_BASE: u32 = 0x104;
 /// without one gets in its variant (`super::quad_mask_ps`).
 /// (`sites::USER_RTAS` takes 0x105 to 0x108.)
 pub const USER_QUAD_MASK: u32 = 0x109;
+/// `RootType::Other` code of a user-data dword the host computes: for the
+/// table buffer views the program reads as root shader resource views
+/// ([`super::HostShader::promoted_srvs`]), bits `2k..2k + 2` the dwords (0
+/// to 3) by which the root view at `t<PROMOTED_SRV_BASE + k>` begins before
+/// the title's view. The host binds a raw root view on 16 bytes of its
+/// buffer, as it binds the title's root SRVs ([`USER_VIEW_BIAS`]) and makes
+/// its raw views ([`SLOT_SHIFTS`]); the console's untyped views begin on any
+/// dword. The shader adds four times the two bits to every byte offset
+/// through that view.
+pub const USER_PROMOTED_SHIFTS: u32 = 0x10b;
+/// `RootType::Other` code of a user-data dword the host computes, one for
+/// each table buffer view the program reads as a root shader resource view
+/// with checked reads (`super::PromotedSrv::sized`; its slot is the view's
+/// place `register - PROMOTED_SRV_BASE`). Bits 2 and up, in place: the bytes
+/// a read through the table's list finds from the view's first on
+/// ([`promoted_size`]), whole dwords, at most [`PROMOTED_SIZE_MOST`]; 0 where
+/// the host binds its buffer of zeros. Those are the view's own bytes; for
+/// a view the list names by its place in the heap view ([`BYTES_IN_HEAP`]),
+/// which keeps the view's start but not its end, the bytes to that view's end:
+/// titles read there (compute culling passes do, and drop meshes given
+/// zeros). Bits 0 and 1: the dwords behind those bytes, up to three, that
+/// the host buffer has too, so that a load across the end may touch them.
+/// A checked dword at byte `b` gives zero unless `b + 4` is within the size.
+pub const USER_PROMOTED_SIZE: u32 = 0x10c;
+/// The most a [`USER_PROMOTED_SIZE`] dword says: a checked read's byte,
+/// plus the up to 12 bytes the root view begins early by, then stays below
+/// the 2 GiB a raw access is clamped to.
+pub const PROMOTED_SIZE_MOST: u32 = 0x7fff_ff00;
+
+/// The [`USER_PROMOTED_SIZE`] dword of a view that holds `bytes` bytes at
+/// the start of `room` bytes of its host buffer.
+pub fn promoted_size(bytes: u64, room: u64) -> u32 {
+    let bytes = bytes.min(room).min(u64::from(PROMOTED_SIZE_MOST)) & !3;
+    let more = ((room - bytes) / 4).min(3);
+    bytes as u32 | more as u32
+}
 /// `RootType::Other` code of a user-data dword the host sets to 0. On NVIDIA,
 /// every other user-data read of a graphics stage adds it to its row
 /// (`lower.rs` `user_at`, `user_zero_wanted`), so the
@@ -304,6 +349,10 @@ pub fn set_view_heap_limit(null_slot: u32) {
 
 /// See [`VIEW_LIMIT`]: the null slot shaders translated now clamp view indices to (0: none).
 pub fn view_heap_limit() -> u32 {
+    #[cfg(test)]
+    if let Some((heap, _)) = TEST_VIEW_LIMITS.get() {
+        return heap;
+    }
     VIEW_LIMIT.load(std::sync::atomic::Ordering::Relaxed)
 }
 
@@ -316,6 +365,14 @@ static TITLE_LIMIT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32:
 /// See [`TITLE_LIMIT`].
 pub fn set_view_title_limit(null_slot: u32) {
     TITLE_LIMIT.store(null_slot, std::sync::atomic::Ordering::Relaxed);
+}
+
+#[cfg(test)]
+thread_local! {
+    /// [`VIEW_LIMIT`] and [`TITLE_LIMIT`] for the translations of this thread only: tests run
+    /// side by side, and a limit set for the process would change what the others translate.
+    pub(super) static TEST_VIEW_LIMITS: std::cell::Cell<Option<(u32, u32)>> =
+        const { std::cell::Cell::new(None) };
 }
 
 /// Whether a translated function returns from one block only
@@ -335,6 +392,10 @@ pub fn single_return() -> bool {
 
 /// See [`TITLE_LIMIT`].
 pub fn view_title_limit() -> u32 {
+    #[cfg(test)]
+    if let Some((_, title)) = TEST_VIEW_LIMITS.get() {
+        return title;
+    }
     TITLE_LIMIT.load(std::sync::atomic::Ordering::Relaxed)
 }
 
@@ -826,6 +887,7 @@ impl Shader {
         props: (u32, u32),
         first_lane: bool,
     ) -> V {
+        let nonuniform = super::lower::heap_index_differs(index, nonuniform);
         // On Windows AMD (`amdxc64.dll`, RDNA 2/3/4 — #151, #636): table-backed
         // descriptor indices come from `rawBufferLoad` (VGPR). Scalarizing a
         // non-constant, uniform pixel-shader index ahead of the clamp keeps the
@@ -844,7 +906,7 @@ impl Shader {
             index
         };
         // a view index past the host heap (`set_view_heap_limit`) reads its null slot instead
-        let limit = VIEW_LIMIT.load(std::sync::atomic::Ordering::Relaxed);
+        let limit = view_heap_limit();
         // (as `dx.op.binary` UMin: a compare and select emitted here made the bitcode invalid)
         let index = if !sampler && limit != 0 {
             let null = self.m.i32(limit);
@@ -946,13 +1008,20 @@ impl Shader {
     /// wave, not four: on an RTX 4080 at the marina, -0.8 ms a frame on main
     /// (-0.3 ms with other open performance changes applied).
     ///
-    /// Taken on Intel; on any host with waves of 32 where `LARP_MESH_FOLD` asks for it, which
-    /// also takes counts the program computes and thread 0's broadcast of them through
+    /// Taken on Intel and NVIDIA. `LARP_MESH_FOLD` takes it on any host with waves of 32, and
+    /// there also takes counts the program computes and thread 0's broadcast of them through
     /// group-shared memory ([`super::bitcode::Module::fold_mesh_wave32_with`]).
     pub(crate) fn try_fold_mesh_wave32(&mut self) -> bool {
-        // On an Intel host, or where `LARP_MESH_FOLD` asks for it (any host with waves of 32);
-        // every other host keeps the mesh program's own group.
-        if !super::host_uses_wave32() || !(super::host_is_intel() || mesh_fold_asked()) {
+        self.try_fold_mesh_wave32_with(super::host_nvidia())
+    }
+
+    fn try_fold_mesh_wave32_with(&mut self, nvidia: bool) -> bool {
+        // A forced wave32 translation on a native wave64 host is not a
+        // wave32-only adapter. Lane pairs also need the original group.
+        if !(nvidia || super::host_is_intel() || mesh_fold_asked())
+            || !super::lower::host_max_wave_is_32()
+            || !super::host_uses_wave32()
+        {
             return false;
         }
         let Some(mesh) = self.mesh else {
@@ -996,13 +1065,24 @@ impl Shader {
         self.finish_with_exits(None).0
     }
 
-    fn finish_with_exits(mut self, exits: Option<(bool, bool)>) -> (Vec<u8>, usize) {
+    fn finish_with_exits(self, exits: Option<(bool, bool)>) -> (Vec<u8>, usize) {
+        self.finish_with_bindings(exits, None)
+    }
+
+    /// Return the root signature inputs from the same surviving bindings
+    /// that populate DXIL resource metadata and PSV0.
+    pub(super) fn finish_with_bindings(mut self, exits: Option<(bool, bool)>, srvs: Option<&mut Vec<u8>>) -> (Vec<u8>, usize) {
         let ud_size = (self.user_data * 4).next_multiple_of(16);
         self.fix_user_data_size(ud_size);
         // The clean-up, before anything is declared about the code: a
         // feature whose last use it removed must not be declared (the
         // validator compares the flags with what the code uses).
         let passes = super::shader_opt() & super::bitcode::opt::MODULE;
+        self.m.heap_cleanup(
+            self.pixel,
+            super::lower::heap_first_lane_enabled(),
+            super::lower::heap_index_per_lane_here(),
+        );
         if passes != 0 {
             self.m.optimise_shader(passes, self.mesh.is_some(), super::shader_d2());
             let used = self.m.usage();
@@ -1027,6 +1107,13 @@ impl Shader {
         } else {
             self.flags &= !(flags::MIN_PRECISION | flags::NATIVE_16BIT);
         }
+        if self.mesh.is_none() && self.threads.is_some() && super::w32_barrier_opt() {
+            self.m.drop_idle_meetings();
+        }
+        self.fix_road_normals();
+        if super::legacy_mul_one_compare() {
+            self.join_zero_tests();
+        }
         #[cfg(test)]
         LISTING.with(|l| l.replace(self.m.listing()));
         let pixel = self.program_kind().1 == 0;
@@ -1043,6 +1130,15 @@ impl Shader {
         // group), which the validator refuses unused.
         if self.try_fold_mesh_wave32() {
             self.m.drop_unused_functions();
+        }
+        if let Some(srvs) = srvs {
+            if !super::lower::host_runs_wave64()
+                && self.root_srvs.iter().any(|r| r.0 == SLOT_STRIDES)
+                && !self.m.has_srv_binding(SLOT_STRIDES, ROOT_CBV_SPACE)
+            {
+                self.root_srvs.retain(|r| r.0 != SLOT_STRIDES);
+            }
+            srvs.extend(self.root_srvs.iter().map(|r| r.0));
         }
         let mut resources = None;
         let mut bindings = Vec::new();
@@ -1574,6 +1670,27 @@ mod tests {
         }
     }
 
+    /// A program of `LARP_HEAP_NONUNIFORM`: every index that is no constant is marked, and
+    /// none is read as one lane's.
+    #[test]
+    fn heap_indices_of_a_program_that_needs_it_are_marked() {
+        let marks = |on| {
+            crate::emit::lower::with_heap_index_per_lane(on, || {
+                HEAP_HANDLES.take();
+                let mut s = Shader::new(true);
+                let entry = s.entry;
+                let zero = s.m.i32(0);
+                let index = s.op(entry, "threadId.i32", Attr::ReadNone, s.t.i32, 93, &[zero]);
+                let fixed = s.m.i32(42);
+                s.heap_handle_with_first_lane(entry, index, false, false, (11, 0), true);
+                s.heap_handle_with_first_lane(entry, fixed, false, false, (11, 0), true);
+                (HEAP_HANDLES.take(), s.flags & flags::WAVE_OPS != 0)
+            })
+        };
+        assert_eq!(marks(false), (vec![(false, false), (false, false)], true));
+        assert_eq!(marks(true), (vec![(false, true), (false, false)], false));
+    }
+
     /// `heap_handle_with_first_lane` scalarizes non-constant, uniform
     /// pixel-shader heap indices with `WAVE_OPS` when enabled, while leaving
     /// disabled, non-pixel, non-uniform, constant, and lane-paired calls alone.
@@ -1693,6 +1810,31 @@ mod tests {
         }
         s.m.terminate(b, Term::Ret);
         s.finish()
+    }
+
+    #[test]
+    fn slot_strides_pruned_only_after_last_use() {
+        for live in [false, true] {
+            let mut s = Shader::new(false);
+            s.threads = Some([1, 1, 1]);
+            let b = s.entry;
+            let h = s.root_srv_handle(super::SLOT_STRIDES);
+            let zero = s.m.i32(0);
+            let r = s.raw_buffer_load_i32(b, h, zero, 1, 4, true);
+            if live {
+                let v = s.m.extract(b, r, 0);
+                let out = s.root_uav_handle(1);
+                let undef = s.m.undef(s.t.i32);
+                let mask = s.m.i8(15);
+                let four = s.m.i32(4);
+                s.op(b, "rawBufferStore.i32", Attr::NoUnwind, s.t.void, 140,
+                     &[out, zero, undef, v, v, v, v, mask, four]);
+            }
+            s.m.terminate(b, Term::Ret);
+            let mut roots = Vec::new();
+            s.finish_with_bindings(None, Some(&mut roots));
+            assert_eq!(roots.contains(&super::SLOT_STRIDES), live);
+        }
     }
 
     #[test]
@@ -1874,24 +2016,30 @@ mod mesh_fold_tests {
             }
         };
 
-        // 0. Waves of 32 on a host other than Intel's (NVIDIA): left as it is.
+        // A wave32 host must also have a supported vendor.
         super::super::lower::TEST_HOST_INTEL.set(Some(false));
-        let mut s_other = make_mesh(1, false, false, false, false);
-        assert!(!s_other.try_fold_mesh_wave32());
-        assert_eq!(s_other.threads, Some([128, 1, 1]));
+        let mut other = make_mesh(1, false, false, false, false);
+        assert!(!other.try_fold_mesh_wave32_with(false));
+        assert_eq!(other.threads, Some([128, 1, 1]));
+        let mut nvidia = make_mesh(1, false, false, false, false);
+        assert!(nvidia.try_fold_mesh_wave32_with(true));
+        assert_eq!(nvidia.threads, Some([32, 1, 1]));
         super::super::lower::TEST_HOST_INTEL.set(Some(true));
+        let mut intel = make_mesh(1, false, false, false, false);
+        assert!(intel.try_fold_mesh_wave32_with(false));
+        assert_eq!(intel.threads, Some([32, 1, 1]));
 
         // 1. Waves of 64 (AMD): left as it is.
         TEST_HOST_WAVE32.set(Some(false));
         let mut s_wave64 = make_mesh(1, false, false, false, false);
-        assert!(!s_wave64.try_fold_mesh_wave32());
+        assert!(!s_wave64.try_fold_mesh_wave32_with(false));
         assert_eq!(s_wave64.threads, Some([128, 1, 1]));
         TEST_HOST_WAVE32.set(Some(true));
 
         // 2. Waves of 32: folds, whatever its outputs' size.
         for rows in [1, 9, 16] {
             let mut s = make_mesh(rows, false, false, false, false);
-            assert!(s.try_fold_mesh_wave32(), "{rows} rows");
+            assert!(s.try_fold_mesh_wave32_with(false), "{rows} rows");
             assert_eq!(s.threads, Some([32, 1, 1]));
             let (counts_b0, counts_all, flat_calls, reached) = s.m.mesh_fold_summary();
             assert_eq!((counts_b0, counts_all), (1, 1), "setMeshOutputCounts once, in block 0");
@@ -1934,10 +2082,10 @@ mod mesh_fold_tests {
             s
         };
         let mut refused = early_return(true);
-        assert!(!refused.try_fold_mesh_wave32(), "early return + waveReadLaneFirst: no fold");
+        assert!(!refused.try_fold_mesh_wave32_with(false), "early return + waveReadLaneFirst: no fold");
         assert_eq!(refused.threads, Some([128, 1, 1]));
         let mut folds = early_return(false);
-        assert!(folds.try_fold_mesh_wave32(), "an early return alone still folds");
+        assert!(folds.try_fold_mesh_wave32_with(false), "an early return alone still folds");
         // Under LARP_MESH_FOLD: an early return beside a lane read of a value every pass
         // shares (the group's) folds; one of a value of the thread still does not.
         {
@@ -1980,7 +2128,7 @@ mod mesh_fold_tests {
             ("allocateRayQuery", bad_rayquery),
             ("wave_size_64", bad_wave64),
         ] {
-            assert!(!bad.try_fold_mesh_wave32(), "{label} mesh must NEVER fold to LS=32");
+            assert!(!bad.try_fold_mesh_wave32_with(false), "{label} mesh must NEVER fold to LS=32");
             assert_eq!(bad.threads, Some([128, 1, 1]), "{label} must preserve threads=[128,1,1]");
         }
         // Nor under `LARP_MESH_FOLD` (on NVIDIA): a barrier after the counts (in every pass),
@@ -2154,7 +2302,8 @@ mod mesh_fold_tests {
     }
 
     /// With `LARP_MESH_FOLD` unset the fold writes what main writes, byte for byte: on an Intel
-    /// host it folds each program exactly as main does, elsewhere it leaves it as it is. (If a
+    /// or NVIDIA host it folds each program exactly as main does on Intel, elsewhere it leaves
+    /// it as it is. (If a
     /// change elsewhere moves these bytes on main too, take the new digests from main's output.)
     #[test]
     fn with_the_switch_unset_the_fold_writes_what_main_writes() {
@@ -2171,14 +2320,17 @@ mod mesh_fold_tests {
                 assert!(direct.m.fold_mesh_wave32(passes, i32t), "kind {kind}");
                 assert_eq!(digest(&direct), folded, "kind {kind}: Module::fold_mesh_wave32 alike");
             }
-            let _nvidia = Hosts::set(true, false, Some(false));
+            let _not_intel = Hosts::set(true, false, Some(false));
             let mut s = pinned_fixture(kind);
-            assert!(!s.try_fold_mesh_wave32(), "kind {kind}: not Intel, the switch unset: no fold");
+            assert!(s.try_fold_mesh_wave32_with(true), "kind {kind}: NVIDIA folds it");
+            assert_eq!(digest(&s), folded, "kind {kind}, NVIDIA: the fold Intel gets");
+            let mut s = pinned_fixture(kind);
+            assert!(!s.try_fold_mesh_wave32_with(false), "kind {kind}: another vendor, the switch unset: no fold");
             assert_eq!(digest(&s), built, "kind {kind}: left as it is");
         }
     }
 
-    /// `LARP_MESH_FOLD` folds the same programs on a host other than Intel's (NVIDIA), and to
+    /// `LARP_MESH_FOLD` folds the same programs whoever made the card, and to
     /// the same bytes: constant counts in the entry block take no other path under the switch.
     /// Waves of 64 (AMD) are left as they are.
     #[test]
@@ -2682,8 +2834,26 @@ mod mesh_fold_tests {
     }
 }
 
-/// Whether `LARP_MESH_FOLD` (`1`/`on`) asks for [`Shader::try_fold_mesh_wave32`] on a host
-/// other than Intel's with waves of 32 (NVIDIA). Part of the translation: the shader cache
+#[cfg(test)]
+mod promoted_size_tests {
+    use super::{PROMOTED_SIZE_MOST, promoted_size};
+
+    #[test]
+    fn a_views_size_is_whole_dwords_with_the_dwords_behind_it_in_the_low_bits() {
+        for (bytes, room, size, more) in [
+            (64, 1024, 64, 3), (64, 76, 64, 3), (64, 72, 64, 2), (64, 64, 64, 0),
+            // A view past its buffer ends with it; a last part of a dword is no dword.
+            (64, 40, 40, 0), (66, 1024, 64, 3), (66, 66, 64, 0),
+            (0, 1024, 0, 3), (0, 0, 0, 0),
+            (1 << 33, 1 << 33, PROMOTED_SIZE_MOST, 3),
+        ] {
+            assert_eq!(promoted_size(bytes, room), size | more, "{bytes} of {room}");
+        }
+    }
+}
+
+/// Whether `LARP_MESH_FOLD` (`1`/`on`) asks for the wider [`Shader::try_fold_mesh_wave32`], on
+/// any host with waves of 32. Part of the translation: the shader cache
 /// keys on it ([`crate::SWITCHES`]).
 fn mesh_fold_asked() -> bool {
     #[cfg(test)]

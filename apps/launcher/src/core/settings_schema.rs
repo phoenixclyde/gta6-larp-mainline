@@ -276,6 +276,50 @@ pub const SETTINGS: &[Setting] = &[
         "Brightness of the HUD and menus when HDR10 is on.",
     ),
     s(
+        "LARP_PERF_OVERLAY",
+        "Performance panel",
+        GROUP_DISPLAY,
+        Target::Env,
+        Kind::Choice(&[("mini", "Small"), ("1", "Medium"), ("0", "Off")]),
+        "off",
+        "Frame rate and frame times in a corner of the picture. F9 changes it while playing.",
+    ),
+    s(
+        "LARP_PANEL_OPACITY",
+        "Performance panel: background",
+        GROUP_DISPLAY,
+        Target::Env,
+        Kind::Choice(&[
+            ("0", "0% (none)"),
+            ("25", "25%"),
+            ("50", "50%"),
+            ("75", "75%"),
+            ("100", "100% (solid)"),
+        ]),
+        "50%",
+        "How solid the background behind the performance panel is.",
+    ),
+    s(
+        "LARP_PANEL_COLOR",
+        "Performance panel: colour",
+        GROUP_DISPLAY,
+        Target::Env,
+        Kind::Choice(&[
+            ("black", "Black"),
+            ("plum", "Plum"),
+            ("graphite", "Graphite"),
+            ("navy", "Navy"),
+            ("petrol", "Petrol"),
+            ("forest", "Forest"),
+            ("wine", "Wine"),
+            ("violet", "Violet"),
+            ("brown", "Brown"),
+            ("midnight", "Midnight"),
+        ]),
+        "black",
+        "The colour of the background behind the performance panel.",
+    ),
+    s(
         "LARP_UPSCALER",
         "Upscaler",
         GROUP_UPSCALING,
@@ -364,6 +408,15 @@ pub const SETTINGS: &[Setting] = &[
         Kind::Choice(ON_OFF),
         "off",
         "LARP's built-in unlocker for 2x to 6x on supported NVIDIA cards.",
+    ),
+    s(
+        super::gamesettings::SMALL_CARD,
+        "Small graphics card profile",
+        GROUP_PERFORMANCE,
+        Target::Env,
+        Kind::Choice(ON_OFF),
+        "off",
+        "For cards with 6 GB of memory or less: Series S at 1280x720 with lower textures, a shorter draw distance and half the cars. Your own settings are kept and come back when it is off. Needs LARP v1.4-rc.4 or newer.",
     ),
     s(
         "stream_budget",
@@ -602,6 +655,15 @@ pub const SETTINGS: &[Setting] = &[
         "A and D turn the wheel gradually instead of at once.",
     ),
     s(
+        "smooth_throttle",
+        "Progressive keyboard throttle and brake",
+        GROUP_CONTROLS,
+        Target::Controls,
+        Kind::Choice(ON_OFF),
+        "off",
+        "At the wheel, throttle and brake build up gradually instead of at once.",
+    ),
+    s(
         "flight_mouse",
         "Mouse flight control",
         GROUP_CONTROLS,
@@ -728,7 +790,7 @@ mod tests {
             }
         }
         assert_eq!(groups().len(), 7);
-        assert_eq!(SETTINGS.len(), 36);
+        assert_eq!(SETTINGS.len(), 41);
         for key in [
             "LARP_UPSCALER",
             "LARP_FRAME_GENERATION",
@@ -768,8 +830,11 @@ mod tests {
             [
                 "LARP_HDR_MAX_NITS",
                 "LARP_HDR_PAPER_WHITE",
+                "LARP_PANEL_OPACITY",
+                "LARP_PANEL_COLOR",
                 "LARP_FG_BACKEND",
                 "LARP_MFG_UNLOCKER",
+                "LARP_SMALL_CARD",
                 "LARP_VRAM_RESERVE",
                 "LARP_CONTROLS",
                 "LARP_MOUSE_SENS",

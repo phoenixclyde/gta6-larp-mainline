@@ -14,6 +14,9 @@
 mod pcm;
 mod tables;
 
+#[cfg(all(test, target_arch = "x86_64", not(target_feature = "avx2")))]
+mod imdct_dispatch_tests;
+
 use std::sync::OnceLock;
 
 use tables::*;
@@ -26,6 +29,8 @@ pub const FRAME_SAMPLES: usize = 512;
 /// Samples per channel in one subframe, the unit of skips and loop ends.
 pub const SUBFRAME_SAMPLES: usize = 128;
 const LENGTH_BITS: u32 = 15;
+/// Largest encoded frame in bytes, including its length field; all-ones is a sentinel.
+pub const MAX_FRAME_BYTES: usize = ((1usize << LENGTH_BITS) - 2).div_ceil(8);
 /// 512 >> 2: the smallest subframe.
 const MIN_SUBFRAME: usize = SUBFRAME_SAMPLES;
 const BLOCK_SIZES: usize = 3;
@@ -875,7 +880,28 @@ impl Rotations {
 
     /// The butterfly stages of an in-place radix-2 forward DFT
     /// (`exp(-2πi nk/N)`) on points already in bit-reversed order.
+    #[inline(always)]
     fn butterflies(&self, re: &mut [f64], im: &mut [f64]) {
+        #[cfg(all(target_arch = "x86_64", not(target_feature = "avx2")))]
+        if std::arch::is_x86_feature_detected!("avx2") {
+            // SAFETY: detection checks hardware and OS vector state. The same
+            // Rust stages, twiddles and separate mul/add operations are used.
+            return unsafe { self.butterflies_avx2(re, im) };
+        }
+        self.butterflies_portable(re, im)
+    }
+
+    // Only the portable x64 binary needs a second copy. V3 and non-x86
+    // targets compile the existing routine directly, without runtime dispatch.
+    // AVX2 here deliberately does not enable FMA or change rounding.
+    #[cfg(all(target_arch = "x86_64", not(target_feature = "avx2")))]
+    #[target_feature(enable = "avx2")]
+    unsafe fn butterflies_avx2(&self, re: &mut [f64], im: &mut [f64]) {
+        self.butterflies_portable(re, im);
+    }
+
+    #[cfg_attr(all(target_arch = "x86_64", not(target_feature = "avx2")), inline(always))]
+    fn butterflies_portable(&self, re: &mut [f64], im: &mut [f64]) {
         let m = re.len().min(im.len());
         if m < 2 {
             return;

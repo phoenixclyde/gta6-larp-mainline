@@ -568,6 +568,10 @@ public:
 
     // larp: credits this placed piece until its actual return to the block vector.
     BOOL LarpLeaving();
+    // larp: returns the block's pool index and generation for cold-residency tracking.
+    void LarpBlockInfo(UINT32* pool, UINT64* gen) const;
+    // larp: if this allocation woke a cold block, takes an AddRef'd heap pointer and its (pool, gen).
+    BOOL LarpTakeWarmed(ID3D12Heap** heap, UINT32* pool, UINT64* gen);
 
     /// Changes custom pointer for an allocation to a new value.
     void SetPrivateData(void* pPrivateData) { m_pPrivateData = pPrivateData; }
@@ -635,6 +639,7 @@ private:
             AllocHandle allocHandle;
             NormalBlock* block;
             bool leaving; // larp: protected by the block vector lock.
+            bool warmed; // larp: true if CommitAllocationRequest woke a cold block.
         } m_Placed;
 
         struct
@@ -1044,9 +1049,10 @@ public:
     block when it empties; the layer releases them with `ReleaseOldestEmptyBlock`. */
     size_t GetEmptyBlockCount();
 
-    // larp: texture maintenance. All snapshots copy numeric identities, never owned pointers.
+    // larp: texture maintenance and live compaction. All snapshots copy numeric identities, never owned pointers.
     void LarpState(UINT64* revision, UINT64* pending, UINT64* draining, UINT64* blocks, UINT64* taken);
     BOOL LarpSparse(UINT64 revision, UINT64 most, UINT64* pairs, UINT64 capacity, UINT64* count);
+    BOOL LarpSparseLive(UINT64 revision, UINT64 most, UINT64* triples, UINT64 capacity, UINT64* count);
     BOOL LarpDrain(UINT64 heap, UINT64 taken);
     // larp: for texture consolidation (`larp_gpu::mips::compact`): the blocks that hold at most
     // `most` thousandths of their size and a moved texture may leave, as [heap, taken] pairs (least
@@ -1056,6 +1062,15 @@ public:
     // larp: the block with heap id `heap`, if the pool holds one: its occupied bytes, and whether a
     // moved texture may be placed in it (not draining, not empty, not wholly retiring).
     BOOL LarpHeapOf(UINT64 heap, UINT64* taken, BOOL* usable);
+    BOOL LarpUndrain(UINT64 heap);
+    BOOL LarpIsDraining(UINT64 heap);
+    HRESULT LarpAllocateNonDraining(UINT64 size, UINT64 alignment, Allocation** pAllocation);
+    void LarpSetPoolIndex(UINT32 pool);
+    BOOL LarpResidencyBlocks(UINT64* rows, UINT64 capacity, UINT64* count);
+    BOOL LarpMarkCold(UINT64 heap, UINT64 gen, UINT64 expectedTaken, ID3D12Heap** outHeap);
+    BOOL LarpMarkWarm(UINT64 heap, UINT64 gen, ID3D12Heap** outHeap);
+    void LarpWarmAll(ID3D12Heap** outHeaps, UINT64* outGens, UINT64 capacity, UINT64* count);
+    INT32 LarpIsCold(UINT64 gen);
 
     /** \brief larp: when (`GetTickCount64()`, ms) the block that has been completely empty the
     longest became empty. FALSE if the pool holds no empty block. */

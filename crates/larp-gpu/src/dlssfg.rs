@@ -2419,8 +2419,174 @@ struct Pictures {
     generated: Vec<ID3D12Resource>,
     over: Vec<(ID3D12Resource, DXGI_FORMAT)>,
     made_for: (u32, u32, i32),
-    /// Width, height and format of each of the title's planes over it.
-    over_for: Vec<(u64, u32, i32)>,
+    /// Shape and read format of each of the title's planes over it.
+    over_for: Vec<OverlayKey>,
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+struct OverlayKey {
+    shape: (u64, u32, i32),
+    dimension: i32,
+    depth_or_array_size: u16,
+    mip_levels: u16,
+    sample_count: u32,
+    sample_quality: u32,
+    layout: i32,
+    read_as: i32,
+}
+
+fn picture_reuse_on() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| picture_reuse_value(std::env::var_os("LARP_FG_PICTURE_REUSE").as_deref()))
+}
+
+fn picture_reuse_value(value: Option<&std::ffi::OsStr>) -> bool {
+    larp_core::switch::asked_in("LARP_FG_PICTURE_REUSE", value).unwrap_or(false)
+}
+
+/// Both sets use the same manual graphics-queue pictures. Zero generated
+/// pictures means the FSR proxy and is deliberately excluded.
+fn manual_pictures_compatible(old_key: (u32, u32, i32), old_count: usize, key: (u32, u32, i32), count: usize) -> bool {
+    old_key == key && old_count != 0 && count != 0
+}
+
+/// Rebuild the main pictures, preserving a compatible manual present's
+/// kept picture and generated prefix. A failed allocation leaves the old
+/// owner's references untouched.
+fn rebuild_main_pictures<T: Clone>(
+    old: Option<(&T, &[T])>,
+    count: usize,
+    mut make: impl FnMut() -> Option<T>,
+) -> Option<(T, Vec<T>)> {
+    let kept = old.map(|(kept, _)| kept.clone()).or_else(&mut make)?;
+    let generated = (0..count)
+        .map(|index| old.and_then(|(_, generated)| generated.get(index)).cloned().or_else(&mut make))
+        .collect::<Option<Vec<_>>>()?;
+    Some((kept, generated))
+}
+
+/// Match in plane order: only unchanged planes share copies. A new plane
+/// or one whose format/shape changed gets a new copy.
+fn rebuild_overlays<T: Clone, K: PartialEq>(
+    old: Option<(&[K], &[T])>,
+    keys: &[K],
+    mut make: impl FnMut(usize) -> Option<T>,
+) -> Option<Vec<T>> {
+    keys.iter()
+        .enumerate()
+        .map(|(index, key)| {
+            old.and_then(|(old_keys, copies)| {
+                if old_keys.get(index) == Some(key) { copies.get(index) } else { None }
+            }).cloned().or_else(|| make(index))
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod picture_reuse_tests {
+    use super::{OverlayKey, manual_pictures_compatible, picture_reuse_value, rebuild_main_pictures, rebuild_overlays};
+
+    #[test]
+    fn picture_reuse_is_only_enabled_by_an_explicit_on_word() {
+        use std::ffi::OsStr;
+        assert!(!picture_reuse_value(None));
+        for value in ["", "0", "off", " false ", "no", "maybe", "2"] {
+            assert!(!picture_reuse_value(Some(OsStr::new(value))), "{value:?}");
+        }
+        for value in ["1", "on", " true ", "yes"] {
+            assert!(picture_reuse_value(Some(OsStr::new(value))), "{value:?}");
+        }
+    }
+
+    #[test]
+    fn only_a_matching_manual_picture_shape_can_share_resources() {
+        let hd = (1920, 1080, 28);
+        for old_count in 0..=3 {
+            for new_count in 0..=3 {
+                assert_eq!(
+                    manual_pictures_compatible(hd, old_count, hd, new_count),
+                    old_count > 0 && new_count > 0,
+                );
+                for key in [(1280, 1080, 28), (1920, 720, 28), (1920, 1080, 87)] {
+                    assert!(!manual_pictures_compatible(hd, old_count, key, new_count));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn expanding_and_shrinking_manual_picture_sets_only_make_the_missing_suffix() {
+        let old_kept = 10;
+        let old_generated = [11, 12];
+        let mut next = 20;
+        let expanded = rebuild_main_pictures(Some((&old_kept, &old_generated)), 3, || {
+            let resource = next;
+            next += 1;
+            Some(resource)
+        });
+        assert_eq!(expanded, Some((10, vec![11, 12, 20])));
+        assert_eq!(next, 21, "only the newly required picture is allocated");
+
+        let shrunk = rebuild_main_pictures(Some((&old_kept, &old_generated)), 1, || {
+            panic!("shrinking must not allocate a picture")
+        });
+        assert_eq!(shrunk, Some((10, vec![11])));
+    }
+
+    #[test]
+    fn incompatible_or_proxy_picture_sets_do_not_reuse_manual_resources() {
+        let mut next = 20;
+        let rebuilt = rebuild_main_pictures(None, 2, || {
+            let resource = next;
+            next += 1;
+            Some(resource)
+        });
+        assert_eq!(rebuilt, Some((20, vec![21, 22])));
+        assert_eq!(next, 23);
+    }
+
+    #[test]
+    fn only_the_changed_overlay_plane_is_allocated_and_the_read_format_is_part_of_its_key() {
+        let hd = OverlayKey {
+            shape: (1920, 1080, 28),
+            dimension: 3,
+            depth_or_array_size: 1,
+            mip_levels: 1,
+            sample_count: 1,
+            sample_quality: 0,
+            layout: 0,
+            read_as: 28,
+        };
+        let other_read = OverlayKey { read_as: 29, ..hd };
+        let other_width = OverlayKey { shape: (1280, 1080, 28), ..hd };
+        let other_mips = OverlayKey { mip_levels: 2, ..hd };
+        let other_samples = OverlayKey { sample_count: 4, ..hd };
+        let old_keys = [hd, hd, hd, hd, hd];
+        let old_copies = [1, 2, 3, 4, 5];
+        let keys = [hd, other_read, other_width, other_mips, other_samples, hd];
+        let mut made = Vec::new();
+        let copies = rebuild_overlays(Some((&old_keys, &old_copies)), &keys, |index| {
+            made.push(index);
+            Some(10 + index)
+        });
+        assert_eq!(copies, Some(vec![1, 11, 12, 13, 14, 15]));
+        assert_eq!(made, vec![1, 2, 3, 4, 5]);
+        assert_eq!(
+            rebuild_overlays(Some((&old_keys, &old_copies)), &keys[..1], |_| panic!("unchanged plane")),
+            Some(vec![1]),
+        );
+    }
+
+    #[test]
+    fn a_failed_expansion_does_not_discard_existing_references() {
+        use std::sync::Arc;
+        let kept = Arc::new(1);
+        let generated = [Arc::new(2)];
+        let result = rebuild_main_pictures(Some((&kept, &generated)), 2, || None);
+        assert!(result.is_none());
+        assert_eq!(Arc::strong_count(&kept), 1);
+        assert_eq!(Arc::strong_count(&generated[0]), 1);
+    }
 }
 
 /// What a generator's feature is made for: one is made again when any of
@@ -2734,12 +2900,16 @@ struct Presenting {
     /// swap chain (`PROXY_UI_REST` between uses) when separate UI planes are present.
     proxy_ui: Option<(ID3D12Resource, [u32; 2], i32)>,
     feature: Option<Arc<Feature>>,
+    /// Receipt of the actual swap-chain Present, not just its invocation.
+    last_present_succeeded: bool,
     /// What a feature that could not be made was asked for: not asked again.
     refused: Option<Made>,
     /// Things lists of ours name, each until our fence passes its value.
     retiring: Vec<(u64, Box<dyn std::any::Any + Send>)>,
     /// MVFG's descriptor tables still named by lists of ours not yet run.
     mvfg_tables: crate::mvfg::Ledger,
+    /// The player's car's marks for FSR's generation ([`crate::fgcar`]).
+    car: Option<crate::fgcar::mask::Mask>,
     /// The pictures still to show of the title's last frame, with their times.
     waiting: VecDeque<(Instant, Shown)>,
     /// The title's last present, and the time between its presents.
@@ -2760,6 +2930,8 @@ struct Presenting {
     /// to the feature.
     anew: bool,
     dlss_history: DlssHistory,
+    /// What the generator was given last ([`say_given`]).
+    given: Option<Given>,
     /// The time between the title's last two presents.
     step: Duration,
     failures: u32,
@@ -3607,9 +3779,11 @@ impl Presenting {
             pictures: None,
             proxy_ui: None,
             feature: None,
+            last_present_succeeded: false,
             refused: None,
             retiring: Vec::new(),
             mvfg_tables: Default::default(),
+            car: None,
             waiting: VecDeque::new(),
             last: None,
             #[cfg(feature = "diagnostics")]
@@ -3622,6 +3796,7 @@ impl Presenting {
             earlier: None,
             anew: true,
             dlss_history: DlssHistory::default(),
+            given: None,
             step: Duration::from_micros(33_333),
             failures: 0,
             anchor: None,
@@ -3800,7 +3975,10 @@ impl Presenting {
             }
             display
         });
-        if let Some(panel) = panel {
+        if let Some(mut panel) = panel {
+            if ran {
+                crate::overlay::sent(&mut panel);
+            }
             // Until that list has run (or at once, if it did not).
             self.retire(Box::new(panel));
         }
@@ -3841,6 +4019,7 @@ impl Presenting {
     /// plane into `ui_tex` fails, so the caller disables the proxy and lets the
     /// host's manual composition path present the complete frame.
     fn show_proxy(&mut self, host: &Host, proxy: &mut crate::fsrfg::Proxy, reflex: &mut Presentation<'_>) -> ProxyShow {
+        self.last_present_succeeded = false;
         let Some(pictures) = self.pictures.clone() else { return ProxyShow::Failed };
         let (size, format) = self.window;
         let whole = [pictures.made_for.0, pictures.made_for.1] == size
@@ -3942,7 +4121,10 @@ impl Presenting {
                     list.ResourceBarrier(&[transition(&ui_tex, ui_state, PROXY_UI_REST)]);
                     display.map(crate::reflex::FrameWork::Finish)
                 });
-                if let Some(panel) = panel {
+                if let Some(mut panel) = panel {
+                    if ran {
+                        crate::overlay::sent(&mut panel);
+                    }
                     self.presenting.retire(Box::new(panel));
                 }
                 ran.then_some(drew_ui)
@@ -3989,7 +4171,8 @@ impl Presenting {
             };
             host.present_swap_chain(&self.swap_chain, reflex)
         };
-        if crate::host::presented(presented) {
+        self.last_present_succeeded = crate::host::presented(presented);
+        if self.last_present_succeeded {
             PRESENTED.fetch_add(1, Relaxed);
             #[cfg(feature = "diagnostics")]
             if generated {
@@ -4059,12 +4242,38 @@ impl Presenting {
     /// generated ones, and our copies for the planes `over` it.
     fn pictures_for(&mut self, size: [u32; 2], format: DXGI_FORMAT, count: usize, over: &[Over]) -> Option<Arc<Pictures>> {
         let key = (size[0], size[1], format.0);
-        let (over_descs, over_for): (Vec<_>, Vec<_>) = over.iter().map(|plane| describe(&plane.0.texture)).unzip();
+        let reuse = picture_reuse_on();
+        let (over_descs, over_for): (Vec<_>, Vec<_>) = over.iter().map(|plane| {
+            let (desc, shape) = describe(&plane.0.texture);
+            // Flags and alignment are normalized uniformly for every copy.
+            // Off retains the previous shape-only key and rebuild policy.
+            let key = if reuse {
+                OverlayKey {
+                    shape,
+                    dimension: desc.Dimension.0,
+                    depth_or_array_size: desc.DepthOrArraySize,
+                    mip_levels: desc.MipLevels,
+                    sample_count: desc.SampleDesc.Count,
+                    sample_quality: desc.SampleDesc.Quality,
+                    layout: desc.Layout.0,
+                    read_as: plane.1.0,
+                }
+            } else {
+                OverlayKey { shape, ..Default::default() }
+            };
+            (desc, key)
+        }).unzip();
         if let Some(p) =
             self.pictures.as_ref().filter(|p| p.made_for == key && p.generated.len() == count && p.over_for == over_for)
         {
             return Some(p.clone());
         }
+        // The title present already caught up the previous pictures. Manual
+        // presents write/read the same resources in queue order, just as on
+        // an unchanged set. Do not share across the FSR proxy boundary (zero
+        // generated pictures): its provider may use a different queue.
+        let compatible = self.pictures.as_ref()
+            .filter(|p| reuse && manual_pictures_compatible(p.made_for, p.generated.len(), key, count));
         let desc = D3D12_RESOURCE_DESC {
             Dimension: D3D12_RESOURCE_DIMENSION_TEXTURE2D,
             Width: u64::from(size[0]),
@@ -4076,19 +4285,23 @@ impl Presenting {
             Flags: D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
             ..Default::default()
         };
-        let kept = texture(&desc, PICTURE_REST)?;
-        let generated = (0..count).map(|_| texture(&desc, PICTURE_REST)).collect::<Option<Vec<_>>>()?;
-        // As the title's, less what only its own use needs: a copy is
-        // written by copies and read by the draw.
-        let over = over_descs
-            .into_iter()
-            .zip(over)
-            .map(|(mut desc, plane)| {
+        let (kept, generated) = rebuild_main_pictures(
+            compatible.map(|p| (&p.kept, p.generated.as_slice())),
+            count,
+            || texture(&desc, PICTURE_REST),
+        )?;
+        let over = rebuild_overlays(
+            compatible.map(|p| (p.over_for.as_slice(), p.over.as_slice())),
+            &over_for,
+            |index| {
+                // As the title's, less what only its own use needs: a copy
+                // is written by copies and read by the draw.
+                let mut desc = over_descs[index];
                 desc.Alignment = 0;
                 desc.Flags = D3D12_RESOURCE_FLAG_NONE;
-                Some((texture(&desc, OVER_REST)?, plane.1))
-            })
-            .collect::<Option<Vec<_>>>()?;
+                Some((texture(&desc, OVER_REST)?, over[index].1))
+            },
+        )?;
         let made = Arc::new(Pictures { kept, generated, over, made_for: key, over_for });
         if let Some(old) = self.pictures.replace(made.clone()) {
             self.retire(Box::new(old));
@@ -4225,6 +4438,42 @@ fn finish_proxy_show<S>(
             false
         }
     }
+}
+
+fn parked_mvfg_trim_on() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| larp_core::switch::asked("LARP_FG_PARKED_MVFG_TRIM").unwrap_or(false))
+}
+
+fn proxy_retirement_eligible(outcome: ProxyShow, present_ok: bool, prepared_and_submitted: bool) -> bool {
+    matches!(outcome, ProxyShow::Presented { .. }) && present_ok && prepared_and_submitted
+}
+
+/// A sole owner means every prior list's retirement reference has already
+/// landed. No additional wait, no SDK context teardown, no fallback change.
+fn take_parked_context<T>(
+    cached: &mut Option<Arc<T>>,
+    qualifies: bool,
+    is_mvfg: impl FnOnce(&T) -> bool,
+    pressure: impl FnOnce() -> bool,
+) -> Option<Arc<T>> {
+    if !qualifies {
+        return None;
+    }
+    let old = cached.as_ref()?;
+    if !is_mvfg(old) || Arc::strong_count(old) != 1 || !pressure() {
+        return None;
+    }
+    cached.take()
+}
+
+fn parked_mvfg_pressure(figures: Option<crate::cardmem::Figures>) -> bool {
+    figures.is_some_and(crate::cardmem::Figures::over_target)
+}
+
+fn drop_parked_after_unlock<T, G>(presenting: G, old: Option<Arc<T>>) {
+    drop(presenting);
+    drop(old);
 }
 
 /// Makes the feature `made` names (NGX's on `list`).
@@ -4438,13 +4687,9 @@ fn evaluate(list: &ID3D12GraphicsCommandList, e: &Evaluation, index: u32) -> u32
         u32::from(color_buffers_hdr(DXGI_FORMAT(e.pictures.made_for.2), crate::hdr::hdr_active())),
     );
     map.set_u32(c"DLSSG.DepthInverted", u32::from(inputs.depth_inverted));
-    map.set_u32(c"DLSSG.CameraMotionIncluded", 1);
     map.set_u32(c"DLSSG.Reset", e.reset.ngx_value(index));
-    map.set_u32(c"DLSSG.NotRenderingGameFrames", 0);
-    map.set_u32(c"DLSSG.OrthoProjection", 0);
-    map.set_u32(c"DLSSG.MvecDilated", 0);
     map.set_u32(c"DLSSG.MvecJittered", u32::from(inputs.vectors_jittered));
-    map.set_u32(c"DLSSG.MenuDetectionEnabled", 0);
+    same_for_all_frames(&map);
     // The title's textures may be larger than the part a frame uses.
     for (base, size, used) in [
         ([c"DLSSG.MVecsSubrectBaseX", c"DLSSG.MVecsSubrectBaseY"], [c"DLSSG.MVecsSubrectWidth", c"DLSSG.MVecsSubrectHeight"], inputs.vectors_size),
@@ -4458,6 +4703,31 @@ fn evaluate(list: &ID3D12GraphicsCommandList, e: &Evaluation, index: u32) -> u32
     // SAFETY: an open list of ours, a live feature and its map; the
     // matrices the map points to live until the call returns.
     unsafe { (ngx.evaluate)(list.as_raw(), e.feature.handle as *const c_void, map.params, std::ptr::null()) }
+}
+
+/// The least depth, linear (`1 / depth` for inverted depth), between two
+/// objects that lie side by side in the picture: the value NVIDIA's headers
+/// give where a program names none.
+const OBJECT_SEPARATION: f32 = 40.0;
+/// The motion vector that means none: a number no vector of the title's has.
+/// With 0.0 each pixel that does not move, the sky or all of a still picture,
+/// would have no motion to follow.
+const NO_VECTOR: f32 = crate::slfg::abi::INVALID_FLOAT;
+
+/// What NGX's frame generation is told that is the same for all frames. The
+/// last three are always given by NVIDIA's own helper for this call and by
+/// Streamline, and by our route through it ([`streamline_constants`]); that
+/// they were missing here was found by the coroq fork (GPL-3.0-or-later).
+pub(crate) fn same_for_all_frames(map: &Map) {
+    map.set_u32(c"DLSSG.CameraMotionIncluded", 1);
+    map.set_u32(c"DLSSG.NotRenderingGameFrames", 0);
+    map.set_u32(c"DLSSG.OrthoProjection", 0);
+    map.set_u32(c"DLSSG.MvecDilated", 0);
+    map.set_u32(c"DLSSG.MenuDetectionEnabled", 0);
+    // (Set by Streamline where its automatic mode asked for the reset; none here.)
+    map.set_u32(c"DLSSG.AutomodeOverrideReset", 0);
+    map.set_f32(c"DLSSG.MvecInvalidValue", NO_VECTOR);
+    map.set_f32(c"DLSSG.MinRelativeLinearDepthObjectSeparation", OBJECT_SEPARATION);
 }
 
 /// Whether NGX's `DLSSG.ColorBuffersHDR` flag should be set for color
@@ -4950,6 +5220,220 @@ fn ditto_fsr_only_receives_hudless_when_the_interface_pass_can_restore_it() {
     assert_eq!(fsr_hudless_input(false, Some(&hudless), None), Some(&hudless));
 }
 
+/// Records the car's marks into `list` ([`crate::fgcar`]) and returns the
+/// distortion field that carries them. A mask of another render size moves to
+/// `old`, to be kept until the lists that name it have run.
+fn car_field<'a>(
+    car: &'a mut Option<crate::fgcar::mask::Mask>,
+    old: &mut Option<crate::fgcar::mask::Mask>,
+    list: &ID3D12GraphicsCommandList,
+    inputs: &Inputs,
+    reset: bool,
+    shadow: bool,
+) -> Option<&'a ID3D12Resource> {
+    static SAID: AtomicBool = AtomicBool::new(false);
+    let said = |why: &String| {
+        if !SAID.swap(true, Relaxed) {
+            tracing::warn!("FSR frame generation car fix: no car mask ({why}; said once)");
+        }
+    };
+    if car.as_ref().is_some_and(|c| c.size() != inputs.render) {
+        *old = car.take();
+    }
+    if car.is_none() {
+        *car = crate::fgcar::mask::Mask::new(inputs.render).inspect_err(said).ok();
+    }
+    let from = crate::fgcar::mask::Inputs {
+        depth: &inputs.copies.depth,
+        vectors: &inputs.copies.vectors,
+        render: inputs.render,
+        vectors_size: inputs.vectors_size,
+        vectors_scale: inputs.vectors_scale,
+        depth_inverted: inputs.depth_inverted,
+        reset,
+        shadow,
+        fov: inputs.fov,
+    };
+    car.as_mut()?.record(list, &from).inspect_err(said).ok()
+}
+
+/// How a generator gets the picture without the interface (`crate::hudless`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum WithoutInterface {
+    No,
+    /// Besides the title's picture, which it generates from.
+    Beside,
+    /// In place of the title's picture; the interface is put back over its frames.
+    Instead,
+}
+
+impl WithoutInterface {
+    /// From what the generator's frame holds: the picture named besides the
+    /// title's (`beside`), and the one given in its place (`bare`).
+    fn of(beside: bool, bare: bool) -> Self {
+        match (bare, beside) {
+            (true, _) => WithoutInterface::Instead,
+            (false, true) => WithoutInterface::Beside,
+            (false, false) => WithoutInterface::No,
+        }
+    }
+}
+
+/// What a generator was given for a frame, apart from the pictures themselves.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Given {
+    generator: Generator,
+    /// The picture's width, height and format.
+    picture: (u32, u32, i32),
+    render: [u32; 2],
+    vectors: [u32; 2],
+    vectors_scale: [f32; 2],
+    /// Planes laid over the generated pictures (the interface's own among them).
+    planes_over: usize,
+    /// Whether there was a picture without the interface to give.
+    available: bool,
+    without_interface: WithoutInterface,
+}
+
+/// The kinds of [`Given`] said so far.
+struct GivenSaid {
+    kinds: Mutex<Vec<Given>>,
+    /// [`Self::MOST`] were said. Never taken back: from then on a size that
+    /// changes with every frame takes no lock.
+    full: AtomicBool,
+}
+
+impl GivenSaid {
+    const MOST: usize = 16;
+
+    const fn new() -> Self {
+        Self { kinds: Mutex::new(Vec::new()), full: AtomicBool::new(false) }
+    }
+
+    /// Whether `given` is to be said: each kind once, the first [`Self::MOST`].
+    fn is_new(&self, given: Given) -> bool {
+        // (Relaxed: whoever misses the flag finds the list full.)
+        if self.full.load(Relaxed) {
+            return false;
+        }
+        let mut kinds = held(&self.kinds);
+        let new = kinds.len() < Self::MOST && !kinds.contains(&given);
+        if new {
+            kinds.push(given);
+            self.full.store(kinds.len() == Self::MOST, Relaxed);
+        }
+        new
+    }
+}
+
+/// Says what the generator was given, once for each kind. `last` is what the
+/// presenting side was given before: a frame like it takes no lock.
+fn say_given(last: &mut Option<Given>, given: Given) {
+    static SAID: GivenSaid = GivenSaid::new();
+    if last.replace(given) == Some(given) || !SAID.is_new(given) {
+        return;
+    }
+    tracing::info!(
+        generator = ?given.generator,
+        picture = format_args!("{}x{} format {}", given.picture.0, given.picture.1, given.picture.2),
+        render = format_args!("{}x{}", given.render[0], given.render[1]),
+        motion_vectors = format_args!("{}x{}", given.vectors[0], given.vectors[1]),
+        motion_scale = format_args!("{} {}", given.vectors_scale[0], given.vectors_scale[1]),
+        planes_over = given.planes_over,
+        without_interface_available = given.available,
+        without_interface = ?given.without_interface,
+        "frame generation: what the generator was given (each kind said once, the first 16)"
+    );
+}
+
+#[cfg(test)]
+#[test]
+fn what_a_generator_is_given_is_said_once_for_each_kind() {
+    let given = Given {
+        generator: Generator::Dlss,
+        picture: (3840, 2160, 87),
+        render: [2560, 1440],
+        vectors: [2560, 1440],
+        vectors_scale: [1.0, 1.0],
+        planes_over: 1,
+        available: false,
+        without_interface: WithoutInterface::No,
+    };
+    let beside = Given { planes_over: 0, available: true, without_interface: WithoutInterface::Beside, ..given };
+    let said = GivenSaid::new();
+    assert!(said.is_new(given));
+    assert!(!said.is_new(given));
+    assert!(said.is_new(beside));
+    // Going back to a kind already said adds no line.
+    assert!(!said.is_new(given));
+    // A size that changes all the time stops at the bound.
+    let more = (0..100).filter(|&n| said.is_new(Given { render: [n, n], ..given })).count();
+    assert_eq!(more, GivenSaid::MOST - 2);
+}
+
+#[cfg(test)]
+#[test]
+fn once_all_kinds_are_said_a_changing_size_takes_no_lock() {
+    let of = |n: u32| Given {
+        generator: Generator::Fsr,
+        picture: (n, n, 87),
+        render: [n; 2],
+        vectors: [n; 2],
+        vectors_scale: [1.0, 1.0],
+        planes_over: 0,
+        available: false,
+        without_interface: WithoutInterface::No,
+    };
+    let said = &GivenSaid::new();
+    // Whether a new kind is answered while another thread has the list.
+    let answered = |n: u32| {
+        std::thread::scope(|scope| {
+            let list = held(&said.kinds);
+            let (answer, got) = std::sync::mpsc::channel();
+            scope.spawn(move || answer.send(said.is_new(of(n))));
+            // (The first can never answer, the last always does.)
+            let free = got.recv_timeout(Duration::from_millis(if n == 0 { 50 } else { 60_000 })).is_ok();
+            drop(list);
+            free
+        })
+    };
+    assert!(!answered(0), "the first kind is written into the list");
+    for n in 1..GivenSaid::MOST as u32 {
+        assert!(said.is_new(of(n)), "{n}");
+    }
+    assert!(answered(100));
+    assert!(!said.is_new(of(101)));
+}
+
+#[cfg(test)]
+#[test]
+fn a_picture_without_the_interface_that_is_turned_down_is_not_said_to_be_given() {
+    let there = 1u8;
+    let of = |ditto, bare: Option<&u8>| {
+        WithoutInterface::of(fsr_hudless_input(ditto, Some(&there), bare).is_some(), bare.is_some())
+    };
+    // DittoSR without a free table or a ready pass gets the title's picture alone.
+    assert_eq!(of(true, None), WithoutInterface::No);
+    assert_eq!(of(true, Some(&there)), WithoutInterface::Instead);
+    // FSR gets it besides.
+    assert_eq!(of(false, None), WithoutInterface::Beside);
+
+    // The later frame that does get it is a kind of its own.
+    let refused = Given {
+        generator: Generator::Ditto,
+        picture: (3840, 2160, 87),
+        render: [2560, 1440],
+        vectors: [2560, 1440],
+        vectors_scale: [1.0, 1.0],
+        planes_over: 0,
+        available: true,
+        without_interface: of(true, None),
+    };
+    let said = GivenSaid::new();
+    assert!(said.is_new(refused));
+    assert!(said.is_new(Given { without_interface: of(true, Some(&there)), ..refused }));
+}
+
 /// The title presents `shown` (a title texture's host copy of `size`)
 /// with the planes `over` it, in a window of `window`; `format` is the
 /// swap chain's, which fits `shown`. True: its picture is shown by us,
@@ -5185,13 +5669,20 @@ pub(crate) fn present(
     // The colour without the interface is only wanted where the interface is no
     // plane of the present ([`crate::hudless`]).
     let hudless = if over.is_empty() && !use_proxy { hudless } else { None };
+    let hudless_resource = hudless.as_ref().map(|capture| capture.texture());
+    // Set where a generator is given a frame; stays empty if none is.
+    let mut without_interface = None;
     let mut replaced_history = None;
+    let mut unscaled_mvfg = false;
     // MVFG's descriptor tables free beside those lists of ours not yet run
     // still name ([`crate::mvfg::Ledger`]), and those this list takes.
     // SAFETY: our fence.
     let tables_in_use = p.mvfg_tables.in_use(unsafe { p.fence.GetCompletedValue() });
     let mut tables_taken = 0u32;
     let mut tables_full = false;
+    // Taken out while the list is recorded, which borrows `p`.
+    let mut car = p.car.take();
+    let mut car_old = None;
     let ran = p.run(host, CARD_KEPT, |list, zones| {
         if !use_proxy && feature.is_none() {
             made = Some(make_feature(list, wanted).map(Arc::new));
@@ -5225,8 +5716,9 @@ pub(crate) fn present(
                     swap_chain, depth: &inputs.copies.depth, vectors: &inputs.copies.vectors,
                     picture: &pictures.kept, output: None, size, format, render: inputs.render,
                     jitter: inputs.jitter, vectors_scale: inputs.vectors_scale, planes: inputs.planes,
-                    fov: inputs.fov, frame_ms, reset, position, up, right, forward, hudless: None,
+                    fov: inputs.fov, frame_ms, reset, position, up, right, forward, hudless: None, distortion: None,
                 };
+                without_interface = Some(WithoutInterface::No);
                 failure = proxy.prepare(list, &frame, wanted.flags).err();
                 return Some(crate::reflex::FrameWork::Start(reflex));
             }
@@ -5244,7 +5736,7 @@ pub(crate) fn present(
                 list.ResourceBarrier(&to_write);
                 // The colour without the interface, read by the evaluation
                 // (ours, a copy's destination at rest).
-                if let Some(hudless) = &hudless {
+                if let Some(hudless) = hudless_resource {
                     list.ResourceBarrier(&[transition(
                         hudless,
                         D3D12_RESOURCE_STATE_COPY_DEST,
@@ -5263,8 +5755,9 @@ pub(crate) fn present(
                             earlier_to_clip: single(&earlier.clip_to_clip_of(&view)),
                             reset: decision,
                             count: each,
-                            hudless: hudless.as_ref(),
+                            hudless: hudless_resource,
                         };
+                        without_interface = Some(WithoutInterface::of(evaluation.hudless.is_some(), false));
                         for index in 1..=each {
                             let result = evaluate(list, &evaluation, index);
                             if !succeeded(result) {
@@ -5283,7 +5776,7 @@ pub(crate) fn present(
                         let ready = || ditto && crate::mvfg::interface_ready();
                         // The pass that puts the interface back takes a table:
                         // without a free one, the title's picture is given.
-                        let candidate = bare_picture(hudless.as_ref(), &pictures.kept, ready);
+                        let candidate = bare_picture(hudless_resource, &pictures.kept, ready);
                         let bare =
                             candidate.filter(|_| crate::mvfg::Ledger::fits(tables_in_use, 1));
                         #[cfg(feature = "diagnostics")]
@@ -5291,6 +5784,12 @@ pub(crate) fn present(
                             FSR_INTERFACE_SKIPPED.fetch_add(1, Relaxed);
                         }
                         tables_taken = u32::from(bare.is_some());
+                        let distortion = if context.patched.disocclusion {
+                            // AMD's own interpolation pass would misread the shadow's mark.
+                            car_field(&mut car, &mut car_old, list, &inputs, reset, context.patched.interpolation)
+                        } else {
+                            None
+                        };
                         let [right, up, forward, position] = view.axes();
                         let frame = crate::fsrfg::Frame {
                             swap_chain,
@@ -5311,8 +5810,10 @@ pub(crate) fn present(
                             up,
                             right,
                             forward,
-                            hudless: fsr_hudless_input(ditto, hudless.as_ref(), bare),
+                            hudless: fsr_hudless_input(ditto, hudless_resource, bare),
+                            distortion,
                         };
+                        without_interface = Some(WithoutInterface::of(frame.hudless.is_some(), bare.is_some()));
                         failure = bare_failure(context.generate(list, &frame), bare, |bare| {
                             crate::mvfg::interface(list, &pictures.kept, bare, &pictures.generated[..1], size, format)
                         });
@@ -5327,7 +5828,7 @@ pub(crate) fn present(
                         // no generation this frame when none do.
                         let ready = || mvfg_interface_on() && crate::mvfg::interface_ready();
                         let outputs = pictures.generated.len();
-                        let candidate = bare_picture(hudless.as_ref(), &pictures.kept, ready);
+                        let candidate = bare_picture(hudless_resource, &pictures.kept, ready);
                         let pick = crate::mvfg::pick(tables_in_use, outputs, candidate.is_some());
                         let bare = candidate.filter(|_| pick.bare());
                         if pick == crate::mvfg::Pick::Full {
@@ -5353,8 +5854,10 @@ pub(crate) fn present(
                                 reset,
                                 bare: bare.is_some(),
                             };
+                            without_interface = Some(WithoutInterface::of(false, frame.bare));
                             let generated = context.generate(list, &frame).map(|old| {
                                 replaced_history = old;
+                                unscaled_mvfg = frame.depth_size == frame.render;
                             });
                             failure = bare_failure(generated, bare, |bare| {
                                 crate::mvfg::interface(list, &pictures.kept, bare, &pictures.generated, size, format)
@@ -5368,7 +5871,7 @@ pub(crate) fn present(
                     .map(|g| transition(g, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, PICTURE_REST))
                     .collect();
                 list.ResourceBarrier(&to_show);
-                if let Some(hudless) = &hudless {
+                if let Some(hudless) = hudless_resource {
                     list.ResourceBarrier(&[transition(
                         hudless,
                         D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
@@ -5383,11 +5886,45 @@ pub(crate) fn present(
     if ran {
         let sent = p.sent;
         p.mvfg_tables.hold(sent, tables_taken);
+        if let Some(without_interface) = without_interface {
+            say_given(
+                &mut p.given,
+                Given {
+                    generator,
+                    picture,
+                    render: inputs.render,
+                    vectors: inputs.vectors_size,
+                    vectors_scale: inputs.vectors_scale,
+                    planes_over: over.len(),
+                    available: hudless.is_some(),
+                    without_interface,
+                },
+            );
+        }
     }
-    // What the list names, until it has run.
+    p.car = car;
+    if let Some(old) = car_old {
+        p.retire(Box::new(old));
+    }
+    // What the list names, until it has run. A failed manual run may
+    // have submitted the commands but not signalled the new fence: its
+    // preceding fence cannot prove this capture's read complete.
+    if !ran && let Some(capture) = &hudless {
+        crate::hudless::quarantine(capture);
+    }
     p.retire(Box::new((pictures.clone(), inputs.copies.clone(), feature.clone(), hudless.clone())));
     // Earlier lists can still name these even though the same MVFG context now owns new copies.
     if let Some(old) = replaced_history {
+        p.retire(Box::new(old));
+    }
+    // A successful submission advanced p.sent and signalled its graphics
+    // fence. Any earlier generation using the scratch is ordered before it.
+    // Failed or skipped generation never ages the optional scaled depth.
+    if crate::mvfg::can_age_scaled_depth(ran, failure.is_some(), unscaled_mvfg)
+        && let Some(feature) = &feature
+        && let Of::Mvfg(context) = &feature.of
+        && let Some(old) = context.retire_unscaled_depth()
+    {
         p.retire(Box::new(old));
     }
     match made {
@@ -5479,7 +6016,9 @@ pub(crate) fn present(
     if let Some(proxy) = proxy.as_deref_mut().filter(|_| use_proxy) {
         disable_midframe();
         let outcome = p.show_proxy(host, proxy, reflex);
-        return finish_proxy_show(
+        let trim = parked_mvfg_trim_on()
+            && proxy_retirement_eligible(outcome, p.last_present_succeeded, ran);
+        let presented = finish_proxy_show(
             outcome,
             p,
             |p, ui_separate| {
@@ -5516,6 +6055,26 @@ pub(crate) fn present(
                 aside(p, failed);
             },
         );
+        // A different generator was used successfully. MVFG's own graphics
+        // lists hold its Arc in retiring until their fence completes; a sole
+        // owner has no in-flight references. Never release a proxy/SDK
+        // feature here. Keep the existing successful/failed presentation
+        // result and reset state. Drop only after the presenter mutex unlocks.
+        let old = take_parked_context(
+            &mut p.feature,
+            trim,
+            |f| f.made_for.generator == Generator::Mvfg && matches!(&f.of, Of::Mvfg(_)),
+            || parked_mvfg_pressure(crate::cardmem::last_figures()),
+        );
+        let let_go = old.as_ref().and_then(|f| match &f.of {
+            Of::Mvfg(context) => Some(context.memory() / (1 << 20)),
+            _ => None,
+        });
+        drop_parked_after_unlock(presenting, old);
+        if let Some(card_memory_mb) = let_go {
+            tracing::info!(card_memory_mb, "MVFG frame generation: the context of before was let go, with the card over its target");
+        }
+        return presented;
     }
     p.failures = 0;
     p.anew = false;
@@ -7100,6 +7659,7 @@ fn streamline_constants(
         clip_to_prev_clip: camera.clip_to_prev_clip,
         prev_clip_to_clip: camera.prev_clip_to_clip,
         jitter_offset: jitter,
+        // DLSS supplies pixel-space MV scale; Streamline needs normalized screen coordinates.
         mvec_scale: [0, 1].map(|i| scale(vectors_scale[i]) / vectors_size[i] as f32),
         camera_pinhole_offset: [0.0, 0.0],
         camera_pos: at,
@@ -7110,9 +7670,7 @@ fn streamline_constants(
         camera_far: camera.far,
         camera_fov: camera.fov,
         camera_aspect_ratio: camera.aspect,
-        // Streamline treats pixels whose MV equals `motion_vectors_invalid_value`
-        // as invalid; 0.0 wrongly invalidates every static pixel (sky, still camera).
-        motion_vectors_invalid_value: abi::INVALID_FLOAT,
+        motion_vectors_invalid_value: NO_VECTOR,
         depth_inverted: abi::boolean(depth_inverted),
         camera_motion_included: abi::TRUE,
         motion_vectors_3d: abi::FALSE,
@@ -7120,7 +7678,45 @@ fn streamline_constants(
         orthographic_projection: abi::FALSE,
         motion_vectors_dilated: abi::FALSE,
         motion_vectors_jittered: abi::boolean(vectors_jittered),
-        min_relative_linear_depth_object_separation: 40.0,
+        min_relative_linear_depth_object_separation: OBJECT_SEPARATION,
+    }
+}
+
+#[cfg(test)]
+mod streamline_motion_scale_tests {
+    use super::{IDENTITY, StreamlineProjection, streamline_constants};
+
+    fn constants(vectors_scale: [f32; 2], vectors_size: [u32; 2]) -> crate::slfg::abi::Constants {
+        let projection = StreamlineProjection {
+            to_clip: IDENTITY,
+            from_clip: IDENTITY,
+            near: 0.1,
+            far: 1000.0,
+            fov: 1.0,
+            aspect: 16.0 / 9.0,
+        };
+        streamline_constants(
+            None,
+            &projection,
+            [0.0, 0.0],
+            vectors_scale,
+            vectors_size,
+            true,
+            false,
+            false,
+        )
+    }
+
+    #[test]
+    fn pixel_space_vectors_are_normalized_by_the_motion_texture_extent() {
+        let constants = constants([1.0, 1.0], [1712, 960]);
+        assert_eq!(constants.mvec_scale, [1.0 / 1712.0, 1.0 / 960.0]);
+    }
+
+    #[test]
+    fn motion_vectors_can_span_the_full_pixel_extent_in_both_directions() {
+        let constants = constants([-1712.0, 960.0], [1712, 960]);
+        assert_eq!(constants.mvec_scale, [-1.0, 1.0]);
     }
 }
 
@@ -8792,5 +9388,90 @@ mod proxy_show_tests {
         });
         assert_eq!(total, 0);
         assert_eq!((target_cleared, overlay_recorded), (0, 0));
+    }
+}
+
+
+#[cfg(test)]
+mod parked_mvfg_trim_tests {
+    use super::*;
+    use std::cell::Cell;
+    use std::sync::{Mutex, Weak, atomic::{AtomicBool, Ordering}};
+    use crate::cardmem::Figures;
+
+    #[test]
+    fn only_a_successful_proxy_present_and_submitted_preparation_qualify() {
+        for outcome in [ProxyShow::Failed, ProxyShow::Presented { ui_separate: false }, ProxyShow::Presented { ui_separate: true }] {
+            for present in [false, true] {
+                for prep in [false, true] {
+                    assert_eq!(proxy_retirement_eligible(outcome,present,prep),
+                        matches!(outcome,ProxyShow::Presented{..}) && present && prep);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn wrong_provider_shared_context_or_missing_pressure_keeps_the_owner() {
+        let pressure_calls = Cell::new(0);
+        let mut slot = Some(Arc::new(1u32));
+        let identity = Arc::downgrade(slot.as_ref().unwrap());
+        assert!(take_parked_context(&mut slot,false,|_| true,|| {pressure_calls.set(1);true}).is_none());
+        assert!(take_parked_context(&mut slot,true,|_| false,|| {pressure_calls.set(1);true}).is_none());
+        let inflight = slot.as_ref().unwrap().clone();
+        assert!(take_parked_context(&mut slot,true,|_| true,|| {pressure_calls.set(1);true}).is_none());
+        assert_eq!(pressure_calls.get(),0);
+        assert!(Weak::ptr_eq(&identity,&Arc::downgrade(slot.as_ref().unwrap())));
+        drop(inflight);
+        for pressure in [None,Some(false)] {
+            assert!(take_parked_context(&mut slot,true,|_| true,|| pressure==Some(true)).is_none());
+            assert!(Weak::ptr_eq(&identity,&Arc::downgrade(slot.as_ref().unwrap())));
+        }
+        let old = take_parked_context(&mut slot,true,|_| true,|| true).unwrap();
+        assert!(slot.is_none());
+        assert!(Weak::ptr_eq(&identity,&Arc::downgrade(&old)));
+        assert!(identity.upgrade().is_some());
+        drop(old);
+        assert!(identity.upgrade().is_none());
+    }
+
+    #[test]
+    fn pressure_is_known_and_strictly_over_the_current_target() {
+        let budget=4u64 << 30;
+        let f = Figures { budget, system: budget, used: 0 };
+        let target=f.target();
+        assert!(!parked_mvfg_pressure(None));
+        assert!(!parked_mvfg_pressure(Some(Figures { budget:0, system:0, used:u64::MAX })));
+        assert!(!parked_mvfg_pressure(Some(Figures { used:target, ..f })));
+        assert!(parked_mvfg_pressure(Some(Figures { used:target+1, ..f })));
+    }
+
+    #[test]
+    fn moving_the_only_owner_can_drop_after_unlock_without_altering_reset_state() {
+        struct Probe {
+            state: Weak<Mutex<(Option<Arc<Probe>>, bool)>>,
+            dropped: Arc<AtomicBool>,
+            dropped_locked: Arc<AtomicBool>,
+        }
+        impl Drop for Probe {
+            fn drop(&mut self) {
+                let state=self.state.upgrade().unwrap();
+                self.dropped_locked.store(state.try_lock().is_err(), Ordering::Relaxed);
+                self.dropped.store(true, Ordering::Relaxed);
+            }
+        }
+        let dropped = Arc::new(AtomicBool::new(false));
+        let dropped_locked = Arc::new(AtomicBool::new(false));
+        let state = Arc::new(Mutex::new((None, false)));
+        let mut held = state.lock().unwrap();
+        held.0=Some(Arc::new(Probe { state:Arc::downgrade(&state), dropped:dropped.clone(), dropped_locked:dropped_locked.clone() }));
+        let old=take_parked_context(&mut held.0,true,|_| true,|| true);
+        assert!(held.0.is_none());
+        assert!(!held.1, "the current successful proxy frame's reset state stays unchanged");
+        assert!(!dropped.load(Ordering::Relaxed));
+        drop_parked_after_unlock(held,old);
+        assert!(dropped.load(Ordering::Relaxed));
+        assert!(!dropped_locked.load(Ordering::Relaxed));
+        assert!(!state.lock().unwrap().1);
     }
 }

@@ -230,7 +230,13 @@ fn compile(
     // Match these translations' PSV0 layout, before entry names were added.
     if matches!(
         from.file_name().and_then(|name| name.to_str()),
-        Some("68029c67dca01425.compute.hlsl" | "e535cfd7baac93b8.compute.hlsl" | "4f4ec7b16673362f.pixel.hlsl")
+        Some(
+            "68029c67dca01425.compute.hlsl"
+                | "e535cfd7baac93b8.compute.hlsl"
+                | "4f4ec7b16673362f.pixel.hlsl"
+                | "6539386abadf88c7.pixel.hlsl"
+                | "19acd330dacc8f32.pixel.hlsl"
+        )
     ) && dxc_supports_validator_1_7(dxc)
     {
         command.args(["-validator-version", "1.7"]);
@@ -408,7 +414,7 @@ fn replacements() -> Vec<String> {
         // A source that reads a ray query's committed hit has those reads behind a branch
         // under `LARP_COMMITTED_GUARD` (its own, or `trace_shadow_rays.hlsli`'s): compiled
         // with it into `intel/`, the builds a host with the committed guard on takes: an
-        // Intel card under Windows by default, AMD under Windows when `LARP_COMMITTED_GUARD=1`
+        // Intel card under Windows by default, AMD there in the AMD package's build or when `LARP_COMMITTED_GUARD=1`
         // asks (`larp-gpu` `shader_replace::host_build`). Without the define the source is what
         // it was, and so are the other folders' files.
         let needs_intel = source.contains(INTEL_DEFINE)

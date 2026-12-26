@@ -85,17 +85,22 @@ const KNOWN_ENDS: &[KnownEnd] = &[
     KnownEnd {
         rvas: &[0x2237178, 0x2237320],
         cause: "the title could not mount its packages: appdata0.rpf is missing, damaged or renamed, or game_scarlett_master.exe is not in the folder of the .rpf files",
-        what_helps: "keep game_scarlett_master.exe in the same folder as appdata0.rpf and the other .rpf files, then run configure.cmd again",
+        what_helps: "run `bin\\larp.exe check-files` (or Check game files in the launcher's Settings), which names missing and damaged .rpf files; keep game_scarlett_master.exe in the same folder as appdata0.rpf and the other .rpf files, then run configure.cmd again",
     },
     KnownEnd {
         rvas: &[0x1ce6e13, 0x29defb1],
         cause: "an extracted .rpf file may be smaller than expected or contain zeros at its expected size after an interrupted copy or extraction",
-        what_helps: "compare the .rpf files with a fresh extraction from your verified original archive for the same build; compare size first, then SHA-256 if sizes match",
+        what_helps: "run `bin\\larp.exe check-files` (or Check game files in the launcher's Settings), which names damaged .rpf files, and copy those again from your own backup; if it finds nothing, compare the .rpf files with a fresh extraction from your verified original archive for the same build; compare size first, then SHA-256 if sizes match",
     },
     KnownEnd {
         rvas: &[0x4dcbc9d],
         cause: "the title could not set up the default playback device, went on without an audio output, and one of its audio command buffers filled",
         what_helps: "set Spatial sound on the playback device once (Windows Settings, System, Sound, the device), then start again; say so in a report if play.log has `hook: audio mix lock not patched`",
+    },
+    KnownEnd {
+        rvas: &[0x27efbe],
+        cause: "a worker of the title came to a job whose object was destroyed while the job was queued; larp leaves such jobs out (LARP_STALE_JOB_GUARD), so here the object went in the last moment, or the guard is off",
+        what_helps: "start again from the last save; if LARP_STALE_JOB_GUARD=0 is in your settings, remove it, and if it is not, add your zip-logs to a report",
     },
     KnownEnd {
         rvas: &[0x8f67e7],
@@ -104,8 +109,8 @@ const KNOWN_ENDS: &[KnownEnd] = &[
     },
     KnownEnd {
         rvas: &[0x2279daa],
-        cause: "the title's own streaming deadlock check: it was paused for a scripted prestream while its stream pool was full, which happens when the pool's budget is far below what the title is sized for (6 GB and 8 GB cards, or a low `stream_budget`)",
-        what_helps: "set `stream_budget = default` in options.ini (never below the automatic value); on 6 GB and 8 GB cards start with series-s.cmd and lower Texture Detail in F10 instead",
+        cause: "the title's own streaming deadlock check: it was paused for a scripted prestream while its stream pool was full, which happens when the pool's budget is far below what the title is sized for (6 GB and 8 GB cards, or a low `stream_budget`); larp sends the title on behind this check, so it ends the run only with LARP_STREAM_STOP=0 or where play.log says the check was not found",
+        what_helps: "remove LARP_STREAM_STOP=0 if it is set; set `stream_budget = default` in options.ini (never below the automatic value); on 6 GB and 8 GB cards start with series-s.cmd and lower Texture Detail in F10 instead",
     },
     KnownEnd {
         rvas: &[0x2215c35, WATCHDOG_TRAP],

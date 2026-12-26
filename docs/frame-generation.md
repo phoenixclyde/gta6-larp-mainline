@@ -88,6 +88,7 @@ Delete from `Larp\bin\`: `dxgi.dll`, `winmm.dll`, `OptiScaler.ini`, `libxess_fg.
 - **Surfaces shimmer or flicker after installing a pack.** Some packs' `OptiScaler.ini` force a DLSS preset (`[DLSS] RenderPresetOverride = true`, `RenderPresetForAll = 1`). Set `RenderPresetOverride = auto`. larp warns about this line in `play.log`.
 - **Black, wrong or late textures, stutter.** XeFG, OptiScaler and DLSS all take video memory that larp's streaming budget does not know about. On an 8 GB card lower the stream budget by about 1 GB, use 2x or 3x, and DLSS Balanced or Performance. 16 GB of system memory is tight as well.
 - **"DLSS frame generation could not start on this GPU" (#4478).** That is MFG Unlocker's own message: its DLSS-G start failed on an RTX 20/30 card and it holds frame generation off. Without OptiScaler it has no other route. Add OptiScaler as above, or set the frame generator to FSR. larp now says this at start and in F10 when frame generation is on and nothing is generated.
+- **No generated frames while another window is in front.** Through Streamline, DLSS frame generation generates only for the window in front and goes on when you return to the game. `play.log` then says `no generated frame is shown while the game is not the window in front`, and `generated frames are shown again` afterwards. If the game is in front and nothing is generated, the log's line names the reason.
 - **Nothing above 2x in F10.** On v1.3.1 and older this is **MFG Unlocker** (F10 → Frames) being off (importing a settings file without it, or resetting the menu): the unlocker's `winmm.dll` is loaded all the same, but larp holds DLSS at what the card gives. From v1.4-rc.1 on the unlocker is known by its file. If one of the tools' own files was edited, put the original back.
 - **An FPS counter disappears when it is moved out of the top left corner.** Reported once and not traced yet (it is not established whether it was OptiScaler's counter, the unlocker's or larp's F9 panel). Leave the position at its default.
 - **`nv-profile --mb`** sets the NVIDIA driver's shader heap for larp. It has nothing to do with frame generation and is not needed for this.
@@ -96,3 +97,56 @@ Delete from `Larp\bin\`: `dxgi.dll`, `winmm.dll`, `OptiScaler.ini`, `libxess_fg.
 ## 4. AMD and Intel
 
 FSR frame generation (2x) and MVFG (up to 6x) are built in and need nothing added. FSR's multi-frame mode is not in the FidelityFX runtime larp loads. The OptiScaler route above starts from DLSS frame generation's inputs, which larp offers on NVIDIA cards only; it is untested on AMD and Intel.
+
+## XeSS super resolution on Intel Arc (experimental)
+
+XeSS-SR is upscaling, not XeFG (frame generation). larp does not have a
+native XeSS upscaler, and `LARP_UPSCALER=xess` is not a supported value.
+
+A possible external route is OptiScaler's DirectX 12 FidelityFX input. larp
+has an FSR path which passes upscaling descriptions to AMD's FidelityFX
+loader. [OptiScaler 0.9.5](https://github.com/optiscaler/OptiScaler/blob/v0.9.5/OptiScaler.ini)
+offers XeSS as a DX12 output and
+[hooks the FidelityFX loader](https://github.com/optiscaler/OptiScaler/blob/v0.9.5/OptiScaler/proxies/FfxApi_Proxy.h).
+The combination has not been validated with larp on Intel Arc. It is an
+opt-in experiment, not a feature promised by this release.
+
+If you already installed OptiScaler from its official release (the
+OptiScaler-only step above, without MFG Unlocker) and have its required
+XeSS-SR runtime (`libxess.dll`, from
+[Intel](https://github.com/intel/xess/releases) or included by OptiScaler),
+try only its upscaler first. Keep both larp and OptiScaler frame generation
+off for this test. Save a copy of your original settings, then edit the
+existing sections in `OptiScaler.ini`:
+
+```ini
+[Upscalers]
+Dx12Upscaler=xess
+
+[Inputs]
+EnableFfxInputs=true
+UseFfxInputs=true
+EnableHotSwapping=false
+
+[FrameGen]
+Enabled=false
+```
+
+Choose **FSR** as larp's upscaler in F10 (or `LARP_UPSCALER=fsr` if
+overriding the setting at startup); XeSS is the output selected in
+OptiScaler, not in larp. Start with one unchanged render size, e.g.
+Balanced, and no dynamic quality changes. The startup note that XeSS was
+requested is not evidence that the external hook attached. Check that the
+OptiScaler Insert menu actually reports FidelityFX input and XeSS output;
+include both its log and `play.log`, GPU/driver, render size and a short
+comparison without frame generation if reporting results. A failure to
+attach, unsupported dimensions or a device loss means the experiment has
+not passed. Do not add vendor spoofing, replace SDK binaries or mix in
+other mod changes trying to force it.
+
+For a comparison, remove only the OptiScaler files you added (see the
+removal section) and restore the settings and files you backed up before
+installation. Do not remove unrelated mods or libraries. The built-in FSR
+option works without OptiScaler where the FidelityFX runtime supports the
+card. Do not infer a frame-rate improvement from choosing XeSS or from
+the startup note.

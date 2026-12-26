@@ -8,9 +8,10 @@ use common::scratch;
 use eframe::egui::{self, Key, Modifiers};
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
-use larpcity_launcher::core::config::{AppDirs, Config, Theme};
-use larpcity_launcher::core::gpu::GpuInfo;
+use larpcity_launcher::core::config::{AppDirs, Config, ConsoleProfile, Theme};
+use larpcity_launcher::core::gpu::{Adapter, GpuInfo, Vendor};
 use larpcity_launcher::core::net::Net;
+use larpcity_launcher::core::settings_schema::Target;
 use larpcity_launcher::demo;
 use larpcity_launcher::ui::Shell;
 use larpcity_launcher::ui::app::{App, NoticeKind, Page};
@@ -320,7 +321,8 @@ fn every_control_on_every_page_has_a_name() {
     }
     // Onboarding, each step.
     h.state_mut().app.cfg.onboarded = false;
-    for step in 0..3 {
+    h.state_mut().app.first_window.asked = true;
+    for step in 0..4 {
         h.state_mut().app.onboarding_step = step;
         h.run_steps(3);
         let mut controls = 0;
@@ -358,6 +360,192 @@ fn every_control_on_every_page_has_a_name() {
     )
     .unwrap();
     assert!(problems.is_empty(), "{problems:#?}");
+}
+
+/// A first start for a player who has nothing of LARP's yet but the program.
+fn new_player(tag: &str) -> (demo::Demo, AppDirs, std::path::PathBuf) {
+    let home = scratch(tag);
+    let d = demo::build(&home.join("demo"));
+    let data = App::new(d.dirs.clone(), Net::new(false), GpuInfo::default()).places().data;
+    std::fs::remove_dir_all(&data).unwrap();
+    let dirs = d.dirs.clone();
+    Config {
+        larp_root: d.larp_root.to_string_lossy().into_owned(),
+        ..Config::default()
+    }
+    .save(&dirs)
+    .unwrap();
+    (d, dirs, data.join(demo::PROFILE).join("menu_style.ini"))
+}
+
+fn first_start(dirs: &AppDirs, d: &demo::Demo) -> H {
+    let mut app = App::new(dirs.clone(), Net::new(false), GpuInfo::default());
+    app.dry_open = true;
+    app.path_input = d.game_dir.to_string_lossy().into_owned();
+    harness(app, [1400.0, 800.0])
+}
+
+fn click(h: &mut H, name: &str) {
+    h.get_by_label(name).click();
+    h.run_steps(3);
+}
+
+const QUESTION: &str = "How Should the Game Open?";
+
+#[test]
+fn a_new_player_is_asked_once_how_the_game_opens() {
+    for (answer, mode) in [(None, "borderless"), (Some("Window"), "windowed")] {
+        let (d, dirs, file) = new_player("ui-first-window");
+        let mut h = first_start(&dirs, &d);
+        assert!(has(&h, "Step 1 of 4"));
+        click(&mut h, "Use this folder");
+        assert!(has(&h, "Step 2 of 4"));
+        click(&mut h, "Continue");
+        assert!(has(&h, QUESTION) && has(&h, "Step 3 of 4"));
+        // The answer that Continue takes is marked, in words too.
+        assert!(has(&h, "Full screen, selected") && !has(&h, "Window, selected"));
+        assert!(has(&h, "in Settings under Window mode"));
+        if let Some(name) = answer {
+            // With the keyboard, there and back and there again.
+            for name in [name, "Full screen", name] {
+                tab_to(&mut h, name);
+                assert_eq!(focused(&h).unwrap().0, egui::accesskit::Role::RadioButton);
+                press(&mut h, Key::Space);
+                assert!(has(&h, &format!("{name}, selected")));
+            }
+        }
+        click(&mut h, "Continue");
+        assert!(has(&h, "Choose Your Look") && has(&h, "Step 4 of 4"));
+        click(&mut h, "Back");
+        assert!(has(&h, QUESTION), "Back leads to the question");
+        click(&mut h, "Continue");
+        assert!(!file.exists(), "nothing is written before the end");
+        click(&mut h, "Get Started");
+        let text = std::fs::read_to_string(&file).unwrap();
+        assert_eq!(text, format!("display_mode = {mode}\n"));
+
+        // Settings has it, it can be changed there, and it is not asked again.
+        let app = &mut h.state_mut().app;
+        let setting = larpcity_launcher::core::settings_schema::Setting::by_key("LARP_DISPLAY_MODE").unwrap();
+        assert_eq!(app.setting_value(setting).as_deref(), Some(mode));
+        app.set_setting(setting, Some("windowed"));
+        drop(h);
+        let h = first_start(&dirs, &d);
+        assert!(!has(&h, "Step 1") && !has(&h, QUESTION));
+        assert_eq!(h.state().app.cfg.first_full_screen, None);
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "display_mode = windowed\n");
+    }
+}
+
+#[test]
+fn a_player_with_settings_is_not_asked_and_nothing_changes() {
+    // What is there in the profile's folder, or the line in the file of variables.
+    for (name, text) in [
+        ("menu_style.ini", "style = new\n"),
+        ("settings.ini", "[picture]\nhdr = on\n"),
+        ("saves/0001/slot.bin", "a save"),
+        ("", "LARP_DISPLAY_MODE=windowed\n"),
+    ] {
+        let (d, dirs, file) = new_player("ui-first-known");
+        let env = App::new(dirs.clone(), Net::new(false), GpuInfo::default()).places().env_file;
+        let there = match name {
+            "" => env,
+            name => file.with_file_name(name),
+        };
+        std::fs::create_dir_all(there.parent().unwrap()).unwrap();
+        std::fs::write(&there, text).unwrap();
+
+        let mut h = first_start(&dirs, &d);
+        assert!(has(&h, "Step 1 of 3"), "{name}");
+        click(&mut h, "Use this folder");
+        click(&mut h, "Continue");
+        assert!(has(&h, "Choose Your Look") && has(&h, "Step 3 of 3"), "{name}");
+        click(&mut h, "Get Started");
+        assert!(h.state().app.cfg.onboarded);
+        assert_eq!(h.state().app.cfg.first_full_screen, None);
+        assert_eq!(std::fs::read_to_string(&there).unwrap(), text);
+        assert!(there == file || !file.exists(), "{name}");
+    }
+    // Nor is a player whose setup is over, whatever is in the folder.
+    let (d, dirs, file) = new_player("ui-first-over");
+    let mut cfg = Config::load(&dirs);
+    cfg.onboarded = true;
+    cfg.save(&dirs).unwrap();
+    let h = first_start(&dirs, &d);
+    assert!(!has(&h, QUESTION) && !has(&h, "Step 1"));
+    assert!(!file.exists());
+}
+
+#[test]
+fn a_setup_closed_half_way_has_written_nothing_and_asks_again() {
+    let (d, dirs, file) = new_player("ui-first-closed");
+    let mut h = first_start(&dirs, &d);
+    click(&mut h, "Use this folder");
+    click(&mut h, "Continue");
+    h.get_by_role_and_label(egui::accesskit::Role::RadioButton, "Window").click();
+    h.run_steps(3);
+    assert!(has(&h, "Window, selected"));
+    click(&mut h, "Continue");
+    drop(h);
+    assert!(!file.exists());
+    let cfg = Config::load(&dirs);
+    assert!(!cfg.onboarded && cfg.first_full_screen.is_none());
+
+    let mut h = first_start(&dirs, &d);
+    assert!(has(&h, "Step 1 of 4"));
+    click(&mut h, "Use this folder");
+    click(&mut h, "Continue");
+    assert!(has(&h, QUESTION) && has(&h, "Full screen, selected"));
+}
+
+#[test]
+fn first_window_choice_is_kept_when_settings_cannot_be_written() {
+    let (d, dirs, file) = new_player("ui-first-write-blocked");
+    let mut h = first_start(&dirs, &d);
+    click(&mut h, "Use this folder");
+    click(&mut h, "Continue");
+    assert!(has(&h, QUESTION));
+
+    h.state_mut()
+        .app
+        .unreadable
+        .push((Target::Env, "simulated read failure".to_owned()));
+    click(&mut h, "Continue");
+    click(&mut h, "Get Started");
+
+    assert_eq!(h.state().app.cfg.first_full_screen, Some(true));
+    assert_eq!(Config::load(&dirs).first_full_screen, Some(true));
+    assert!(!file.exists());
+}
+
+/// The setup can be over before there is a LARP: it is downloaded afterwards.
+#[test]
+fn the_answer_waits_for_a_larp_without_settings() {
+    for played in [false, true] {
+        let (d, dirs, file) = new_player("ui-first-later");
+        let away = d.home.join("not here yet");
+        std::fs::rename(&d.larp_root, &away).unwrap();
+        let mut h = first_start(&dirs, &d);
+        click(&mut h, "Use this folder");
+        click(&mut h, "Continue");
+        assert!(has(&h, QUESTION));
+        click(&mut h, "Continue");
+        click(&mut h, "Get Started");
+        drop(h);
+        assert!(!file.exists());
+        assert_eq!(Config::load(&dirs).first_full_screen, Some(true));
+
+        std::fs::rename(&away, &d.larp_root).unwrap();
+        if played {
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(&file, "style = new\n").unwrap();
+        }
+        let app = App::new(dirs.clone(), Net::new(false), GpuInfo::default());
+        assert_eq!(app.cfg.first_full_screen, None);
+        assert_eq!(Config::load(&dirs).first_full_screen, None);
+        let expected = if played { "style = new\n" } else { "display_mode = borderless\n" };
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), expected);
+    }
 }
 
 #[test]
@@ -415,11 +603,12 @@ fn pages_survive_large_text_and_a_small_window() {
                 "{page:?} at {scale}: the footer stays"
             );
         }
-        for step in 0..3 {
+        for step in 0..4 {
             h.state_mut().app.cfg.onboarded = false;
+            h.state_mut().app.first_window.asked = true;
             h.state_mut().app.onboarding_step = step;
             h.run_steps(3);
-            assert!(has(&h, &format!("Step {} of 3", step + 1)));
+            assert!(has(&h, &format!("Step {} of 4", step + 1)));
         }
         h.state_mut().app.cfg.onboarded = true;
     }
@@ -455,21 +644,174 @@ fn a_setting_that_f10_cannot_change_is_named_with_a_way_out() {
 }
 
 #[test]
+fn home_advises_series_s_on_a_small_card() {
+    const ADVICE: &str = "Series S is recommended for this graphics card";
+    let card = |gb: u64| {
+        GpuInfo::from_adapters(vec![Adapter {
+            name: "Test card".into(),
+            vendor: Vendor::Nvidia,
+            vram: gb << 30,
+            driver: String::new(),
+        }])
+    };
+    let mut app = demo_app("ui-console-advice");
+    app.gpu = card(8);
+    assert_eq!(app.cfg.profile, ConsoleProfile::SeriesX, "the default");
+    // The narrow window puts the choice on a line of its own.
+    let mut h = harness(app, [1400.0, 800.0]);
+    assert!(has(&h, ADVICE) && has(&h, "(8 GB)"));
+    h.set_size(egui::vec2(760.0, 560.0));
+    h.run_steps(3);
+    assert!(has(&h, ADVICE));
+    assert_eq!(
+        h.state().app.cfg.profile,
+        ConsoleProfile::SeriesX,
+        "it only advises"
+    );
+
+    h.state_mut().app.cfg.profile = ConsoleProfile::SeriesS;
+    h.run_steps(3);
+    assert!(!has(&h, ADVICE), "gone once Series S is chosen");
+
+    h.state_mut().app.cfg.profile = ConsoleProfile::SeriesX;
+    h.state_mut().app.gpu = card(16);
+    h.run_steps(3);
+    assert!(!has(&h, ADVICE), "nothing to say about a larger card");
+}
+
+/// A demo with a card of `mib` MiB and LARP `version`.
+fn app_with_card(tag: &str, mib: u64, version: &str) -> App {
+    let mut app = demo_app(tag);
+    app.gpu = GpuInfo::from_adapters(vec![Adapter {
+        name: "Test card".into(),
+        vendor: Vendor::Nvidia,
+        vram: mib << 20,
+        driver: String::new(),
+    }]);
+    std::fs::write(
+        app.larp_root().join("BUILD.txt"),
+        format!("LarpCity {version} - Windows\r\n"),
+    )
+    .unwrap();
+    app.reload_files();
+    app
+}
+
+const PROFILE_OFFER: &str = "The small graphics card profile helps";
+
+#[test]
+fn a_card_with_6_gb_is_offered_the_small_card_profile_and_one_click_uses_it() {
+    let app = app_with_card("ui-small-card-use", 5_994, "v1.4-rc.4");
+    let own = app.saves_folder().join("settings.ini");
+    let before = std::fs::read_to_string(&own).unwrap_or_default();
+    let mut h = harness(app, [1400.0, 800.0]);
+    assert!(has(&h, PROFILE_OFFER) && has(&h, "has 6 GB of memory"));
+    h.set_size(egui::vec2(760.0, 560.0));
+    h.run_steps(3);
+    assert!(has(&h, PROFILE_OFFER));
+    assert_eq!(
+        std::fs::read_to_string(&own).unwrap_or_default(),
+        before,
+        "an offer changes nothing"
+    );
+    assert_eq!(h.state().app.console_profile(), ConsoleProfile::SeriesX);
+
+    click_in_view(&mut h, "Use the profile");
+    h.run_steps(3);
+    assert!(std::fs::read_to_string(&own).unwrap().contains("small_card = on"));
+    assert!(!has(&h, PROFILE_OFFER));
+    let app = &h.state().app;
+    assert_eq!(app.console_profile(), ConsoleProfile::SeriesS);
+    assert_eq!(app.cfg.profile, ConsoleProfile::SeriesX, "the player's own choice stays");
+
+    // Off again: the console is the player's, and the offer does not come back.
+    let small_card =
+        larpcity_launcher::core::settings_schema::Setting::by_key("LARP_SMALL_CARD").unwrap();
+    h.state_mut().app.set_setting(small_card, Some("0"));
+    h.run_steps(3);
+    assert_eq!(h.state().app.console_profile(), ConsoleProfile::SeriesX);
+    assert!(!has(&h, PROFILE_OFFER));
+}
+
+#[test]
+fn no_thanks_puts_the_small_card_profile_away_for_good() {
+    let app = app_with_card("ui-small-card-no", 4_096, "v1.4");
+    let own = app.saves_folder().join("settings.ini");
+    let dirs = app.dirs.clone();
+    let before = std::fs::read_to_string(&own).unwrap_or_default();
+    let mut h = harness(app, [1400.0, 800.0]);
+    assert!(has(&h, PROFILE_OFFER) && has(&h, "has 4 GB of memory"));
+    click_in_view(&mut h, "No thanks");
+    h.run_steps(3);
+    assert!(!has(&h, PROFILE_OFFER));
+    assert!(Config::load(&dirs).small_card_declined, "remembered");
+    assert_eq!(std::fs::read_to_string(&own).unwrap_or_default(), before);
+    assert!(has(&h, "Series S is recommended"), "the plain advice is back");
+}
+
+#[test]
+fn the_small_card_profile_is_offered_only_where_it_helps_and_exists() {
+    for (tag, mib, version, offered) in [
+        ("ui-small-card-8", 7_956, "v1.4", false),
+        ("ui-small-card-unknown", 0, "v1.4", false),
+        ("ui-small-card-old", 5_994, "v1.4-rc.3", false),
+        ("ui-small-card-new", 5_994, "v1.4-rc.5", true),
+    ] {
+        let mut app = app_with_card(tag, mib, version);
+        assert_eq!(app.small_card_offer().is_some(), offered, "{tag}");
+        app.gpu = GpuInfo::default();
+        assert_eq!(app.small_card_offer(), None, "{tag}: no card known");
+    }
+}
+
+#[test]
+fn only_a_new_player_with_a_small_card_starts_as_series_s() {
+    let finish = |tag: &str, gb: u64, there: &[&str]| {
+        let mut app = demo_app(tag);
+        app.gpu = GpuInfo::from_adapters(vec![Adapter {
+            name: "Test card".into(),
+            vendor: Vendor::Nvidia,
+            vram: gb << 30,
+            driver: String::new(),
+        }]);
+        app.cfg.onboarded = false;
+        let data = app.places().data;
+        let _ = std::fs::remove_dir_all(&data);
+        for path in there {
+            std::fs::create_dir_all(data.join(path)).unwrap();
+        }
+        app.finish_onboarding();
+        let told = app.notices.iter().any(|n| n.text.contains("Series S was chosen"));
+        assert_eq!(told, app.cfg.profile == ConsoleProfile::SeriesS);
+        assert_eq!(Config::load(&app.dirs).profile, app.cfg.profile, "saved");
+        app.cfg.profile
+    };
+    let new: &[&[&str]] = &[
+        &[],
+        &["not a profile"],
+        &["0A1B2C3D"],
+        &["0A1B2C3D/saves", "0A1B2C3D/storage", "not a profile"],
+    ];
+    for there in new {
+        assert_eq!(finish("ui-new-small", 8, there), ConsoleProfile::SeriesS, "{there:?}");
+    }
+    for there in [["0A1B2C3D/saves/a save"], ["0A1B2C3D/storage/a file"]] {
+        assert_eq!(finish("ui-old-small", 8, &there), ConsoleProfile::SeriesX, "{there:?}");
+    }
+    assert_eq!(finish("ui-new-large", 16, &[]), ConsoleProfile::SeriesX);
+    assert_eq!(finish("ui-new-unknown", 0, &[]), ConsoleProfile::SeriesX);
+}
+
+#[test]
 fn footer_links_settings_and_mods() {
     let mut h = harness(demo_app("ui-links"), [1400.0, 800.0]);
     h.get_by_label_contains("Support on Ko-fi").click();
     h.run_steps(3);
     h.get_by_label_contains("Website").click();
     h.run_steps(3);
-    h.get_by_label_contains("Join Fluxer").click();
-    h.run_steps(3);
     assert_eq!(
         h.state().app.opened,
-        [
-            "https://ko-fi.com/gamingwithhomie",
-            "https://larpcity.xyz/",
-            larpcity_launcher::FLUXER_INVITE
-        ]
+        ["https://ko-fi.com/gamingwithhomie", "https://larpcity.xyz/"]
     );
 
     // About repeats both links and credits the people whose work this builds on.
@@ -506,7 +848,7 @@ fn footer_links_settings_and_mods() {
         assert!(has(&h, "Not used by the Linux build"));
     }
 
-    // Settings: accessibility switches, Discord off until asked for, no update address.
+    // Settings: accessibility switches, Discord off, no update address.
     h.state_mut().app.page = Page::Settings;
     h.run_steps(3);
     assert!(!h.state().app.cfg.discord_presence && h.state().app.cfg.update_url.is_empty());
@@ -527,6 +869,26 @@ fn footer_links_settings_and_mods() {
         Config::load(&h.state().app.dirs).reduced_motion,
         "choices are saved at once"
     );
+    // What the window does while the game runs: open unless asked otherwise.
+    use larpcity_launcher::core::config::WhilePlaying;
+    assert_eq!(h.state().app.cfg.while_playing, WhilePlaying::KeepOpen);
+    h.get_by_label("Minimise the launcher").click_accesskit();
+    h.run_steps(3);
+    assert_eq!(
+        Config::load(&h.state().app.dirs).while_playing,
+        WhilePlaying::Minimise
+    );
+}
+
+#[test]
+fn settings_opens_the_players_own_file() {
+    let mut h = harness(demo_app("ui-own-file"), [1400.0, 800.0]);
+    h.state_mut().app.page = Page::Settings;
+    h.run_steps(3);
+    let name = h.state().app.variables_file();
+    click_in_view(&mut h, &format!("Open {name}"));
+    let opened = h.state().app.opened.clone();
+    assert!(opened.len() == 1 && opened[0].ends_with(name), "{opened:?}");
 }
 
 /// What LARP's Linux start script does not read is shown switched off, with the
@@ -682,6 +1044,59 @@ fn messages_leave_by_themselves_but_problems_stay() {
     h.get_by_label("Dismiss").click();
     h.run_steps(3);
     assert!(!has(&h, "Problem:"));
+}
+
+/// A run that fails says why, by the log of that run, and leads to the zip for a report.
+#[test]
+fn a_failed_run_says_why_and_offers_the_logs() {
+    use larpcity_launcher::core::Os;
+    let mut app = demo_app("ui-failed-run");
+    let root = app.larp_root();
+    // The wait keeps the time of the log clear of the start's, whatever the file
+    // system's clock.
+    let error = "Error: no replacement shaders: none of these folders exists:";
+    let (script, text) = match Os::current() {
+        Os::Windows => (
+            root.join("series-x.cmd"),
+            format!(
+                "@echo off\r\nping -n 2 127.0.0.1 >nul\r\necho {error} %~dp0bin\\shader-replace> \"%~dp0logs\\play.log\"\r\nexit /b 1\r\n"
+            ),
+        ),
+        Os::Linux => (
+            root.join("linux/run.sh"),
+            format!(
+                "#!/usr/bin/env bash\nsleep 1\necho '{error} /opt/shader-replace' > '{}'\nexit 1\n",
+                app.places().play_log.display()
+            ),
+        ),
+    };
+    std::fs::create_dir_all(app.places().play_log.parent().unwrap()).unwrap();
+    std::fs::write(script, text).unwrap();
+    app.play();
+    let mut h = harness(app, [1400.0, 800.0]);
+    let wait = |h: &mut H, text: &str| {
+        let start = Instant::now();
+        while !has(h, text) {
+            assert!(
+                start.elapsed() < Duration::from_secs(60),
+                "no {text:?}: {:?}",
+                h.state().app.notices
+            );
+            std::thread::sleep(Duration::from_millis(20));
+            h.run_steps(1);
+        }
+    };
+    wait(&mut h, "The game ended with code 1.");
+    assert!(has(&h, "shader-replace is missing") && has(&h, "UPDATE zip"));
+    let console = h.state().app.console.snapshot();
+    assert!(
+        console.iter().any(|l| l.contains("shader-replace is missing")),
+        "the reason is in the Console too: {console:?}"
+    );
+    // A new message is measured in its first frame and moved to the corner in the next.
+    h.run_steps(3);
+    h.get_by_label("Collect logs").click();
+    wait(&mut h, "Report written");
 }
 
 #[test]
@@ -961,6 +1376,123 @@ fn browse_mods_links_each_have_a_name() {
 }
 
 #[test]
+fn the_shader_heap_is_told_with_the_command_for_the_card() {
+    use larpcity_launcher::core::Os;
+    use larpcity_launcher::core::shaderheap::{Profile, ShaderHeap};
+    use larpcity_launcher::ui::app::shader_heap::Look;
+    let card = |vendor| {
+        GpuInfo::from_adapters(vec![Adapter {
+            name: "Example 8 GB".into(),
+            vendor,
+            vram: 8188 << 20,
+            driver: "1.0".into(),
+        }])
+    };
+    const NOTE: &str = "the NVIDIA shader heap is too small";
+    let mut app = demo_app("ui-shader-heap");
+    app.os = Os::Windows;
+    app.gpu = card(Vendor::Nvidia);
+    let exe = app.larp_exe();
+    let is = |mb| {
+        Ok(ShaderHeap {
+            mb,
+            profile: Profile::Larp,
+        })
+    };
+    app.shader_heap_read(exe.with_file_name("another.exe"), 1, is(None));
+    assert!(app.shader_heap_line().is_none(), "the answer for another folder");
+    app.shader_heap = Some(Look::pending(exe.clone(), 1));
+    app.shader_heap_read(exe.clone(), 0, is(Some(2048)));
+    assert!(app.shader_heap_pending(), "old response cannot answer the current query");
+    app.shader_heap_read(exe.clone(), 1, is(None));
+    let old_root = app.cfg.larp_root.clone();
+    app.cfg.larp_root = app.larp_root().join("uninstalled").to_string_lossy().into_owned();
+    assert!(app.shader_heap_line().is_none() && app.shader_heap_to_set().is_none() && !app.shader_heap_too_small());
+    app.cfg.larp_root = old_root;
+
+    let mut h = harness(app, [1400.0, 800.0]);
+    assert!(has(&h, NOTE));
+    h.get_by_label("Show how to set it").click();
+    h.run_steps(30);
+    assert_eq!(h.state().app.page, Page::Settings);
+    assert!(has(&h, "Not set for larp.exe") && has(&h, "(8 GB): 1024 MiB"));
+    assert!(has(&h, "larp.exe nv-profile --mb 1024"));
+    click_in_view(&mut h, "Copy the command");
+    assert!(has(&h, "Command copied."));
+
+    // Set: said, with nothing left to copy, and Home is quiet.
+    h.state_mut().app.shader_heap = Some(Look::pending(exe.clone(), 2));
+    h.state_mut().app.shader_heap_read(exe.clone(), 2, is(Some(1024)));
+    h.run_steps(3);
+    assert!(has(&h, "Set to 1024 MiB for larp.exe."));
+    assert!(!has(&h, "Copy the command") && !has(&h, "--mb"));
+    h.state_mut().app.page = Page::Home;
+    h.run_steps(3);
+    assert!(!has(&h, NOTE));
+
+    // Neither another maker's card nor Linux has this setting.
+    let app = &mut h.state_mut().app;
+    app.shader_heap = Some(Look::pending(exe.clone(), 3));
+    app.shader_heap_read(exe, 3, is(None));
+    app.gpu = card(Vendor::Amd);
+    assert!(app.shader_heap_line().is_none() && !app.shader_heap_too_small());
+    app.gpu = card(Vendor::Nvidia);
+    assert!(app.shader_heap_line().is_some());
+    app.os = Os::Linux;
+    assert!(app.shader_heap_line().is_none() && !app.shader_heap_too_small());
+}
+
+#[test]
+fn home_offers_an_old_shader_cache_until_told_no() {
+    let mut app = demo_app("ui-old-cache");
+    let old = app.larp_root().with_file_name("Larp rc.1");
+    for (rel, text) in [
+        ("bin/larp.exe", "never run"),
+        ("linux/run.sh", "never run"),
+        ("BUILD.txt", "LarpCity v1.4-rc.1 - fixture\r\n"),
+        ("cache/shaders/ab/cdef", "shader"),
+        ("cache/pipelines/drawn-pipelines.txt", "0123456789abcdef0123456789abcdef\n"),
+    ] {
+        std::fs::create_dir_all(old.join(rel).parent().unwrap()).unwrap();
+        std::fs::write(old.join(rel), text).unwrap();
+    }
+    let until = Instant::now() + Duration::from_secs(60);
+    while app.carry.offer.is_none() {
+        assert!(Instant::now() < until, "the old folder was not found");
+        app.poll();
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let dirs = app.dirs.clone();
+    let mut h = harness(app, [1400.0, 800.0]);
+    assert!(has(&h, "shader cache of v1.4-rc.1 in"));
+    tab_to(&mut h, "Copy the old shader cache");
+    press(&mut h, Key::Enter);
+    let until = Instant::now() + Duration::from_secs(60);
+    while h.state().app.confirm.is_none() {
+        assert!(Instant::now() < until, "the size was not counted");
+        std::thread::sleep(Duration::from_millis(10));
+        h.run_steps(1);
+    }
+    h.run_steps(3);
+    assert!(has(&h, "Copy this shader cache?") && has(&h, "The old folder is only read"));
+    h.get_by_label("Cancel").click();
+    h.run_steps(3);
+    assert!(h.state().app.task.is_none());
+
+    click_in_view(&mut h, "No thanks");
+    assert!(!has(&h, "Copy the old shader cache"));
+    let root = h.state().app.larp_root();
+    assert_eq!(
+        Config::load(&dirs).cache_offer_declined,
+        root.to_string_lossy()
+    );
+    // Settings still has it.
+    h.state_mut().app.page = Page::Settings;
+    h.run_steps(3);
+    assert!(has(&h, "Copy an old shader cache"));
+}
+
+#[test]
 fn home_fits_its_row_at_every_size() {
     for (size, scale) in [
         ([1400.0, 800.0], 1.0),
@@ -1024,6 +1556,86 @@ fn home_fits_its_row_at_every_size() {
 }
 
 #[test]
+fn home_asks_about_the_larp_folder_the_launcher_sits_in() {
+    let mut app = demo_app("ui-own-folder");
+    let new = app.dirs.root.join("New").join("Larp");
+    for marker in ["bin/larp.exe", "linux/run.sh"] {
+        std::fs::create_dir_all(new.join(marker).parent().unwrap()).unwrap();
+        std::fs::write(new.join(marker), "placeholder").unwrap();
+    }
+    std::fs::write(new.join("BUILD.txt"), "LarpCity v1.5 - Windows NVIDIA\r\n").unwrap();
+    app.own_folder.root = Some(new.clone());
+    app.reload_files();
+    let used = app.larp_root();
+    let mut h = harness(app, [1400.0, 800.0]);
+    assert!(has(&h, "this launcher came with LARP v1.5"));
+    assert!(has(&h, "PLAY starts LARP v1.4-rc.2"));
+    h.get_by_label("Keep the folder in use").click();
+    h.run_steps(3);
+    assert_eq!(h.state().app.larp_root(), used);
+    assert!(!has(&h, "this launcher came with"));
+
+    h.state_mut().app.cfg.own_folder_declined.clear();
+    h.state_mut().app.reload_files();
+    h.run_steps(3);
+    h.get_by_label("Use the launcher's folder").click();
+    h.run_steps(3);
+    assert_eq!(h.state().app.larp_root(), new);
+    assert!(!has(&h, "this launcher came with"));
+}
+
+#[test]
+fn damaged_game_files_are_named_with_what_to_do() {
+    let mut app = demo_app("ui-check-files");
+    let game = app.game.as_ref().unwrap().dir.clone();
+    // The open part of a header (see the larp-archives crate) and a filling.
+    let mut good = vec![0x5a_u8; 0x2000];
+    good[..4].copy_from_slice(b"9FPR");
+    good[4..8].copy_from_slice(&0x1000_u32.to_le_bytes());
+    good[8..12].copy_from_slice(&0x800_u32.to_le_bytes());
+    good[0x24..0x28].copy_from_slice(&1_u32.to_le_bytes());
+    good[0x2c] = 1;
+    for name in larp_archives::REQUIRED {
+        let path = game.join(name);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, &good).unwrap();
+    }
+    let cut_off = larp_archives::REQUIRED[1];
+    std::fs::write(game.join(cut_off), &good[..0x1801]).unwrap();
+    app.page = Page::Settings;
+    let mut h = harness(app, [1400.0, 800.0]);
+
+    let check = |h: &mut H| {
+        click_in_view(h, "Check game files");
+        let until = Instant::now() + Duration::from_secs(60);
+        while h.state().app.checked.is_none() {
+            assert!(Instant::now() < until, "the check did not end");
+            std::thread::sleep(Duration::from_millis(10));
+            h.run_steps(1);
+        }
+        h.run_steps(3);
+        assert!(h.state().app.task.is_none());
+    };
+    check(&mut h);
+    assert!(has(&h, &format!("Problem: {cut_off}: ")));
+    assert!(has(&h, larp_archives::ADVICE));
+    assert!(!has(&h, &format!("Problem: {}: ", larp_archives::REQUIRED[0])));
+    let notice = h.state().app.notices.last().unwrap().clone();
+    assert_eq!(notice.kind, NoticeKind::Error);
+
+    // Copied again: the next check is clean, and says what it cannot see.
+    std::fs::write(game.join(cut_off), &good).unwrap();
+    check(&mut h);
+    assert!(has(&h, "no damage found") && has(&h, larp_archives::LIMITS));
+    assert!(!has(&h, larp_archives::ADVICE));
+
+    // A result belongs to its folder.
+    h.state_mut().app.game.as_mut().unwrap().dir = game.join("elsewhere");
+    h.run_steps(3);
+    assert!(!has(&h, larp_archives::LIMITS));
+}
+
+#[test]
 fn settings_links_mark_the_section_in_view() {
     use egui::accesskit::{Role, Toggled};
     let mut h = harness(demo_app("ui-sections"), [1400.0, 800.0]);
@@ -1045,7 +1657,227 @@ fn settings_links_mark_the_section_in_view() {
     h.run_steps(3);
     assert_eq!(h.state().app.section_in_view, Some("Display"));
     // A short section at the end cannot reach the top; chosen by its link it is marked.
-    h.get_by_role_and_label(Role::Button, "Discord").click();
+    h.get_by_role_and_label(Role::Button, "Sources").click();
     h.run_steps(40);
-    assert!(marked(&h, "Discord") && !marked(&h, "Display"));
+    assert!(marked(&h, "Sources") && !marked(&h, "Display"));
+}
+
+#[test]
+fn the_website_is_the_only_community_link_and_no_field_waits_for_another() {
+    // What the launcher does not know leaves no empty button, field or section.
+    let mut h = harness(demo_app("ui-community"), [1400.0, 800.0]);
+    for page in [Page::Home, Page::About, Page::Settings] {
+        h.state_mut().app.page = page;
+        h.run_steps(3);
+        assert!(has(&h, "Website"), "{page:?}");
+        for gone in ["Fluxer", "Discord", "Update check address", "launcher updates"] {
+            assert!(!has(&h, gone), "{gone} on {page:?}");
+        }
+    }
+    let links = |app: &App| {
+        let found = app.search_entries().into_iter();
+        found.filter(|e| e.hint == "Link").map(|e| e.title).collect::<Vec<_>>()
+    };
+    assert_eq!(links(&h.state().app), ["Support on Ko-fi", "Website"]);
+    drop(h);
+
+    // Whoever has set an ID or an address keeps the place to change it.
+    let d = demo::build(&scratch("ui-community-own").join("demo"));
+    let mut cfg = Config::load(&d.dirs);
+    cfg.onboarded = true;
+    cfg.discord_client_id = "123456789012345678".into();
+    cfg.update_url = "https://example.org/launcher.json".into();
+    cfg.save(&d.dirs).unwrap();
+    let mut app = App::new(d.dirs, Net::new(false), GpuInfo::default());
+    app.dry_open = true;
+    app.page = Page::Settings;
+    let h = harness(app, [1400.0, 800.0]);
+    assert!(has(&h, "Discord application ID") && has(&h, "Update check address"));
+}
+
+#[test]
+fn home_says_that_a_newer_version_is_there_and_leads_to_it() {
+    let mut app = demo_app("ui-newer");
+    // The demo has v1.4-rc.2 for NVIDIA, the newest of its list.
+    app.cfg.gpu_override = "nvidia".into();
+    if cfg!(target_os = "linux") {
+        std::fs::write(app.larp_root().join("BUILD.txt"), "LarpCity v1.4-rc.2 - Linux/Proton (FULL)\n").unwrap();
+    }
+    let mut h = harness(app, [1400.0, 800.0]);
+    assert!(!has(&h, "is available"));
+    let mut next = h.state().app.releases.clone().unwrap().releases[0].clone();
+    next.tag = "v1.4-rc.3".into();
+    h.state_mut().app.releases.as_mut().unwrap().releases.insert(0, next);
+    h.run_steps(3);
+    assert!(has(&h, "Note: LARP v1.4-rc.3 is available."));
+    // On a PC with another card the NVIDIA build has no successor to speak of.
+    if cfg!(windows) {
+        h.state_mut().app.cfg.gpu_override = "arc".into();
+        h.run_steps(3);
+        assert!(!has(&h, "is available"));
+        h.state_mut().app.cfg.gpu_override = "nvidia".into();
+        h.run_steps(3);
+    }
+    h.get_by_label("See the new version").click();
+    h.run_steps(3);
+    let app = &h.state().app;
+    assert_eq!(app.page, Page::Versions);
+    assert!(app.task.is_none(), "nothing is installed without a click there");
+    assert!(app.opened.is_empty());
+}
+
+/// The save sync by keyboard and by its words: off, on, and the choice between two
+/// versions, which names both PCs and keeps the one not chosen.
+#[test]
+fn the_save_sync_section_and_its_question() {
+    use larpcity_launcher::core::savesync::{Question, Side, decide::Why};
+    use larpcity_launcher::ui::app::SYNC_SECTION;
+    use larpcity_launcher::ui::app::sync::Dialog;
+    let app = demo_app("ui-sync");
+    let shared = scratch("ui-sync-folder");
+    let mut h = harness(app, [1400.0, 800.0]);
+    h.state_mut().app.go_to_section(SYNC_SECTION);
+    h.run_steps(24);
+    assert!(!h.state().app.sync_on() && !has(&h, "Sync now"));
+    // A path that is no whole path is refused in words.
+    h.state_mut().app.sync.folder_input = "OneDrive".into();
+    click_in_view(&mut h, "Use this folder");
+    assert!(!h.state().app.sync_on() && has(&h, "Type the whole path"));
+    h.state_mut().app.sync.folder_input = shared.to_string_lossy().into_owned();
+    click_in_view(&mut h, "Use this folder");
+    assert!(h.state().app.sync_on());
+    let start = Instant::now();
+    while h.state().app.sync.busy() {
+        assert!(start.elapsed() < Duration::from_secs(30));
+        std::thread::sleep(Duration::from_millis(20));
+        h.run_steps(1);
+    }
+    h.run_steps(2);
+    assert!(has(&h, "with the saves from this PC"), "{:?}", h.state().app.sync.status);
+    assert!(has(&h, "Sync now"));
+
+    let side = |id: Option<&str>, pc_name: &str| Side {
+        id: id.map(str::to_owned),
+        pc_name: pc_name.into(),
+        unix: 1_797_960_300,
+        files: 41,
+        bytes: 3_460_000,
+    };
+    let ask = |h: &mut H, starting| {
+        let sync = &mut h.state_mut().app.sync;
+        sync.question = Some(Question::sample(
+            Why::Both,
+            vec![side(None, "DESK"), side(Some("x"), "LAPTOP")],
+        ));
+        sync.dialog = Some(Dialog::Choose { starting });
+        h.run_steps(3);
+    };
+    ask(&mut h, true);
+    for text in ["This PC (DESK)", "LAPTOP", "41 files", "kept as a backup"] {
+        assert!(has(&h, text), "{text}");
+    }
+    tab_to(&mut h, "Use the saves of LAPTOP");
+    let window = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1400.0, 800.0));
+    let last = h.get_by_label("Decide later and start with this PC's saves").rect();
+    assert!(window.contains_rect(last), "{last:?}");
+    // Esc chooses nothing and starts nothing; the question can be opened again.
+    press(&mut h, Key::Escape);
+    let app = &h.state().app;
+    assert!(app.sync.dialog.is_none() && app.sync.question.is_some() && app.running.is_none());
+    click_in_view(&mut h, "Choose the saves…");
+    assert!(has(&h, "Which saves do you want to go on with?"));
+    h.get_by_label("Decide later").click();
+    h.run_steps(3);
+    assert!(h.state().app.sync.dialog.is_none() && h.state().app.running.is_none());
+
+    h.state_mut().app.sync.dialog = Some(Dialog::Arriving("the saves LAPTOP sent".into()));
+    h.run_steps(3);
+    assert!(has(&h, "have not fully arrived") && has(&h, "Start with this PC's saves"));
+    h.get_by_label("Cancel").click();
+    h.run_steps(3);
+    assert!(h.state().app.running.is_none());
+    // The smallest window at the largest text has this much room: every answer can
+    // still be reached, by keyboard and by pointer.
+    let room = egui::vec2(430.0, 280.0);
+    let window = egui::Rect::from_min_size(egui::Pos2::ZERO, room);
+    let mut h = harness(demo_app("ui-sync-small"), [room.x, room.y]);
+    ask(&mut h, false);
+    for answer in ["Use the saves of This PC (DESK)", "Use the saves of LAPTOP", "Decide later"] {
+        tab_to(&mut h, answer);
+        h.run_steps(24);
+        let at = h.get_by_label(answer).rect();
+        assert!(window.contains_rect(at), "{answer}: {at:?}");
+    }
+    h.get_by_label("Decide later").click();
+    h.run_steps(3);
+    assert!(h.state().app.sync.dialog.is_none());
+}
+
+/// The question about half replaced saves, also in the smallest window at the largest text.
+#[test]
+fn half_replaced_saves_are_asked_about_in_words() {
+    use larpcity_launcher::core::saves::Before;
+    let room = egui::vec2(430.0, 280.0);
+    let window = egui::Rect::from_min_size(egui::Pos2::ZERO, room);
+    let mut h = harness(demo_app("ui-half-saves"), [room.x, room.y]);
+    let backup = Before::Backup("saves-1-before-sync.zip".into());
+    for (before, says, answer) in [
+        (backup, "saves-1-before-sync.zip", Some("Restore the backup and play")),
+        (Before::Nothing, "There were no saves before", Some("Set them aside")),
+        (Before::Lost, "was not found", None),
+    ] {
+        h.state_mut().app.unfinished = Some(before);
+        h.run_steps(3);
+        assert!(has(&h, "only half replaced") && has(&h, says), "{says}");
+        for button in ["Cancel", "Play with what is there"].into_iter().chain(answer) {
+            tab_to(&mut h, button);
+            h.run_steps(24);
+            let at = h.get_by_label(button).rect();
+            assert!(window.contains_rect(at), "{button}: {at:?}");
+        }
+        // Esc chooses nothing and starts nothing.
+        press(&mut h, Key::Escape);
+        assert!(h.state().app.unfinished.is_none() && h.state().app.running.is_none());
+    }
+}
+
+/// The whole way by its controls, in a low window: the buttons of the review stay in
+/// reach whatever the list needs.
+#[test]
+fn the_recommended_settings_are_reviewed_before_they_are_set() {
+    let mut app = demo_app("ui-recommended");
+    app.gpu = GpuInfo::from_adapters(vec![Adapter {
+        name: "NVIDIA GeForce RTX 3070".into(),
+        vendor: Vendor::Nvidia,
+        vram: 8 << 30,
+        driver: String::new(),
+    }]);
+    app.page = Page::Settings;
+    let mut h = harness(app, [900.0, 520.0]);
+    assert!(h.query_by_label("Put my settings back").is_none());
+    click_in_view(&mut h, "Use recommended settings");
+    assert!(has(&h, "Recommended settings for this PC") && has(&h, "Console: Series S"));
+    assert!(has(&h, "Now: Series X."));
+    let window = h.ctx.content_rect();
+    for button in ["Cancel", "Set these"] {
+        assert!(window.contains_rect(h.get_by_label(button).rect()), "{button}");
+    }
+    h.get_by_label("Cancel").click();
+    h.run_steps(3);
+    assert!(h.state().app.recommended.is_none());
+    assert_eq!(h.state().app.cfg.profile, ConsoleProfile::SeriesX);
+
+    click_in_view(&mut h, "Use recommended settings");
+    // Not ticked by itself, because the demo folder has saves.
+    click_in_view(&mut h, "Console: Series S");
+    h.get_by_label("Set these").click();
+    h.run_steps(3);
+    assert_eq!(h.state().app.cfg.profile, ConsoleProfile::SeriesS);
+    click_in_view(&mut h, "Put my settings back");
+    // The demo folder has saves, so the console does not go back unasked.
+    assert_eq!(h.state().app.cfg.profile, ConsoleProfile::SeriesS);
+    h.get_by_label("Put all back").click();
+    h.run_steps(3);
+    assert_eq!(h.state().app.cfg.profile, ConsoleProfile::SeriesX);
+    assert!(h.query_by_label("Put my settings back").is_none());
 }

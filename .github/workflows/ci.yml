@@ -115,6 +115,9 @@ jobs:
       - name: Test PR guardrail and issue triage scripts
         run: node --test .github/tests/pr-guardrails-cache.test.cjs .github/tests/issue-triage.test.cjs
 
+      - name: Test Windows test-binary build diagnostics
+        run: bash .github/tests/test_xwin_build_diagnostics.sh
+
   # Shellcheck and the test suites of the Linux scripts. The tests run the
   # scripts against stand-ins (Steam, Proton, Nix, xset, D-Bus): no GPU, game
   # or network needed. Skipped when the branch has no linux/ folder.
@@ -208,9 +211,26 @@ jobs:
             grep -zvx tools/shader_replacement_audit |
             xargs -0 -r -n1 -t "$PYTHON" -m unittest discover -s
 
-  windows-build-test:
-    name: Windows Build & Tests
+  # Not on a pull request to main: the merge queue runs it on the commit that
+  # main moves to, and nothing gets into main without it. A skipped job counts
+  # as passed for the required check, so such a PR can enter the queue. To test
+  # a PR on Windows before that, give it the label `test on Windows`
+  # (windows-on-request.yml). Other base branches have no merge queue: their
+  # pull requests are still tested here.
+  #
+  # Two parts on two runners at a time, about as long as each other: the merge
+  # queue waits for the longer one and not for both. `windows-build-test`
+  # below is the required check, and it is green only when both parts are.
+  windows-parts:
+    name: "Windows part: ${{ matrix.part }}"
     needs: hygiene
+    if: github.event_name != 'pull_request' || github.base_ref != 'main'
+    strategy:
+      # A part that fails stops the other one, which frees its runner.
+      fail-fast: true
+      matrix:
+        # A push to main has no tests (see below).
+        part: ${{ fromJSON(github.event_name == 'push' && github.ref == 'refs/heads/main' && '["diagnostics and release"]' || '["tests", "diagnostics and release"]') }}
     runs-on: [self-hosted, "${{ github.event_name == 'merge_group' && 'larp-win-mq' || 'larp-win' }}"]
     # A cold build on a busy runner has taken 45 minutes; 60 leaves room and
     # still stops a hung job well inside the merge queue's own timeout.
@@ -218,6 +238,8 @@ jobs:
     env:
       CARGO_TERM_COLOR: always
       RUST_BACKTRACE: 1
+      # A green Windows run must execute the DXIL reference and disassembly assertions.
+      DXIL_CONFORMANCE_REQUIRED: "1"
       # Test builds keep file and line numbers for backtraces and leave out the data only a
       # debugger reads: less to compile, link and store. The release build is not affected.
       CARGO_PROFILE_DEV_DEBUG: line-tables-only
@@ -229,7 +251,8 @@ jobs:
 
       # What a run does, by event. Each commit on main is tested once, in the
       # merge queue, and built once more for its binary:
-      #   pull_request        the tests, no release build (docs/locales-only: no Rust at all)
+      #   pull_request        not to main (see above); to another branch the tests, no
+      #                       release build (docs/locales-only: no Rust at all)
       #   merge_group         the tests and the release build: the full check before main moves
       #   push to main        the release build and its upload only; the merge queue has
       #                       already run the tests on this very commit
@@ -279,6 +302,10 @@ jobs:
       # actions/checkout cleans the workspace, so the folder sits outside it.
       # bash, as the step above: the runners have Git's bash but not pwsh, and
       # Windows PowerShell 5.1 would write a byte-order mark into GITHUB_ENV.
+      #
+      # The downloaded packages stay in CARGO_HOME on the runner, so no cache
+      # step brings them. The runners of one machine share that folder: a cache
+      # unpacked into it by one job broke a package the other was reading.
       - name: Use a per-runner build folder outside the workspace
         if: steps.filter.outputs.code_changed == 'true'
         shell: bash
@@ -291,39 +318,29 @@ jobs:
             touch "$dir/line-tables-only"
           fi
           echo "CARGO_TARGET_DIR=$dir" >> "$GITHUB_ENV"
-
-      - name: Cache Cargo dependencies
-        if: steps.filter.outputs.code_changed == 'true'
-        uses: Swatinem/rust-cache@v2
-        with:
-          save-if: ${{ github.event_name == 'push' }}
-          cache-targets: false
-          # Leave CARGO_HOME\bin alone. On a self-hosted runner it holds
-          # rustup itself, shared by the runners on that machine: when the
-          # cache was saved, its clean-up deleted rustup.exe from there and
-          # every later job on that machine failed to start cargo.
-          cache-bin: false
+          # No incremental data: the folder is kept, and it would only grow.
+          echo "CARGO_INCREMENTAL=0" >> "$GITHUB_ENV"
 
       - name: Run workspace unit tests (includes PSO blob scoping regression)
-        if: steps.filter.outputs.code_changed == 'true' && steps.filter.outputs.tests == 'true'
+        if: matrix.part == 'tests' && steps.filter.outputs.code_changed == 'true' && steps.filter.outputs.tests == 'true'
         run: cargo test --locked --workspace
 
       - name: Check diagnostics feature build
-        if: steps.filter.outputs.code_changed == 'true' && steps.filter.outputs.tests == 'true'
+        if: matrix.part == 'diagnostics and release' && steps.filter.outputs.code_changed == 'true' && steps.filter.outputs.tests == 'true'
         run: cargo check --locked --workspace --features diagnostics --tests
 
       - name: Run shader tests with diagnostics
-        if: steps.filter.outputs.code_changed == 'true' && steps.filter.outputs.tests == 'true'
+        if: matrix.part == 'diagnostics and release' && steps.filter.outputs.code_changed == 'true' && steps.filter.outputs.tests == 'true'
         run: cargo test --locked -p larp-shader --features diagnostics
 
       - name: Build release binary
-        if: steps.filter.outputs.code_changed == 'true' && steps.filter.outputs.release == 'true'
+        if: matrix.part == 'diagnostics and release' && steps.filter.outputs.code_changed == 'true' && steps.filter.outputs.release == 'true'
         run: cargo build --locked --release -p larp
 
       # Pushes and runs started by hand only: both need write access to the
       # repository, so no pull request from outside gets a binary built here.
       - name: Upload the release binary (7-day artifact)
-        if: steps.filter.outputs.code_changed == 'true' && steps.filter.outputs.upload == 'true'
+        if: matrix.part == 'diagnostics and release' && steps.filter.outputs.code_changed == 'true' && steps.filter.outputs.upload == 'true'
         uses: actions/upload-artifact@v4
         with:
           name: ${{ steps.filter.outputs.artifact }}
@@ -331,10 +348,28 @@ jobs:
           retention-days: 7
           if-no-files-found: error
 
+  # The required check: it stands for both parts above. `always()`, because a
+  # job that is skipped counts as passed: when a part failed, was cancelled or
+  # never ran, this one has to run and fail.
+  windows-build-test:
+    name: Windows Build & Tests
+    needs: windows-parts
+    if: always() && (github.event_name != 'pull_request' || github.base_ref != 'main')
+    runs-on: [self-hosted, larp-linux-fast]
+    timeout-minutes: 5
+    steps:
+      - name: Both parts passed
+        env:
+          RESULT: ${{ needs.windows-parts.result }}
+        run: |
+          echo "Windows parts: $RESULT"
+          [ "$RESULT" = success ]
+
   # The launcher (apps/launcher) is a package of its own, outside the workspace,
   # so the jobs above never build it, and a change only under apps/launcher/
-  # skips their Rust steps. These two jobs test it instead, and only when it or
-  # this file changes: the check runs on a small Linux runner so that other
+  # skips their Rust steps. These two jobs test it instead, and only when it, the
+  # crate it shares with larp.exe (crates/larp-archives), the table
+  # and texts it takes from LARP or this file changes: the check runs on a small Linux runner so that other
   # pull requests do not take a Windows runner for it.
   launcher-changes:
     name: Launcher change check
@@ -364,8 +399,8 @@ jobs:
           if [ -n "$BASE" ]; then
             if ! CHANGED=$(git diff --name-only "$BASE" "$HEAD"); then
               echo "Could not list the changed files: testing the launcher."
-            elif ! grep -qE '^(apps/launcher/|\.github/workflows/ci\.yml$)' <<< "$CHANGED"; then
-              echo "No change under apps/launcher/ or to this workflow: skipping."
+            elif ! grep -qE '^(apps/launcher/|crates/larp-archives/|crates/larp-recommend/|locales/en\.json$|\.github/workflows/ci\.yml$)' <<< "$CHANGED"; then
+              echo "No change to the launcher, to what it uses of LARP or to this workflow: skipping."
               run=false
             fi
           fi
@@ -573,24 +608,28 @@ jobs:
           fi
           mkdir -p "$dir"
           echo "CARGO_TARGET_DIR=$dir" >> "$GITHUB_ENV"
-
-      - name: Cache Cargo dependencies
-        if: steps.filter.outputs.code_changed == 'true'
-        uses: Swatinem/rust-cache@v2
-        with:
-          save-if: ${{ github.event_name == 'push' }}
-          # The build folder is kept on the runner (the step above), so it is
-          # neither uploaded nor downloaded here.
-          cache-targets: false
-          # The runners share one CARGO_HOME: leave its bin folder (rustup,
-          # cargo-xwin) alone, as on the Windows runners.
-          cache-bin: false
+          # No incremental data: the folder is kept, and it would only grow.
+          echo "CARGO_INCREMENTAL=0" >> "$GITHUB_ENV"
 
       - name: Build Windows test binaries
         if: steps.filter.outputs.code_changed == 'true'
         run: |
+          # BEGIN xwin-build-diagnostics
+          set +e
           cargo xwin test --workspace --locked --no-run \
             --target x86_64-pc-windows-msvc --message-format=json > "$RUNNER_TEMP/build.json"
+          cargo_status=$?
+          set -e
+          if [ "$cargo_status" -ne 0 ]; then
+            echo "::group::Cargo compiler errors"
+            token="$(openssl rand -hex 16)"
+            echo "::stop-commands::$token"
+            jq -r 'select(.reason == "compiler-message" and .message.level == "error")
+              | (.message.rendered // .message.message)' "$RUNNER_TEMP/build.json" || true
+            echo "::$token::"
+            echo "::endgroup::"
+            exit "$cargo_status"
+          fi
           jq -r 'select(.reason == "compiler-artifact" and .profile.test and .executable)
             | "\(.manifest_path)\t\(.executable)"' "$RUNNER_TEMP/build.json" > "$RUNNER_TEMP/tests.tsv"
           cat "$RUNNER_TEMP/tests.tsv"
@@ -598,6 +637,7 @@ jobs:
             echo "::error::no test binaries found in the cargo build output"
             exit 1
           fi
+          # END xwin-build-diagnostics
 
       - name: Create a Wine prefix for this job
         if: steps.filter.outputs.code_changed == 'true'
@@ -684,6 +724,22 @@ jobs:
             # Point samples at lod 0.5: lavapipe reads another level than a GPU.
             emit::buffer_tests::gpu::point_samples_on_a_texel_edge_read_the_texel_after_it
           )
+          # Called after a time limit ran out: what the stopped program started
+          # (windows, child processes) must not reach the next binary. `-k` also
+          # fails when no server is left, which is fine: only a request that
+          # hangs is an error.
+          stop_wine() {
+            timeout --kill-after=5s 10s wineserver -k
+            local kill_code=$?
+            if [ "$kill_code" -eq 124 ] || [ "$kill_code" -eq 137 ]; then
+              echo "::error::Wine server shutdown request timed out after $1"
+              exit 1
+            fi
+            if ! timeout --kill-after=5s 60s wineserver -w; then
+              echo "::error::Wine server did not stop within 60 seconds after $1"
+              exit 1
+            fi
+          }
           while IFS=$'\t' read -r manifest exe; do
             name="$(basename "$exe")"
             log="$RUNNER_TEMP/$name.log"
@@ -705,9 +761,32 @@ jobs:
               device=(VK_LOADER_DRIVERS_DISABLE='*')
               args=()
             fi
+            # The slowest binary takes a few minutes. One that hangs is stopped
+            # here (exit 124 or 137) and its unfinished tests are named, instead
+            # of holding the runner until the job's own limit, which shows no log.
             (cd "$(dirname "$manifest")" &&
-              env "${device[@]}" "${required[@]}" CARGO_MANIFEST_DIR="$PWD" wine "$exe" "${args[@]}") > "$log" 2>&1
+              env "${device[@]}" "${required[@]}" CARGO_MANIFEST_DIR="$PWD" \
+                timeout --kill-after=30s 15m wine "$exe" "${args[@]}") > "$log" 2>&1
             code=$?
+            if [ "$code" -eq 124 ] || [ "$code" -eq 137 ]; then
+              stop_wine "a timed-out test binary"
+              timeout --kill-after=30s 2m wine "$exe" --list --format terse "${args[@]}" > "$RUNNER_TEMP/all-tests.raw" 2> /dev/null
+              list_code=$?
+              if [ "$list_code" -eq 124 ] || [ "$list_code" -eq 137 ]; then
+                stop_wine "a timed-out test listing"
+              fi
+              {
+                if [ "$list_code" -eq 0 ]; then
+                  echo "Stopped after 15 minutes. Tests without a result:"
+                  tr -d '\r' < "$RUNNER_TEMP/all-tests.raw" | sed -n 's/: test$//p' | sort > "$RUNNER_TEMP/all-tests"
+                  tr -d '\r' < "$log" | sed -n 's/ - should panic \.\.\. / ... /; s/^test \(.*\) \.\.\. .*/\1/p' |
+                    sort | comm -23 "$RUNNER_TEMP/all-tests" - | sed 's/^/  /'
+                else
+                  echo "Stopped after 15 minutes. The tests could not be listed (exit $list_code), so the unfinished ones are not named."
+                fi
+              } > "$log.unfinished"
+              cat "$log.unfinished" >> "$log"
+            fi
             # A test binary's output is untrusted text: stop workflow-command
             # processing while it is replayed (the token is unguessable).
             token="$(openssl rand -hex 16)"
@@ -732,8 +811,13 @@ jobs:
               helper_log="$RUNNER_TEMP/$name-rt-helper.log"
               echo "::group::$name (RT helper on lavapipe)"
               (cd "$(dirname "$manifest")" &&
-                env REQUIRE_RT_HELPER_GPU_TEST=1 CARGO_MANIFEST_DIR="$PWD" wine "$exe" --exact rt::helper_shader_gpu_tests::rt_helper_shaders_dispatch_and_read_back_on_gpu) > "$helper_log" 2>&1
+                env REQUIRE_RT_HELPER_GPU_TEST=1 CARGO_MANIFEST_DIR="$PWD" \
+                  timeout --kill-after=30s 15m wine "$exe" --exact rt::helper_shader_gpu_tests::rt_helper_shaders_dispatch_and_read_back_on_gpu) > "$helper_log" 2>&1
               helper_code=$?
+              if [ "$helper_code" -eq 124 ] || [ "$helper_code" -eq 137 ]; then
+                stop_wine "the RT helper test"
+                echo "Stopped after 15 minutes; RT helper test did not produce a result." >> "$helper_log"
+              fi
               token="$(openssl rand -hex 16)"
               echo "::stop-commands::$token"
               cat "$helper_log"

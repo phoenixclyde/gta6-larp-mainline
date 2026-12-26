@@ -36,12 +36,12 @@ Press `Alt + Enter` in-game to toggle borderless fullscreen. To start that way e
 ---
 
 ### 5. Do I still need NVIDIA Profile Inspector? Why did Profile Inspector not stop my crashes?
-- **With LarpCity's `larp.exe`:** **No** — just run `& "C:\path\to\Larp\bin\larp.exe" nv-profile --mb 2048` (or `1024` on 8 GB GPUs) once from an **Administrator PowerShell**.
+- **With LarpCity's `larp.exe`:** **No** — just run `& "C:\path\to\Larp\bin\larp.exe" nv-profile --mb 2048` (or `1024` on cards with 10 GB or less) once from an **Administrator PowerShell**.
 - **Why manual Profile Inspector failed for many people:** Early guides copied from older builds told users to add `victory.exe` in step 10 instead of **`larp.exe`**! Because the executable is named **`larp.exe`**, adding `victory.exe` leaves `larp.exe` at the default 512 MiB heap (our startup `[advisor]` warns you if `larp.exe` is still at 512 MiB).
 - **Manual NVIDIA Profile Inspector steps (if using stock `larp.exe`):**
   1. Open `nvidiaProfileInspector.exe`, click **Create new profile** (sun/star icon), name it `larp`.
   2. Enable the **Show unknown settings** filter icon (top bar) so hidden driver hex keys appear.
-  3. Find **`0x001ABC0F`** and set it to **`0x80000000`** (2 GB, for 12 GB+ GPUs) or **`0x40000000`** (1 GB, for 8–10 GB GPUs).
+  3. Find **`0x001ABC0F`** and set it to **`0x80000000`** (2 GB, for cards with 11 GB or more) or **`0x40000000`** (1 GB, for cards with 10 GB or less).
   4. Click **Add application to current profile** and select **`Larp\bin\larp.exe`** *(NOT `victory.exe`!)*.
   5. Click **Apply changes** (top right).
 - **If an NVIDIA device-removal crash persists after correcting the shader heap:** follow the [D3D12 device-removal diagnostics](troubleshooting-and-crashes.md#2-detailed-fixes-for-common-errors). `LARP_D3D12_DRED=1` records the command list and faulting GPU address. In older logs, `no breadcrumbs (0x887A0004)` means DRED data was unavailable; it is not necessarily the device-removal reason.
@@ -74,6 +74,7 @@ Both work at the same time by default: press a controller button or move the mou
 - **Started from scratch:** The active profile directory is normally `Larp\data\7952987A\` when using the bundled `series-s.cmd` / `series-x.cmd` launchers, which set `LARP_DATA_DIR` to the package's `data` folder. For a custom launcher, check its `LARP_DATA_DIR`; `larp.exe config` prints the effective `data_dir` when run in the same environment. If `LARP_DATA_DIR` is unset, the Windows default is `%LOCALAPPDATA%\larp\data`. Follow the [save migration steps](setup-and-quickstart.md#4-migrating-game-saves-darner--victory--foxhound--larp) to back up the destination and copy both folders without merging save slots.
 - **Crashed on launch after copying:** Do **NOT** copy `settings.ini` or `temp\` from Darner/VIctory — only copy the **`saves`** and **`storage`** folders! If you accidentally copied the other port's `settings.ini`, close the game and move that file from the destination profile to a backup folder.
 - **Check or back up first (offline):** `larp.exe saves locate` finds candidate profiles, `larp.exe saves verify <path>` reports missing `storage`, nested folders and settings contamination (exit code `1` on `FAIL`), and `larp.exe saves backup --root <path>` archives both folders plus a BLAKE3 manifest (close the game first). See **[docs/save-migration.md](save-migration.md)**.
+- **"Save slot(s) hold more than one version" at the top of the picture:** a slot's folder holds a version besides the one the game gets — usually a version of another slot copied into the wrong folder, or a newer version that is unreadable. Nothing is lost: the game gets the newest complete version that belongs to the slot, and the others are left as they are. Press **F10**, go to the **Saves** page, and pick per slot **keep vN** (the version in use) or **use vN** (make the other version this slot's save). If the game has not read or written that slot since it started (say you are still at the title screen, or play another slot), the choice is applied at once and the game's Load menu gets the chosen version; otherwise it is applied at the next start, before the game reads its saves; versions not kept are moved to `Larp\data\7952987A\saves\set-aside\`, never deleted. If the game saves that slot again before the next start, the choice is skipped and the slot is offered again.
 
 ---
 
@@ -85,7 +86,7 @@ If you'd rather not run a prebuilt `.exe`, [build it from source](../README.md#b
 ---
 
 ### 10. Can I control vignette, screen gradients, lens flares and film grain?
-Yes, on game build 1.0.2.1. The **F10** menu has a **Vignette** row (vignette in settings.ini) for darkened corners and edges, and a separate **Screen gradient** row (screen_gradient) for the tinted top, bottom and side gradients. In older settings.ini files without screen_gradient, Screen gradient follows vignette until you set it explicitly. Both change while playing. Experimental **Lens flares** (lens_flares) and **Film grain** (film_grain) have their own rows; the last two are not yet confirmed in game. They are on by default and are set in the menu or settings.ini only (no variable). **Motion blur** has its own rows (motion_blur, motion_blur_limit, motion_blur_scale). There is no switch yet for depth of field or chromatic aberration. The **Untested** option **Lens flare resolution shift** (`lens_flares_screen_res_div_exponent`, values `0`–`4`) is a resolution control, not an on/off switch. For a useful bug report, include the Larp build, GPU/driver, HDR state, frame-generation mode, and a comparison with the row at its default.
+Yes, on game build 1.0.2.1. The **F10** menu has a **Vignette** row (vignette in settings.ini) for darkened corners and edges, and a separate **Screen gradient** row (screen_gradient) for the tinted top, bottom and side gradients. In older settings.ini files without screen_gradient, Screen gradient follows vignette until you set it explicitly. Both change while playing. Experimental **Lens flares** (lens_flares) and **Film grain** (film_grain) have their own rows; the last two are not yet confirmed in game. They are on by default and are set in the menu or settings.ini only (no variable). **Heat haze** (`heat_haze`, or `LARP_HEAT_HAZE`) can be turned off too, after a restart. **Motion blur** has its own rows (motion_blur, motion_blur_limit, motion_blur_scale). **Depth of field** has a variable only, `LARP_DEPTH_OF_FIELD=0` (experimental, after a restart). There is no switch yet for chromatic aberration. The **Untested** option **Lens flare resolution shift** (`lens_flares_screen_res_div_exponent`, values `0`–`4`) is a resolution control, not an on/off switch. For a useful bug report, include the Larp build, GPU/driver, HDR state, frame-generation mode, and a comparison with the row at its default.
 
 ---
 
@@ -114,6 +115,8 @@ Even when `larp` finds its pipeline blobs, NVIDIA's driver can have more work to
 
 On `v1.1.12`, one RTX 5070 Ti user (driver 621.47) kept extra pipelines resident, selected **Unlimited**, and also moved a legacy driver cache file. The next two menu waits took 1 min 45 s and 1 min 6 s as the cache grew. Those timings include cache warming. [Setup and timings from issue #2512](https://github.com/larpcity/larp/issues/2512)
 
+After you move or copy the Larp folder, the driver's cache no longer fits it. larp notices that and gives the driver its pipelines again in the background: the menu shows the count, and you can play meanwhile, with some stutter until it is done. See `LARP_DRIVER_CACHE_FILL` in [Environment variables](environment-variables.md).
+
 ---
 
 ### 15. Why does `larp.exe` connect to the internet (an Akamai address) with frame generation on?
@@ -140,3 +143,35 @@ If F10 is unavailable, you can reset the saved settings from File Explorer.
 3. Launch the same profile again. LarpCity uses defaults for the missing settings files. If an old value returns, check `Larp\options.ini` and any `LARP_*` variables set by your launcher. To undo the reset, close LarpCity and restore the original files, replacing any copies created since the reset.
 
 This does not reset key bindings, which are kept in `controls.ini`. The `loaded custom controls.ini` line in `play.log` shows which file is in use. To reset the keys too, move each loaded file to a distinct backup filename or a separate backup subfolder, and record its original path. Do not put multiple copies with the same name into one backup folder: one can overwrite the other and make it unclear which original path to restore. Restart and recheck the log; if a different fallback `controls.ini` is loaded, back up that copy separately as well. LarpCity uses default bindings only when no readable `controls.ini` candidate remains; see the `LARP_CONTROLS_INI` entry in [Environment Variables](environment-variables.md) for the search order.
+
+---
+
+### 18. My PC switches off or restarts while I play. Is that `larp`?
+A program can't cut the power. When the PC goes dark or restarts without a blue screen or a crash message, a protection in the hardware has almost always acted: the power supply is overloaded, or the processor or the graphics card gets too hot. Demanding games show it first, because they load both at the same time.
+
+1. Lower the **Frame-rate cap** in `F10`, and take out any overclock.
+2. Watch the temperatures while you play, and clean fans and filters.
+3. Lower the graphics card's power limit by 10 to 20 percent in its own tool. If the PC then stays on, the power supply is the likely cause: check its wattage against what the card's maker asks for, and use separate cables for the card's power plugs.
+
+---
+
+### 19. I updated and now it runs worse, or crashes. What about my old settings?
+Your own `Larp\user.env` and `Larp\user.ps1` stay when you update, and so do the switches in them. Advice for an older version can hurt in a newer one: many of those switches are on by default now, and a few turn a protection off. Two examples from players' logs: `LARP_ALLOCATOR_PER_LIST=0` on an Arc B-series card, and a streaming budget of 2048 MB on a card with 16 GB.
+
+Rename both files, for example to `user.env.old`, and play without them. If that helps, put back only the lines you still need, one at a time.
+
+---
+
+### 20. I changed `user.example.env`, but nothing happens!
+The game does not read that file, it is only a sample. Copy it to **`user.env`** in the same folder (beside `options.ini`) and change the copy. The same goes for `user.example.ps1` and `user.ps1`.
+
+---
+
+### 21. Does it matter which disk I use?
+Yes. Put the game, the `Larp` folder and its cache on an **SSD**. `larp` reads and writes thousands of small files with compiled shaders and pipelines. On a hard disk that means a long first start, textures that arrive late, and stops of a second or more while you play, however fast the graphics card is.
+
+---
+
+### 22. Which downloads are official, and where do I report a problem?
+- **Downloads:** the releases on [git.larpcity.xyz](https://git.larpcity.xyz/larpcity/larp/releases). Each release has a `SHA256SUMS.txt` to compare your file with. The window title and `play.log` show the version you are running.
+- **Problems:** post in the bug channel of the [Fluxer community](https://fluxer.gg/AIsq2bg7). Say which version and which graphics card you have, what you did just before, and attach the zip that **Collect logs** in the launcher makes. git.larpcity.xyz is a mirror and takes no reports.

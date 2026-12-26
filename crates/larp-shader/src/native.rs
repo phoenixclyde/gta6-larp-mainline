@@ -69,8 +69,8 @@
 //! 0x12 16-byte blobs (0x10 is the shader hash).
 //! Unknown versions are rejected so a format change shows up as an error.
 
-use crate::ShaderError::{self, Malformed};
 use crate::dxbc::{u32_at, u64_at};
+use crate::ShaderError::{self, Malformed};
 
 const XDAT_OFFSET: usize = 0x18;
 const MAX_XDAT_ENTRIES: usize = 64;
@@ -119,6 +119,10 @@ const VS_OUTPUTS: usize = 0xc8;
 const VS_OUTPUT_COUNT: usize = 0x188;
 const CS_RSRC2: usize = 0x24;
 const CS_THREADS: usize = 0x28;
+/// D3D12's maximum number of threads in one compute thread group.
+const MAX_GROUP_THREADS: u32 = 1024;
+/// D3D12's per-axis limits for a compute thread group.
+const MAX_GROUP_DIMENSIONS: [u32; 3] = [1024, 1024, 64];
 const RECORD_LDS: usize = 0x4c;
 const MS_CLIP_CNTL: usize = 0x194;
 const MS_INFO: usize = 0x448;
@@ -435,7 +439,13 @@ pub fn native_programs(part: &[u8]) -> Result<Vec<NativeProgram>, ShaderError> {
         let offset = u32_at(part, at + 4)?.into();
         let size = u32_at(part, at + 8)?.into();
         let blob = bytes(part, offset, size).ok_or(Malformed("XDAT entry out of bounds"))?;
-        out.extend(programs(&unpack(blob)?)?);
+        let parsed = programs(&unpack(blob)?)?;
+        if out.is_empty() {
+            // Reuse the parser's Vec for the common single-native-blob case.
+            out = parsed;
+        } else {
+            out.extend(parsed);
+        }
     }
     Ok(out)
 }
@@ -586,14 +596,7 @@ fn programs(fssm: &[u8]) -> Result<Vec<NativeProgram>, ShaderError> {
         let io = match stage {
             HwStage::Ps => ps_io(stage_data, code.len())?,
             HwStage::Vs => vs_io(stage_data)?,
-            HwStage::Cs => StageIo::Cs(ComputeIo {
-                rsrc2: u32_at(stage_data, CS_RSRC2)?,
-                threads: [
-                    u32_at(stage_data, CS_THREADS)?,
-                    u32_at(stage_data, CS_THREADS + 4)?,
-                    u32_at(stage_data, CS_THREADS + 8)?,
-                ],
-            }),
+            HwStage::Cs => StageIo::Cs(cs_io(stage_data)?),
             HwStage::Ms => ms_io(stage_data, u32_at(record, RECORD_LDS)?)?,
             _ => StageIo::None,
         };
@@ -618,6 +621,31 @@ fn semantics(data: &[u8], at: usize, size: usize, count_at: usize) -> Result<&[u
     }
     data.get(at..at + size * count as usize)
         .ok_or(Malformed("stage data out of bounds"))
+}
+
+fn cs_io(data: &[u8]) -> Result<ComputeIo, ShaderError> {
+    let rsrc2 = u32_at(data, CS_RSRC2)?;
+    let threads = [
+        u32_at(data, CS_THREADS)?,
+        u32_at(data, CS_THREADS + 4)?,
+        u32_at(data, CS_THREADS + 8)?,
+    ];
+    let total = threads
+        .iter()
+        .try_fold(1u64, |total, &dimension| {
+            total.checked_mul(u64::from(dimension))
+        })
+        .ok_or(Malformed("implausible thread-group size"))?;
+    if total == 0
+        || total > u64::from(MAX_GROUP_THREADS)
+        || threads
+            .iter()
+            .zip(MAX_GROUP_DIMENSIONS)
+            .any(|(&actual, limit)| actual > limit)
+    {
+        return Err(Malformed("implausible thread-group size"));
+    }
+    Ok(ComputeIo { rsrc2, threads })
 }
 
 fn ps_io(data: &[u8], code_len: usize) -> Result<StageIo, ShaderError> {
@@ -724,4 +752,271 @@ fn le32(entry: &[u8], at: usize) -> u32 {
 fn bytes(data: &[u8], offset: u64, len: u64) -> Option<&[u8]> {
     let start = usize::try_from(offset).ok()?;
     data.get(start..start.checked_add(usize::try_from(len).ok()?)?)
+}
+
+#[cfg(test)]
+mod native_allocation_tests {
+    use super::*;
+    use std::alloc::{GlobalAlloc, Layout, System};
+    use std::cell::Cell;
+
+    thread_local! {
+        // Count only the decode on this thread, excluding the fixture and test runner.
+        static REQUESTED: Cell<Option<usize>> = const { Cell::new(None) };
+    }
+
+    fn record(bytes: usize) {
+        let _ = REQUESTED.try_with(|count| {
+            if let Some(total) = count.get() {
+                count.set(Some(total.saturating_add(bytes)));
+            }
+        });
+    }
+
+    struct CountingAllocator;
+
+    #[global_allocator]
+    static ALLOCATOR: CountingAllocator = CountingAllocator;
+
+    // SAFETY: every operation delegates to System with the original pointer and layout.
+    // Recording uses a const-initialized thread-local integer and never allocates.
+    unsafe impl GlobalAlloc for CountingAllocator {
+        unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+            record(layout.size());
+            unsafe { System.alloc(layout) }
+        }
+
+        unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
+            record(layout.size());
+            unsafe { System.alloc_zeroed(layout) }
+        }
+
+        unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
+            record(new_size);
+            unsafe { System.realloc(ptr, layout, new_size) }
+        }
+
+        unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+            unsafe { System.dealloc(ptr, layout) }
+        }
+    }
+
+    fn measure_requested<T>(f: impl FnOnce() -> T) -> (T, usize) {
+        REQUESTED.set(Some(0));
+        let value = f();
+        let bytes = REQUESTED
+            .replace(None)
+            .expect("allocation tracking enabled");
+        (value, bytes)
+    }
+
+    fn put_u32(data: &mut [u8], at: usize, value: u32) {
+        data[at..at + 4].copy_from_slice(&value.to_le_bytes());
+    }
+
+    fn put_u64(data: &mut [u8], at: usize, value: u64) {
+        data[at..at + 8].copy_from_slice(&value.to_le_bytes());
+    }
+
+    // One final stored DEFLATE block, wrapped in a valid zlib header and Adler-32.
+    fn zlib_store(data: &[u8]) -> Vec<u8> {
+        let len = u16::try_from(data.len()).expect("test FSSM fits one stored block");
+        let mut out = Vec::with_capacity(data.len() + 11);
+        out.extend_from_slice(&[0x78, 0x01, 0x01]);
+        out.extend_from_slice(&len.to_le_bytes());
+        out.extend_from_slice(&(!len).to_le_bytes());
+        out.extend_from_slice(data);
+
+        let (mut a, mut b) = (1u32, 0u32);
+        for &byte in data {
+            a = (a + u32::from(byte)) % 65_521;
+            b = (b + a) % 65_521;
+        }
+        out.extend_from_slice(&((b << 16) | a).to_be_bytes());
+        out
+    }
+
+    fn native_part() -> Vec<u8> {
+        // FSSM slot table ends at 0x68; put one compute record immediately after it.
+        let record_start = 0x68usize;
+        let code = [0xAA, 0xBB, 0xCC, 0xDD];
+        let code_offset = record_start + RECORD_SIZE as usize + CS_THREADS + 12;
+        let mut payload = vec![0; code_offset + code.len()];
+
+        put_u64(&mut payload, 0, GRAPHICS_SLOT_COUNT);
+        for (_, at) in SLOTS {
+            put_u64(&mut payload, at, ABSENT);
+        }
+        let cs_slot = SLOTS
+            .iter()
+            .copied()
+            .find(|(stage, _)| *stage == HwStage::Cs)
+            .expect("compute slot")
+            .1;
+        put_u64(&mut payload, cs_slot, record_start as u64);
+        put_u64(&mut payload, record_start, code_offset as u64);
+        put_u64(&mut payload, record_start + 8, code.len() as u64);
+        // One thread per group: the reader refuses a group of none.
+        let threads = record_start + RECORD_SIZE as usize + CS_THREADS;
+        for axis in 0..3 {
+            put_u32(&mut payload, threads + 4 * axis, 1);
+        }
+        payload[code_offset..code_offset + code.len()].copy_from_slice(&code);
+
+        let mut fssm = vec![0; FSSM_HEADER + payload.len()];
+        fssm[..4].copy_from_slice(b"FSSM");
+        put_u32(&mut fssm, 4, FSSM_VERSION);
+        put_u64(&mut fssm, 8, payload.len() as u64);
+        fssm[FSSM_HEADER..].copy_from_slice(&payload);
+
+        let stream = zlib_store(&fssm);
+        let mut blob = vec![0; XBCH_HEADER + stream.len()];
+        blob[..4].copy_from_slice(b"XBCH");
+        put_u32(&mut blob, 4, XBCH_VERSION);
+        put_u64(&mut blob, 8, stream.len() as u64);
+        put_u64(&mut blob, 16, fssm.len() as u64);
+        blob[XBCH_HEADER..].copy_from_slice(&stream);
+
+        let entry_offset = 0x30u32;
+        let mut part = vec![0; entry_offset as usize + blob.len()];
+        part[XDAT_OFFSET..XDAT_OFFSET + 4].copy_from_slice(b"XDAT");
+        put_u32(&mut part, XDAT_OFFSET + 4, 1);
+        let entry = XDAT_OFFSET + 12;
+        put_u32(&mut part, entry, KIND_NATIVE);
+        put_u32(&mut part, entry + 4, entry_offset);
+        put_u32(&mut part, entry + 8, blob.len() as u32);
+        part[entry_offset as usize..].copy_from_slice(&blob);
+        part
+    }
+
+    fn native_part_with_two_blobs() -> Vec<u8> {
+        let single = native_part();
+        let blob = &single[0x30..];
+        let entry_offset = 0x3Cusize;
+        let mut part = vec![0; entry_offset + 2 * blob.len()];
+        part[XDAT_OFFSET..XDAT_OFFSET + 4].copy_from_slice(b"XDAT");
+        put_u32(&mut part, XDAT_OFFSET + 4, 2);
+
+        for i in 0..2 {
+            let entry = XDAT_OFFSET + 12 + 12 * i;
+            let blob_offset = entry_offset + i * blob.len();
+            put_u32(&mut part, entry, KIND_NATIVE);
+            put_u32(&mut part, entry + 4, blob_offset as u32);
+            put_u32(&mut part, entry + 8, blob.len() as u32);
+            part[blob_offset..blob_offset + blob.len()].copy_from_slice(blob);
+        }
+        part
+    }
+
+    // Models the former out.extend(programs(...)) implementation for comparison.
+    fn legacy_native_programs(part: &[u8]) -> Result<Vec<NativeProgram>, ShaderError> {
+        let _zone = larp_tracy::zone!("shader: decode");
+        if part.get(XDAT_OFFSET..XDAT_OFFSET + 4) != Some(b"XDAT") {
+            return Ok(Vec::new());
+        }
+        let count = u32_at(part, XDAT_OFFSET + 4)? as usize;
+        if count > MAX_XDAT_ENTRIES {
+            return Err(Malformed("implausible XDAT entry count"));
+        }
+        let mut out = Vec::new();
+        for i in 0..count {
+            let at = XDAT_OFFSET + 12 + 12 * i;
+            if u32_at(part, at)? != KIND_NATIVE {
+                continue;
+            }
+            let offset = u32_at(part, at + 4)?.into();
+            let size = u32_at(part, at + 8)?.into();
+            let blob = bytes(part, offset, size).ok_or(Malformed("XDAT entry out of bounds"))?;
+            out.extend(programs(&unpack(blob)?)?);
+        }
+        Ok(out)
+    }
+
+    #[test]
+    fn native_programs_reuses_first_parsed_vec_allocation() {
+        const SAMPLES: usize = 32;
+        let part = native_part();
+
+        assert_eq!(
+            native_programs(&part).unwrap(),
+            legacy_native_programs(&part).unwrap()
+        );
+
+        let (_, legacy_bytes) = measure_requested(|| {
+            for _ in 0..SAMPLES {
+                drop(legacy_native_programs(&part).unwrap());
+            }
+        });
+        let (_, actual_bytes) = measure_requested(|| {
+            for _ in 0..SAMPLES {
+                drop(native_programs(&part).unwrap());
+            }
+        });
+
+        let legacy_per_decode = legacy_bytes / SAMPLES;
+        let actual_per_decode = actual_bytes / SAMPLES;
+        let saved_per_decode = legacy_per_decode.saturating_sub(actual_per_decode);
+        println!(
+            "{SAMPLES} native FSSM decodes: legacy {legacy_per_decode} B/decode, optimized {actual_per_decode} B/decode, saved {saved_per_decode} B/decode"
+        );
+        assert!(actual_per_decode < legacy_per_decode);
+    }
+
+    #[test]
+    fn native_programs_appends_later_native_blobs() {
+        let part = native_part_with_two_blobs();
+        let legacy = legacy_native_programs(&part).unwrap();
+        let actual = native_programs(&part).unwrap();
+
+        assert_eq!(actual, legacy);
+        assert_eq!(actual.len(), 2);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{CS_THREADS, Malformed, cs_io};
+
+    fn cs_data(threads: [u32; 3]) -> Vec<u8> {
+        let mut data = vec![0; CS_THREADS + 12];
+        for (index, dimension) in threads.into_iter().enumerate() {
+            let at = CS_THREADS + index * 4;
+            data[at..at + 4].copy_from_slice(&dimension.to_le_bytes());
+        }
+        data
+    }
+
+    #[test]
+    fn accepts_the_d3d12_group_limit() {
+        for threads in [[1024, 1, 1], [32, 32, 1], [16, 8, 8], [1, 1, 64]] {
+            assert_eq!(cs_io(&cs_data(threads)).unwrap().threads, threads);
+        }
+    }
+
+    #[test]
+    fn rejects_groups_over_the_d3d12_limit() {
+        for threads in [[1025, 1, 1], [32, 32, 2], [1024, 2, 1], [1, 1, 65]] {
+            assert!(matches!(
+                cs_io(&cs_data(threads)),
+                Err(Malformed("implausible thread-group size"))
+            ));
+        }
+    }
+
+    #[test]
+    fn rejects_zero_thread_dimensions() {
+        assert!(matches!(
+            cs_io(&cs_data([1, 0, 1])),
+            Err(Malformed("implausible thread-group size"))
+        ));
+    }
+
+    #[test]
+    fn rejects_overflowing_thread_group_products() {
+        // This product is 2^64 + 4; unchecked u64 multiplication would wrap to 4.
+        assert!(matches!(
+            cs_io(&cs_data([2_761_311_370, 3_340_214_413, 2])),
+            Err(Malformed("implausible thread-group size"))
+        ));
+    }
 }

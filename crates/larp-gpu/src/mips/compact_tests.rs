@@ -30,6 +30,8 @@ fn shown(hosted: &Arc<Hosted>, name: Option<Name>) -> Record {
         target: 0,
         changes: VecDeque::new(),
         next_change: 0,
+        short: false,
+        again_failed: 0,
         cpu_slices: BTreeMap::new(),
         cpu_image: None,
         loaded: None,
@@ -57,7 +59,7 @@ fn name(index: u32) -> Name {
 
 /// The store has `hosted` under `name`, with `users`.
 fn stored(m: &mut Mips, name: Name, hosted: &Arc<Hosted>, users: u32) {
-    m.store.by_name.insert(name, Stored { hosted: hosted.clone(), key: KEY, users, since: 0, bytes: 0, hashes: None });
+    m.store.by_name.insert(name, Stored { hosted: hosted.clone(), key: KEY, users, since: 0, bytes: 0, seen: 0, hashes: None });
 }
 
 fn handles(m: &Mips, sparse: &[u64]) -> Vec<Vec<u64>> {
@@ -101,6 +103,9 @@ fn a_texture_with_a_user_that_does_not_show_it_stays() {
         found: false,
         found_hashes: None,
         hashes: Hashes::new(),
+        lost: false,
+        again: false,
+        base_refused: false,
     });
     assert!(handles(&m, &[10]).is_empty());
 }

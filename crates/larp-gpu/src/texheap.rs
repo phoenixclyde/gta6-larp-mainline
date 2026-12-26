@@ -59,7 +59,10 @@ use std::ffi::c_void;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use windows::Win32::Graphics::Direct3D12::{D3D12_RESOURCE_DESC, D3D12_RESOURCE_STATES, ID3D12Resource};
+use windows::Win32::Graphics::Direct3D12::{
+    D3D12_RESOURCE_DESC, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATES, ID3D12Device,
+    ID3D12Resource,
+};
 use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory2, DXGI_CREATE_FACTORY_FLAGS, IDXGIAdapter, IDXGIFactory4};
 use windows::core::{HRESULT, Interface};
 
@@ -75,6 +78,10 @@ unsafe extern "C" {
         bytes: *mut u64,
         how: *mut u32,
         saved: *mut u64,
+        warmed_heaps: *mut *mut c_void,
+        warmed_pools: *mut u32,
+        warmed_gens: *mut u64,
+        warmed_count: *mut u32,
     ) -> HRESULT;
     fn larp_d3d12ma_bytes(heaps: *mut c_void, all: *mut u64, taken: *mut u64);
     fn larp_d3d12ma_blocks(heaps: *mut c_void, count: *mut u64, bytes: *mut u64, spare: *mut u64);
@@ -97,13 +104,27 @@ unsafe extern "C" {
     ) -> HRESULT;
     fn larp_d3d12ma_attach(piece: *mut c_void, texture: *mut c_void) -> HRESULT;
     fn larp_d3d12ma_let_go(piece: *mut c_void);
-    fn larp_d3d12ma_location(texture: *mut c_void, heap: *mut u64, bytes: *mut u64) -> *mut c_void;
+    fn larp_d3d12ma_location(
+        texture: *mut c_void,
+        heap: *mut u64,
+        bytes: *mut u64,
+        pool: *mut u32,
+        generation: *mut u64,
+    ) -> *mut c_void;
     fn larp_d3d12ma_leaving(piece: *mut c_void) -> i32;
     fn larp_d3d12ma_state(heaps: *mut c_void, state: *mut u64);
     fn larp_d3d12ma_sparse(
         heaps: *mut c_void, pool: u32, revision: u64, most: u64,
         pairs: *mut u64, capacity: u64, count: *mut u64,
     ) -> i32;
+    fn larp_d3d12ma_sparse_live(
+        heaps: *mut c_void, pool: u32, revision: u64, most: u64,
+        triples: *mut u64, capacity: u64, count: *mut u64,
+    ) -> i32;
+    fn larp_d3d12ma_relocate_texture(
+        heaps: *mut c_void, device: *mut c_void, asked: *const D3D12_RESOURCE_DESC,
+        state: D3D12_RESOURCE_STATES, texture: *mut *mut c_void, bytes: *mut u64,
+    ) -> HRESULT;
     fn larp_d3d12ma_drain(heaps: *mut c_void, pool: u32, heap: u64, taken: u64) -> i32;
     // Texture consolidation (`crate::mips` `compact`), adapted from Darner bfa34126db (GPL-3.0).
     fn larp_d3d12ma_heap_of(heaps: *mut c_void, texture: *mut c_void) -> u64;
@@ -123,6 +144,45 @@ unsafe extern "C" {
         texture: *mut *mut c_void,
         bytes: *mut u64,
     ) -> HRESULT;
+    fn larp_d3d12ma_undrain(heaps: *mut c_void, pool: u32, heap: u64) -> i32;
+    fn larp_d3d12ma_is_draining(heaps: *mut c_void, pool: u32, heap: u64) -> i32;
+    fn larp_d3d12ma_take_warmed_piece(
+        piece: *mut c_void,
+        heap: *mut *mut c_void,
+        pool: *mut u32,
+        generation: *mut u64,
+    ) -> i32;
+    fn larp_d3d12ma_residency_blocks(
+        heaps: *mut c_void,
+        pool: u32,
+        rows: *mut u64,
+        capacity: u64,
+        count: *mut u64,
+    ) -> i32;
+    fn larp_d3d12ma_mark_cold(
+        heaps: *mut c_void,
+        pool: u32,
+        heap: u64,
+        generation: u64,
+        expected_taken: u64,
+        out_heap: *mut *mut c_void,
+    ) -> i32;
+    fn larp_d3d12ma_mark_warm(
+        heaps: *mut c_void,
+        pool: u32,
+        heap: u64,
+        generation: u64,
+        out_heap: *mut *mut c_void,
+    ) -> i32;
+    fn larp_d3d12ma_warm_all(
+        heaps: *mut c_void,
+        pool: u32,
+        out_heaps: *mut *mut c_void,
+        out_gens: *mut u64,
+        capacity: u64,
+        count: *mut u64,
+    );
+    fn larp_d3d12ma_is_cold(heaps: *mut c_void, pool: u32, generation: u64) -> i32;
 }
 
 /// The size of a heap of the pools' on a card of 10 GiB or more: textures of
@@ -178,27 +238,36 @@ pub(crate) struct Placement {
     piece: windows::core::IUnknown,
     heap: u64,
     bytes: u64,
+    pool: u32,
+    generation: u64,
 }
 
 impl Placement {
     /// A reference-counted test piece for drop tests only. Never pass it to the allocator.
     #[cfg(test)]
     pub(crate) fn test_piece(piece: windows::core::IUnknown) -> Self {
-        Self { piece, heap: 0, bytes: 0 }
+        Self { piece, heap: 0, bytes: 0, pool: 0, generation: 0 }
+    }
+
+    /// A reference-counted test piece with synthetic heap accounting metadata.
+    /// Never pass it to the allocator.
+    #[cfg(test)]
+    pub(crate) fn test_placed(piece: windows::core::IUnknown, heap: u64, bytes: u64, pool: u32) -> Self {
+        Self { piece, heap, bytes, pool, generation: 1 }
     }
 
     /// Takes a reference to the private piece of a newly made mip.
     pub(crate) fn of(texture: &ID3D12Resource) -> Option<Self> {
-        let (mut heap, mut bytes) = (0, 0);
+        let (mut heap, mut bytes, mut pool, mut generation) = (0u64, 0u64, 0u32, 0u64);
         // SAFETY: the live placed texture owns PIECE. GetPrivateData adds a
-        // reference for us, and the shim writes the heap id and allocation size.
-        let piece = unsafe { larp_d3d12ma_location(texture.as_raw(), &mut heap, &mut bytes) };
+        // reference for us, and the shim writes the heap id, size, pool, and generation.
+        let piece = unsafe { larp_d3d12ma_location(texture.as_raw(), &mut heap, &mut bytes, &mut pool, &mut generation) };
         if piece.is_null() {
             crate::cardmem::Refusal::Driver.record(1);
             return None;
         }
         // SAFETY: the shim returns one owned reference to an IUnknown allocation.
-        Some(Self { piece: unsafe { windows::core::IUnknown::from_raw(piece) }, heap, bytes })
+        Some(Self { piece: unsafe { windows::core::IUnknown::from_raw(piece) }, heap, bytes, pool, generation })
     }
 
     /// Numeric identity for matching a heap snapshot. Zero means unavailable.
@@ -209,6 +278,16 @@ impl Placement {
     /// Bytes occupied by this allocation in the pool's heap snapshot.
     pub(crate) fn bytes(&self) -> u64 {
         self.bytes
+    }
+
+    /// Pool index (`0` or `2` for streaming textures).
+    pub(crate) fn pool(&self) -> u32 {
+        self.pool
+    }
+
+    /// Monotonic block generation preventing ABA on heap pointer reuse.
+    pub(crate) fn generation(&self) -> u64 {
+        self.generation
     }
 
     /// Credits a pooled piece exactly until Free, including any lingering owners.
@@ -280,6 +359,24 @@ pub(crate) fn sweep_bytes() -> Option<[u64; 2]> {
     Some(totals)
 }
 
+/// The bytes of every heap on the card, those of one texture included, and of
+/// them those taken by pieces that are not on their way out ([`sweep_bytes`]).
+/// `None` before the first texture.
+pub(crate) fn held_bytes() -> Option<[u64; 2]> {
+    let [pools, taken] = sweep_bytes()?;
+    let [heaps, _] = bytes()?;
+    Some([heaps, taken + heaps.saturating_sub(pools)])
+}
+
+/// The bytes of the textures placed since the start ([`placed_bytes`]).
+static PLACED_BYTES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// The bytes of all textures placed in a heap since the start, whether they are
+/// still there or not.
+pub(crate) fn placed_bytes() -> u64 {
+    PLACED_BYTES.load(Ordering::Relaxed)
+}
+
 /// Use still owed by a pool after the pieces waiting for retirement return.
 pub(crate) fn sweep_taken(taken: u64, pending: u64) -> u64 {
     taken.saturating_sub(pending)
@@ -335,6 +432,284 @@ pub(crate) fn drain(b: Block) -> bool {
     unsafe { larp_d3d12ma_drain(allocator.0, b.pool as u32, b.heap, b.taken) != 0 }
 }
 
+/// A nonempty non-draining texture heap with its occupied and already-retiring bytes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct LiveBlock {
+    pub(crate) pool: usize,
+    pub(crate) heap: u64,
+    pub(crate) taken: u64,
+    pub(crate) retiring: u64,
+}
+
+impl LiveBlock {
+    pub(crate) fn as_block(self) -> Block {
+        Block { pool: self.pool, heap: self.heap, taken: self.taken }
+    }
+}
+
+/// Scans pools 0 and 2 for non-draining blocks with occupancy <= `most` per-mille,
+/// returning `(blocks, draining_bytes)`. Does not invoke D3D12 driver calls.
+pub(crate) fn sparse_live(most: u64) -> Option<(Vec<LiveBlock>, u64)> {
+    let allocator = ALLOCATOR.get()?;
+    let state = pool_state(allocator);
+    let mut draining = 0u64;
+    let mut out = Vec::new();
+    for i in [0, 2] {
+        let [revision, _, marked, capacity, _] = state[i];
+        draining += marked;
+        let Ok(cap) = usize::try_from(capacity) else { continue };
+        if cap == 0 {
+            continue;
+        }
+        let mut triples = vec![[0u64; 3]; cap];
+        let mut count = 0u64;
+        // SAFETY: three u64s per block, bounded by `capacity`.
+        let ok = unsafe {
+            larp_d3d12ma_sparse_live(
+                allocator.0, i as u32, revision, most, triples.as_mut_ptr().cast(), capacity, &mut count,
+            )
+        };
+        if ok == 0 {
+            continue;
+        }
+        let n = usize::try_from(count).unwrap_or(0).min(cap);
+        for &[heap, taken, retiring] in &triples[..n] {
+            out.push(LiveBlock { pool: i, heap, taken, retiring });
+        }
+    }
+    Some((out, draining.saturating_mul(block())))
+}
+
+/// Places a relocated streaming texture into existing free space of a non-draining
+/// block (`ALLOCATION_FLAG_NEVER_ALLOCATE` + skip draining blocks). Never creates a
+/// new heap. Must be called outside `MIPS` / `OPS` / `REGISTRY` locks.
+pub(crate) fn relocate_texture(
+    device: &ID3D12Device,
+    desc: &D3D12_RESOURCE_DESC,
+) -> Option<(ID3D12Resource, u64)> {
+    let allocator = ALLOCATOR.get()?;
+    let mut raw: *mut c_void = std::ptr::null_mut();
+    let mut bytes = 0u64;
+    // SAFETY: live device and allocator; shim writes a fresh COM resource ref on S_OK.
+    let hr = unsafe {
+        larp_d3d12ma_relocate_texture(
+            allocator.0,
+            device.as_raw(),
+            desc,
+            D3D12_RESOURCE_STATE_COPY_DEST,
+            &mut raw,
+            &mut bytes,
+        )
+    };
+    if hr.is_err() || raw.is_null() {
+        return None;
+    }
+    // SAFETY: shim returned one owned ID3D12Resource reference.
+    let tex = unsafe { ID3D12Resource::from_raw(raw) };
+    crate::cardmem::add(crate::cardmem::PLACED, 1);
+    crate::made::at("texture placed in a heap", bytes);
+    Some((tex, bytes))
+}
+
+/// Clears an explicit drain mark on `heap` when live compaction aborts before
+/// emptying it, so `maintenance.rs` does not count it as permanently draining.
+pub(crate) fn undrain(pool: usize, heap: u64) -> bool {
+    let Some(allocator) = ALLOCATOR.get() else {
+        return false;
+    };
+    let Ok(pool) = u32::try_from(pool) else {
+        return false;
+    };
+    // SAFETY: live allocator; read/write under D3D12MA pool lock only.
+    unsafe { larp_d3d12ma_undrain(allocator.0, pool, heap) != 0 }
+}
+
+/// Reports whether `heap` still holds its explicit drain mark.
+/// Returns `false` if a last-resort normal placement cleared the mark or the block retired.
+pub(crate) fn is_draining(pool: usize, heap: u64) -> bool {
+    let Some(allocator) = ALLOCATOR.get() else {
+        return false;
+    };
+    let Ok(pool) = u32::try_from(pool) else {
+        return false;
+    };
+    // SAFETY: live allocator; read-only check under D3D12MA pool read lock.
+    unsafe { larp_d3d12ma_is_draining(allocator.0, pool, heap) != 0 }
+}
+
+/// Snapshot of a texture heap block for cold-residency decisions (pools 0 and 2).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct ResidencyBlock {
+    pub(crate) pool: u32,
+    pub(crate) heap: u64,
+    pub(crate) generation: u64,
+    pub(crate) bytes: u64,
+    pub(crate) taken: u64,
+    pub(crate) retiring: u64,
+    pub(crate) draining: bool,
+    pub(crate) cold: bool,
+}
+
+/// A deferred WDDM residency priority change for a texture heap, applied
+/// strictly outside `MIPS` and `BlockVector::m_Mutex`.
+pub(crate) struct ResidencyOp {
+    pub(crate) pool: u32,
+    pub(crate) generation: u64,
+    pub(crate) heap: windows::Win32::Graphics::Direct3D12::ID3D12Heap,
+    pub(crate) want_cold: bool,
+}
+
+/// Serializes `SetResidencyPriority` calls for cold/warm transitions so an
+/// older `Low` demotion can never overwrite a newer `Normal` restoration.
+/// Lock order: `RESIDENCY_APPLY` -> short read lock `BlockVector::m_Mutex`;
+/// never acquired under `MIPS` or `BlockVector::m_Mutex`.
+static RESIDENCY_APPLY: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// Snapshots all blocks (including empty blocks) in streaming texture pools 0 and 2.
+pub(crate) fn residency_blocks() -> Vec<ResidencyBlock> {
+    let Some(allocator) = ALLOCATOR.get() else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    let mut buf = Vec::<u64>::new();
+    for pool in [0u32, 2u32] {
+        let mut cap = 64usize;
+        loop {
+            buf.resize(cap * 6, 0);
+            let mut count = 0u64;
+            // SAFETY: allocator is live; `buf` holds `cap * 6` u64s.
+            let ok = unsafe {
+                larp_d3d12ma_residency_blocks(allocator.0, pool, buf.as_mut_ptr(), cap as u64, &mut count) != 0
+            };
+            if ok {
+                for row in buf[..(count as usize) * 6].chunks_exact(6) {
+                    out.push(ResidencyBlock {
+                        pool,
+                        heap: row[0],
+                        generation: row[1],
+                        bytes: row[2],
+                        taken: row[3],
+                        retiring: row[4],
+                        draining: row[5] & 1 != 0,
+                        cold: row[5] & 2 != 0,
+                    });
+                }
+                break;
+            }
+            if cap >= 4096 {
+                break;
+            }
+            cap *= 2;
+        }
+    }
+    out
+}
+
+/// Marks a block cold under its pool's lock (no D3D12 calls under lock) and
+/// returns an owning `ResidencyOp` to apply outside `MIPS`.
+pub(crate) fn mark_cold(pool: u32, heap: u64, generation: u64, expected_taken: u64) -> Option<ResidencyOp> {
+    let allocator = ALLOCATOR.get()?;
+    let mut out_heap = std::ptr::null_mut();
+    // SAFETY: allocator is live; on TRUE `out_heap` holds one AddRef'd ID3D12Heap.
+    let ok = unsafe {
+        larp_d3d12ma_mark_cold(allocator.0, pool, heap, generation, expected_taken, &mut out_heap) != 0
+    };
+    if !ok || out_heap.is_null() {
+        return None;
+    }
+    // SAFETY: owned COM reference returned by `LarpMarkCold`.
+    let heap_obj = unsafe { windows::Win32::Graphics::Direct3D12::ID3D12Heap::from_raw(out_heap) };
+    Some(ResidencyOp { pool, generation, heap: heap_obj, want_cold: true })
+}
+
+/// Marks a cold block warm under its pool's lock (no D3D12 calls under lock)
+/// and returns an owning `ResidencyOp` to apply outside `MIPS`.
+pub(crate) fn mark_warm(pool: u32, heap: u64, generation: u64) -> Option<ResidencyOp> {
+    let allocator = ALLOCATOR.get()?;
+    let mut out_heap = std::ptr::null_mut();
+    // SAFETY: allocator is live; on TRUE `out_heap` holds one AddRef'd ID3D12Heap.
+    let ok = unsafe { larp_d3d12ma_mark_warm(allocator.0, pool, heap, generation, &mut out_heap) != 0 };
+    if !ok || out_heap.is_null() {
+        return None;
+    }
+    // SAFETY: owned COM reference returned by `LarpMarkWarm`.
+    let heap_obj = unsafe { windows::Win32::Graphics::Direct3D12::ID3D12Heap::from_raw(out_heap) };
+    Some(ResidencyOp { pool, generation, heap: heap_obj, want_cold: false })
+}
+
+/// Marks all cold blocks in pools 0 and 2 warm under their locks and returns
+/// owning `ResidencyOp`s to restore `NORMAL` outside `MIPS`.
+pub(crate) fn warm_all() -> Vec<ResidencyOp> {
+    let Some(allocator) = ALLOCATOR.get() else {
+        return Vec::new();
+    };
+    let mut ops = Vec::new();
+    let mut heaps = vec![std::ptr::null_mut(); 128];
+    let mut gens = vec![0u64; 128];
+    for pool in [0u32, 2u32] {
+        loop {
+            let mut count = 0u64;
+            // SAFETY: allocator is live; `heaps` and `gens` have length 128.
+            unsafe {
+                larp_d3d12ma_warm_all(
+                    allocator.0,
+                    pool,
+                    heaps.as_mut_ptr(),
+                    gens.as_mut_ptr(),
+                    heaps.len() as u64,
+                    &mut count,
+                );
+            }
+            let n = count as usize;
+            for i in 0..n {
+                if !heaps[i].is_null() {
+                    // SAFETY: owned COM reference returned by `LarpWarmAll`.
+                    let heap_obj = unsafe { windows::Win32::Graphics::Direct3D12::ID3D12Heap::from_raw(heaps[i]) };
+                    ops.push(ResidencyOp { pool, generation: gens[i], heap: heap_obj, want_cold: false });
+                }
+            }
+            if n < heaps.len() {
+                break;
+            }
+        }
+    }
+    ops
+}
+
+fn should_apply_residency(current_state: i32, want_cold: bool) -> bool {
+    (current_state == 1 && want_cold) || (current_state == 0 && !want_cold)
+}
+
+/// Device captured once when the texture heap allocator is created, used for
+/// out-of-lock `SetResidencyPriority` updates.
+static RESIDENCY_DEVICE: OnceLock<windows::Win32::Graphics::Direct3D12::ID3D12Device> = OnceLock::new();
+
+/// Applies queued cold/warm residency transitions strictly outside `MIPS` and
+/// `BlockVector::m_Mutex`. Re-checks current block state under `RESIDENCY_APPLY`
+/// so stale transitions (or deleted blocks) are skipped without races.
+pub(crate) fn apply_residency_batch(ops: Vec<ResidencyOp>) {
+    if ops.is_empty() || !crate::residency::cold_heaps() {
+        return;
+    }
+    let (Some(allocator), Some(device)) = (ALLOCATOR.get(), RESIDENCY_DEVICE.get()) else {
+        return;
+    };
+    let _guard = RESIDENCY_APPLY.lock().unwrap_or_else(|e| e.into_inner());
+    for op in ops {
+        // SAFETY: allocator is live; short read lock in `LarpIsCold`.
+        let state = unsafe { larp_d3d12ma_is_cold(allocator.0, op.pool, op.generation) };
+        if !should_apply_residency(state, op.want_cold) {
+            continue;
+        }
+        let priority = if op.want_cold {
+            crate::residency::Priority::Low
+        } else {
+            crate::residency::Priority::Normal
+        };
+        crate::residency::set_heap(device, &op.heap, priority);
+    }
+}
+
 /// The allocator and its pools (the shim's `Heaps`), kept for the run.
 struct Allocator(*mut c_void);
 // SAFETY: D3D12 Memory Allocator's allocator is made for use from any
@@ -360,7 +735,7 @@ fn retry_delay_ms(failures: u32) -> u64 {
 
 /// Whether a make may be tried at now_ms, the last failure at last_fail_ms
 /// (0: never failed).
-fn retry_due(last_fail_ms: u64, failures: u32, now_ms: u64) -> bool {
+pub(crate) fn retry_due(last_fail_ms: u64, failures: u32, now_ms: u64) -> bool {
     last_fail_ms == 0 || now_ms.saturating_sub(last_fail_ms) >= retry_delay_ms(failures)
 }
 
@@ -506,6 +881,7 @@ fn make_allocator(host: &crate::host::Host) -> Option<Allocator> {
             if fit {
                 tracing::info!("placed textures: each goes into the smallest free space (LARP_TEXHEAP_FIT)");
             }
+            let _ = RESIDENCY_DEVICE.set(host.device.clone());
             Ok(Allocator(allocator))
         })()
     };
@@ -542,6 +918,10 @@ pub(crate) fn texture(
     let allocator = allocator(host)?;
     let mut texture = std::ptr::null_mut();
     let (mut bytes, mut how, mut saved) = (0u64, 0u32, 0u64);
+    let mut warmed_heaps = [std::ptr::null_mut(); 2];
+    let mut warmed_pools = [0u32; 2];
+    let mut warmed_gens = [0u64; 2];
+    let mut warmed_count = 0u32;
     let grow = crate::cardmem::may_grow(block());
     // SAFETY: the allocator and the device are live; `desc` is a whole
     // description the caller holds; the out pointers are ours.
@@ -556,8 +936,28 @@ pub(crate) fn texture(
             &mut bytes,
             &mut how,
             &mut saved,
+            warmed_heaps.as_mut_ptr(),
+            warmed_pools.as_mut_ptr(),
+            warmed_gens.as_mut_ptr(),
+            &mut warmed_count,
         )
     };
+    if warmed_count > 0 {
+        let mut ops = Vec::with_capacity(warmed_count as usize);
+        for i in 0..(warmed_count as usize).min(2) {
+            if !warmed_heaps[i].is_null() {
+                // SAFETY: owned COM reference returned by `LarpTakeWarmed`.
+                let heap_obj = unsafe { windows::Win32::Graphics::Direct3D12::ID3D12Heap::from_raw(warmed_heaps[i]) };
+                ops.push(ResidencyOp {
+                    pool: warmed_pools[i],
+                    generation: warmed_gens[i],
+                    heap: heap_obj,
+                    want_cold: false,
+                });
+            }
+        }
+        apply_residency_batch(ops);
+    }
     if made.is_err() || texture.is_null() {
         crate::cardmem::Refusal::Driver.record(1);
         static SAID: std::sync::Once = std::sync::Once::new();
@@ -576,6 +976,7 @@ pub(crate) fn texture(
         _ => {}
     }
     crate::cardmem::add(crate::cardmem::PLACED, 1);
+    PLACED_BYTES.fetch_add(bytes, Ordering::Relaxed);
     if how & 4 != 0 {
         crate::cardmem::add(crate::cardmem::PLACED_SMALL, 1);
         // Only pieces of 128 KiB or less go to the pool of small textures (`shim.cpp`
@@ -730,7 +1131,7 @@ pub(crate) fn title_piece(
     } else {
         crate::poolheap::castable_info(host, &plain_desc(desc), casts)?
     };
-    piece_for(
+    let piece = piece_for(
         allocator,
         &host.device,
         desc,
@@ -738,7 +1139,22 @@ pub(crate) fn title_piece(
         alignment,
         casts.is_empty(),
         crate::cardmem::may_grow(block()),
-    )
+    )?;
+    let (mut warmed_heap, mut warmed_pool, mut warmed_gen) = (std::ptr::null_mut(), 0u32, 0u64);
+    // SAFETY: `piece.piece` is a live D3D12MA::Allocation.
+    if unsafe { larp_d3d12ma_take_warmed_piece(piece.piece, &mut warmed_heap, &mut warmed_pool, &mut warmed_gen) != 0 }
+        && !warmed_heap.is_null()
+    {
+        // SAFETY: owned COM reference returned by `LarpTakeWarmed`.
+        let heap_obj = unsafe { windows::Win32::Graphics::Direct3D12::ID3D12Heap::from_raw(warmed_heap) };
+        apply_residency_batch(vec![ResidencyOp {
+            pool: warmed_pool,
+            generation: warmed_gen,
+            heap: heap_obj,
+            want_cold: false,
+        }]);
+    }
+    Some(piece)
 }
 
 /// The C++ placement path uses the same eligibility check as Rust.
@@ -918,6 +1334,7 @@ fn piece_for(
         _ => {}
     }
     crate::cardmem::add(crate::cardmem::PLACED, 1);
+    PLACED_BYTES.fetch_add(size, Ordering::Relaxed);
     crate::made::at("title texture placed in a heap", size);
     Some(Piece { piece, heap, offset })
 }
@@ -1118,6 +1535,10 @@ mod spare_tests {
                 &mut bytes,
                 &mut how,
                 &mut saved,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
             )
             .ok()
             .unwrap();
@@ -1407,6 +1828,143 @@ mod spare_tests {
         drop((pending, first));
         assert_eq!(pool_state(&allocator)[0][1], 0);
         drop((live, third, packed, fallback));
+        trim_test_allocator(allocator.0, 0);
+        assert_eq!(heaps_and_empty(allocator.0), [0, 0]);
+    }
+
+    #[test]
+    #[ignore = "requires a hardware D3D12 adapter"]
+    fn live_compaction_relocates_into_surviving_block_and_undrains() {
+        let mut device: Option<ID3D12Device> = None;
+        // SAFETY: local device and allocator outputs outlive all placements below.
+        let (device, allocator) = unsafe {
+            if D3D12CreateDevice(None, D3D_FEATURE_LEVEL_12_0, &mut device).is_err() {
+                eprintln!("no D3D12 device, skipping live compaction test");
+                return;
+            }
+            let device = device.expect("created device");
+            let adapter: IDXGIAdapter = CreateDXGIFactory2::<IDXGIFactory4>(DXGI_CREATE_FACTORY_FLAGS(0))
+                .and_then(|f| f.EnumAdapterByLuid(device.GetAdapterLuid())).expect("device adapter");
+            let mut raw = std::ptr::null_mut();
+            larp_d3d12ma_create(device.as_raw(), adapter.as_raw(), TEST_BLOCK, &mut raw).ok().expect("allocator");
+            larp_d3d12ma_set_keep_empty(raw, 1);
+            (device, Allocator(raw))
+        };
+        let desc = texture_of_four_megabytes(D3D12_RESOURCE_FLAG_NONE);
+        // SAFETY: device and allocator live until after all textures are dropped.
+        let place = || unsafe { place_texture(allocator.0, &device, &desc) };
+        let relocate = || -> Option<ID3D12Resource> {
+            let mut raw: *mut c_void = std::ptr::null_mut();
+            let mut bytes = 0u64;
+            // SAFETY: local device and allocator are live.
+            let hr = unsafe {
+                larp_d3d12ma_relocate_texture(
+                    allocator.0,
+                    device.as_raw(),
+                    &desc,
+                    D3D12_RESOURCE_STATE_COPY_DEST,
+                    &mut raw,
+                    &mut bytes,
+                )
+            };
+            if hr.is_err() || raw.is_null() {
+                return None;
+            }
+            assert_eq!(bytes, 4 << 20);
+            // SAFETY: shim returned one owned ID3D12Resource reference.
+            Some(unsafe { ID3D12Resource::from_raw(raw) })
+        };
+
+        let (first, second, third) = (place(), place(), place());
+        let a = Placement::of(&first).expect("first piece");
+        let c = Placement::of(&third).expect("third piece");
+        assert_ne!(a.heap(), c.heap());
+        drop(second);
+
+        // `sparse_live` reports both 50%-full blocks with zero retiring bytes.
+        let rev = pool_state(&allocator)[0][0];
+        let mut triples = [[0u64; 3]; 4];
+        let mut count = 0u64;
+        // SAFETY: triples has capacity 4 >= block count (2).
+        let ok = unsafe {
+            larp_d3d12ma_sparse_live(allocator.0, 0, rev, 500, triples.as_mut_ptr().cast(), 4, &mut count)
+        };
+        assert_ne!(ok, 0);
+        assert_eq!(count, 2);
+        assert!(triples[..2].iter().all(|&[_, taken, retiring]| taken == TEST_BLOCK / 2 && retiring == 0));
+
+        // Drain heap A and relocate into surviving heap B without growing.
+        // SAFETY: matching heap and taken bytes.
+        assert_ne!(unsafe { larp_d3d12ma_drain(allocator.0, 0, a.heap(), TEST_BLOCK / 2) }, 0);
+
+        // A cold heap may have left card memory, and a relocation wakes none:
+        // it must refuse heap B while that is cold.
+        let mut rows = [[0u64; 6]; 4];
+        // SAFETY: rows has capacity 4 >= block count (2).
+        let ok = unsafe {
+            larp_d3d12ma_residency_blocks(allocator.0, 0, rows.as_mut_ptr().cast(), 4, &mut count)
+        };
+        assert_ne!(ok, 0);
+        let generation = rows[..count as usize].iter().find(|r| r[0] == c.heap()).expect("heap B")[1];
+        let mut marked = std::ptr::null_mut();
+        // SAFETY: on success the shim returns one owned heap reference, dropped here.
+        unsafe {
+            assert_ne!(
+                larp_d3d12ma_mark_cold(allocator.0, 0, c.heap(), generation, TEST_BLOCK / 2, &mut marked),
+                0
+            );
+            drop(windows::Win32::Graphics::Direct3D12::ID3D12Heap::from_raw(marked));
+        }
+        assert!(relocate().is_none(), "must not allocate into a cold heap");
+        assert_eq!(unsafe { larp_d3d12ma_is_cold(allocator.0, 0, generation) }, 1, "a refusal must not wake it");
+        // SAFETY: as above.
+        unsafe {
+            assert_ne!(larp_d3d12ma_mark_warm(allocator.0, 0, c.heap(), generation, &mut marked), 0);
+            drop(windows::Win32::Graphics::Direct3D12::ID3D12Heap::from_raw(marked));
+        }
+
+        let relocated = relocate().expect("relocation must fit into surviving heap B");
+        let rel_p = Placement::of(&relocated).expect("relocated placement");
+        assert_eq!(rel_p.heap(), c.heap(), "relocation must pack into non-draining heap B");
+        assert_eq!(heaps_and_empty(allocator.0), [2, 0], "relocation must never create a new heap");
+
+        // Now heap B is full and heap A is draining: another relocation must fail.
+        assert!(relocate().is_none(), "must not allocate into draining heap or grow");
+        assert_eq!(heaps_and_empty(allocator.0), [2, 0]);
+        assert_ne!(unsafe { larp_d3d12ma_is_draining(allocator.0, 0, a.heap()) }, 0);
+
+        // Undrain clears an active drain mark and returns non-zero.
+        // SAFETY: live allocator and heap id.
+        assert_ne!(unsafe { larp_d3d12ma_undrain(allocator.0, 0, a.heap()) }, 0);
+        assert_eq!(pool_state(&allocator)[0][2], 0, "undrain must clear draining count");
+        assert_eq!(unsafe { larp_d3d12ma_is_draining(allocator.0, 0, a.heap()) }, 0);
+
+        // Re-drain heap A; normal placements may reuse a draining heap as a last
+        // resort once every non-draining heap is full, which clears the drain mark.
+        assert_ne!(unsafe { larp_d3d12ma_drain(allocator.0, 0, a.heap(), TEST_BLOCK / 2) }, 0);
+        let fallback = place();
+        assert_eq!(
+            Placement::of(&fallback).expect("last-resort placement").heap(),
+            a.heap(),
+            "normal placement may reuse the draining heap as a last resort"
+        );
+        assert_eq!(pool_state(&allocator)[0][2], 0, "last-resort placement clears draining count");
+        assert_eq!(unsafe { larp_d3d12ma_is_draining(allocator.0, 0, a.heap()) }, 0);
+        assert_eq!(
+            unsafe { larp_d3d12ma_undrain(allocator.0, 0, a.heap()) },
+            0,
+            "undrain returns 0 when the mark was already cleared by fallback placement"
+        );
+        drop(fallback);
+
+        // Dropping `first` empties heap A; relocation must never resurrect an empty heap.
+        drop((first, a));
+        assert_eq!(heaps_and_empty(allocator.0), [2, 1]);
+        assert!(relocate().is_none(), "relocation must skip empty heaps");
+        trim_test_allocator(allocator.0, 0);
+        assert_eq!(heaps_and_empty(allocator.0), [1, 0], "emptied heap returned to OS");
+
+        drop((relocated, rel_p, third, c));
         trim_test_allocator(allocator.0, 0);
         assert_eq!(heaps_and_empty(allocator.0), [0, 0]);
     }
@@ -2642,6 +3200,10 @@ mod tests {
                     &mut bytes,
                     &mut how,
                     &mut saved,
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
                 )
                 .ok()
                 .expect("larp_d3d12ma_texture");

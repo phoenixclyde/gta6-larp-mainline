@@ -8,11 +8,13 @@
 use super::failpoint;
 use super::timefmt;
 use super::ziputil::{self, ZipBuilder};
+use serde::{Deserialize, Serialize};
 use std::fs;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 
-const PARTS: [&str; 2] = ["saves", "storage"];
+pub(super) const PARTS: [&str; 2] = ["saves", "storage"];
 
 /// Profile folder names under `data_dir` that hold saves.
 pub fn profiles(data_dir: &Path) -> Vec<String> {
@@ -25,6 +27,37 @@ pub fn profiles(data_dir: &Path) -> Vec<String> {
         .collect();
     out.sort();
     out
+}
+
+/// Whether a profile under `data_dir` holds a save or storage. What is there and cannot
+/// be read counts as one.
+pub fn any(data_dir: &Path) -> bool {
+    match fs::read_dir(data_dir) {
+        Ok(entries) => entries.map(|e| e.map(|e| e.path())).any(holds_saves),
+        Err(e) => unread(&e),
+    }
+}
+
+/// [`any`] for one entry of the data folder. An entry the listing failed at counts too.
+fn holds_saves(entry: std::io::Result<PathBuf>) -> bool {
+    let Ok(profile) = entry else { return true };
+    // (Follows links: a profile may be a link to a folder on another drive.)
+    match fs::metadata(&profile) {
+        Ok(meta) if !meta.is_dir() => return false,
+        Ok(_) => {}
+        Err(e) => return unread(&e),
+    }
+    PARTS
+        .iter()
+        .any(|part| match fs::read_dir(profile.join(part)) {
+            Ok(mut held) => held.next().is_some(),
+            Err(e) => unread(&e),
+        })
+}
+
+/// Whether what failed with `e` is there all the same.
+fn unread(e: &std::io::Error) -> bool {
+    e.kind() != std::io::ErrorKind::NotFound
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -62,7 +95,7 @@ pub fn list(dir: &Path) -> Vec<Backup> {
     out
 }
 
-fn clean_label(label: &str) -> String {
+pub(super) fn clean_label(label: &str) -> String {
     let s: String = label
         .trim()
         .chars()
@@ -82,6 +115,27 @@ fn clean_label(label: &str) -> String {
 /// Fails when there is nothing to back up or a profile has only one of the two folders.
 pub fn backup(data_dir: &Path, backups: &Path, label: &str, now: u64) -> Result<PathBuf, String> {
     backup_with(data_dir, backups, label, now, true)
+}
+
+/// A name in `backups` that no archive has yet: `saves-<time>[-label][-2].zip`.
+pub(super) fn free_name(backups: &Path, label: &str, now: u64) -> PathBuf {
+    let label = clean_label(label);
+    let base = format!(
+        "saves-{}{}",
+        timefmt::stamp(now),
+        if label.is_empty() {
+            String::new()
+        } else {
+            format!("-{label}")
+        }
+    );
+    let mut dest = backups.join(format!("{base}.zip"));
+    let mut n = 2;
+    while dest.exists() {
+        dest = backups.join(format!("{base}-{n}.zip"));
+        n += 1;
+    }
+    dest
 }
 
 /// `strict`: refuse a profile that has only one of the two folders. The safety copy made
@@ -111,22 +165,7 @@ fn backup_with(
             }
         }
     }
-    let label = clean_label(label);
-    let base = format!(
-        "saves-{}{}",
-        timefmt::stamp(now),
-        if label.is_empty() {
-            String::new()
-        } else {
-            format!("-{label}")
-        }
-    );
-    let mut dest = backups.join(format!("{base}.zip"));
-    let mut n = 2;
-    while dest.exists() {
-        dest = backups.join(format!("{base}-{n}.zip"));
-        n += 1;
-    }
+    let dest = free_name(backups, label, now);
     let io = |e: std::io::Error| format!("Could not write the backup: {e}");
     let mut zip = ZipBuilder::create(&dest).map_err(io)?;
     let mut write = || -> std::io::Result<()> {
@@ -171,6 +210,20 @@ pub fn restore(
     backups: &Path,
     now: u64,
 ) -> Result<Option<PathBuf>, String> {
+    replace_from(archive, data_dir, backups, "before-restore", now, &|_| Ok(()))
+}
+
+/// As `restore`; the backup of what is there is named after `label`. `ready` is given
+/// the unpacked archive before anything of the player's is touched: it may add to it,
+/// and an error from it ends the restore with nothing changed.
+pub(super) fn replace_from(
+    archive: &Path,
+    data_dir: &Path,
+    backups: &Path,
+    label: &str,
+    now: u64,
+    ready: &dyn Fn(&Path) -> Result<(), String>,
+) -> Result<Option<PathBuf>, String> {
     let io = |e: std::io::Error| format!("Could not restore: {e}");
     let stage = data_dir.join(format!(".restore-{}", std::process::id()));
     let _ = fs::remove_dir_all(&stage);
@@ -195,13 +248,14 @@ pub fn restore(
                 fs::create_dir_all(stage.join(profile).join(part)).map_err(io)?;
             }
         }
+        ready(&stage)?;
         let safety = if profiles(data_dir).is_empty() {
             None
         } else {
             Some(backup_with(
                 data_dir,
                 backups,
-                "before-restore",
+                label,
                 now,
                 false,
             )?)
@@ -211,6 +265,134 @@ pub fn restore(
     })();
     let _ = fs::remove_dir_all(&stage);
     result
+}
+
+/// In the data folder while saves are replaced: written before the first folder is
+/// moved, gone when all are in place or back. A launcher that is killed in between
+/// leaves it behind, and one that could not put everything back does too.
+const NOTE: &str = ".saves-unfinished.json";
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+struct Note {
+    /// The profiles whose folders may be half replaced.
+    profiles: Vec<String>,
+    /// The backup with the saves from before, by its name. `None`: there were none.
+    backup: Option<String>,
+}
+
+impl Note {
+    /// `Err`: there is one, and it cannot be read.
+    fn read(data_dir: &Path) -> Result<Option<Self>, String> {
+        let bytes = match fs::read(data_dir.join(NOTE)) {
+            Ok(bytes) => bytes,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(e.to_string()),
+        };
+        let note: Self = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
+        // Names only, never a way to another folder.
+        let named = |name: &String| Path::new(name).file_name() == Some(name.as_ref());
+        if !note.profiles.iter().chain(&note.backup).all(named) {
+            return Err(format!("{NOTE} names another folder"));
+        }
+        Ok(Some(note))
+    }
+    /// On the disk before any folder is moved.
+    fn write(&self, data_dir: &Path) -> std::io::Result<()> {
+        let (path, tmp) = (data_dir.join(NOTE), data_dir.join(format!("{NOTE}.tmp")));
+        let mut file = fs::File::create(&tmp)?;
+        file.write_all(&serde_json::to_vec_pretty(self)?)?;
+        file.sync_all()?;
+        drop(file);
+        fs::rename(&tmp, &path)
+    }
+    fn remove(data_dir: &Path) -> std::io::Result<()> {
+        match fs::remove_file(data_dir.join(NOTE)) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
+            _ => Ok(()),
+        }
+    }
+    /// Leaves the note for the profiles in it, or none when there are none.
+    fn keep(&self, data_dir: &Path) -> std::io::Result<()> {
+        if self.profiles.is_empty() {
+            Self::remove(data_dir)
+        } else {
+            self.write(data_dir)
+        }
+    }
+}
+
+/// What there is of the saves from before a replacement that was cut short.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Before {
+    Backup(PathBuf),
+    /// There were no saves then.
+    Nothing,
+    /// The backup is gone, or its name cannot be read.
+    Lost,
+}
+
+/// Whether saves in `data_dir` were being replaced when the launcher ended. `saves` and
+/// `storage` can then be of different days, or one of them missing.
+pub fn unfinished(data_dir: &Path, backups: &Path) -> Option<Before> {
+    let note = match Note::read(data_dir) {
+        Ok(note) => note?,
+        Err(_) => return Some(Before::Lost),
+    };
+    Some(match note.backup.map(|name| backups.join(name)) {
+        None => Before::Nothing,
+        Some(path) if path.is_file() => Before::Backup(path),
+        Some(_) => Before::Lost,
+    })
+}
+
+/// Goes back to the saves from before a replacement that was cut short: from the
+/// backup, after one of what is there now. A profile that had no saves then has none
+/// again; its half ones are set aside, not deleted. Returns whether there was such a one.
+pub fn go_back(data_dir: &Path, backups: &Path, now: u64) -> Result<bool, String> {
+    match unfinished(data_dir, backups) {
+        None => return Ok(false),
+        Some(Before::Lost) => {
+            return Err("The backup of the saves from before was not found.".into());
+        }
+        Some(Before::Backup(archive)) => {
+            restore(&archive, data_dir, backups, now)?;
+        }
+        Some(Before::Nothing) => {}
+    }
+    let Some(note) = Note::read(data_dir)? else {
+        return Ok(false);
+    };
+    let io = |e: std::io::Error| format!("Could not set the unfinished saves aside: {e}");
+    let held = free_held(data_dir);
+    for profile in &note.profiles {
+        for part in PARTS {
+            let from = data_dir.join(profile).join(part);
+            if from.exists() {
+                fs::create_dir_all(held.join(profile)).map_err(io)?;
+                fs::rename(&from, held.join(profile).join(part)).map_err(io)?;
+            }
+        }
+    }
+    Note::remove(data_dir).map_err(io)?;
+    Ok(true)
+}
+
+/// The player goes on with the saves as they are: they are not asked about again.
+pub fn keep_as_is(data_dir: &Path) -> Result<(), String> {
+    Note::remove(data_dir).map_err(|e| format!("Could not write the data folder: {e}"))
+}
+
+/// Where the folders from before wait. One left by a restore that could not be undone
+/// still holds the player's saves: it is never reused or deleted.
+fn free_held(data_dir: &Path) -> PathBuf {
+    let pid = std::process::id();
+    let mut held = data_dir.join(format!(".before-restore-{pid}"));
+    let mut n = 2;
+    while held.exists() {
+        held = data_dir.join(format!(".before-restore-{pid}-{n}"));
+        n += 1;
+    }
+    held
 }
 
 /// Replaces the `saves` and `storage` folders of the `incoming` profiles with the ones
@@ -223,15 +405,23 @@ fn swap_in(
     incoming: &[String],
     safety: Option<&Path>,
 ) -> Result<(), String> {
-    let pid = std::process::id();
-    // Where the folders from before wait. One left by a restore that could not be
-    // undone still holds the player's saves: it is never reused or deleted.
-    let mut held = data_dir.join(format!(".before-restore-{pid}"));
-    let mut n = 2;
-    while held.exists() {
-        held = data_dir.join(format!(".before-restore-{pid}-{n}"));
-        n += 1;
+    let held = free_held(data_dir);
+    // Where an earlier one was cut short, the backup made then is the one that counts:
+    // the one made now holds what that left behind.
+    let before = Note::read(data_dir).ok().flatten();
+    let mut note = before.clone().unwrap_or_else(|| Note {
+        profiles: Vec::new(),
+        backup: safety
+            .and_then(Path::file_name)
+            .map(|name| name.to_string_lossy().into_owned()),
+    });
+    for profile in incoming {
+        if !note.profiles.contains(profile) {
+            note.profiles.push(profile.clone());
+        }
     }
+    note.write(data_dir)
+        .map_err(|e| format!("Could not restore: {e}.\nYour saves are as they were."))?;
     // "<profile>/<part>" of every folder taken in hand, and whether one was there before.
     let mut swapped: Vec<(String, bool)> = Vec::new();
     // Profile folders that did not exist before.
@@ -250,6 +440,7 @@ fn swap_in(
                 let had = target.exists();
                 if had {
                     fs::create_dir_all(held.join(profile))
+                        .and_then(|_| failpoint::check("restore set aside", &rel))
                         .and_then(|_| fs::rename(&target, held.join(&rel)))
                         .map_err(|e| {
                             format!(
@@ -267,6 +458,10 @@ fn swap_in(
     })()
     .err();
     let Some(why) = failed else {
+        // Whole again, but for a profile of an earlier one that this did not bring.
+        let mut left = before.unwrap_or_default();
+        left.profiles.retain(|profile| !incoming.contains(profile));
+        let _ = left.keep(data_dir);
         let _ = fs::remove_dir_all(&held);
         return Ok(());
     };
@@ -297,6 +492,7 @@ fn swap_in(
         let _ = fs::remove_dir(home);
     }
     if stuck.is_empty() {
+        let _ = before.unwrap_or_default().keep(data_dir);
         let _ = fs::remove_dir_all(&held);
         return Err(format!("{why}\nYour saves are as they were."));
     }
@@ -334,39 +530,85 @@ fn has_part(dir: &Path) -> bool {
     PARTS.iter().any(|p| dir.join(p).is_dir())
 }
 
-/// Every file under `dir`, relative to it, with its size and the time it was written.
-/// A link is refused: what it leads to is not in the folder, and leaving it out
-/// quietly would bring in half a save.
-fn files_under(dir: &Path) -> Result<Vec<(PathBuf, u64, u64)>, String> {
+/// Visits regular files under `dir` without materializing the file list.
+/// The callback receives the relative parent directory, entry, and metadata.
+/// A link is refused: what it leads to is not in the folder, and leaving it out quietly
+/// would bring in half a save. Returns the folders under `dir` with nothing in them
+/// (`dir` itself is the empty path).
+fn walk_files(
+    dir: &Path,
+    mut visit: impl FnMut(&Path, &fs::DirEntry, &fs::Metadata) -> Result<(), String>,
+) -> Result<Vec<PathBuf>, String> {
     let io = |at: &Path, e: std::io::Error| format!("Could not read {}: {e}", at.display());
-    let mut out = Vec::new();
-    let mut todo = vec![PathBuf::new()];
+    let (mut todo, mut empty) = (vec![PathBuf::new()], Vec::new());
     while let Some(rel) = todo.pop() {
         let at = dir.join(&rel);
+        let mut any = false;
         for entry in fs::read_dir(&at).map_err(|e| io(&at, e))? {
             let entry = entry.map_err(|e| io(&at, e))?;
-            let path = entry.path();
-            let kind = entry.file_type().map_err(|e| io(&path, e))?;
-            let rel = rel.join(entry.file_name());
+            any = true;
+            let kind = entry.file_type().map_err(|e| io(&entry.path(), e))?;
             if kind.is_dir() {
-                todo.push(rel);
+                todo.push(rel.join(entry.file_name()));
             } else if kind.is_file() {
-                let meta = entry.metadata().map_err(|e| io(&path, e))?;
-                let written = meta
-                    .modified()
-                    .ok()
-                    .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-                    .map_or(0, |d| d.as_secs());
-                out.push((rel, meta.len(), written));
+                let meta = entry.metadata().map_err(|e| io(&entry.path(), e))?;
+                visit(&rel, &entry, &meta)?;
             } else {
                 return Err(format!(
                     "{} is a link. Copy the real files into that folder first.",
-                    path.display()
+                    entry.path().display()
                 ));
             }
         }
+        if !any {
+            empty.push(rel);
+        }
     }
-    Ok(out)
+    Ok(empty)
+}
+
+fn file_written_unix(meta: &fs::Metadata) -> u64 {
+    meta.modified()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map_or(0, |d| d.as_secs())
+}
+
+/// Each file under `dir`, relative to it, with its size and the time it was written.
+fn files_under(dir: &Path) -> Result<Vec<(PathBuf, u64, u64)>, String> {
+    walk(dir).map(|(files, _)| files)
+}
+
+/// As [`files_under`], and the folders with nothing in them ([`walk_files`]).
+pub(super) fn walk(dir: &Path) -> Result<(Vec<(PathBuf, u64, u64)>, Vec<PathBuf>), String> {
+    let mut out = Vec::new();
+    let empty = walk_files(dir, |rel, entry, meta| {
+        out.push((
+            rel.join(entry.file_name()),
+            meta.len(),
+            file_written_unix(meta),
+        ));
+        Ok(())
+    })?;
+    Ok((out, empty))
+}
+
+#[derive(Default)]
+struct TreeSummary {
+    files: usize,
+    bytes: u64,
+    newest_unix: u64,
+}
+
+fn summarize_tree(dir: &Path) -> Result<TreeSummary, String> {
+    let mut summary = TreeSummary::default();
+    walk_files(dir, |_, _, meta| {
+        summary.files = summary.files.saturating_add(1);
+        summary.bytes = summary.bytes.saturating_add(meta.len());
+        summary.newest_unix = summary.newest_unix.max(file_written_unix(meta));
+        Ok(())
+    })?;
+    Ok(summary)
 }
 
 /// Looks for the saves of `profile` in `chosen`: that profile's folder itself, its
@@ -431,18 +673,18 @@ pub fn look_in(chosen: &Path, profile: &str) -> Result<Found, String> {
 }
 
 fn count(folder: PathBuf) -> Result<Found, String> {
-    let saves = files_under(&folder.join(PARTS[0]))?;
-    if saves.is_empty() {
+    let saves = summarize_tree(&folder.join(PARTS[0]))?;
+    if saves.files == 0 {
         return Err(format!(
             "The saves folder in {} is empty, so there is nothing to bring in.",
             folder.display()
         ));
     }
-    let storage = files_under(&folder.join(PARTS[1]))?;
+    let storage = summarize_tree(&folder.join(PARTS[1]))?;
     Ok(Found {
-        files: saves.len() + storage.len(),
-        bytes: saves.iter().chain(&storage).map(|f| f.1).sum(),
-        newest_unix: saves.iter().map(|f| f.2).max().unwrap_or(0),
+        files: saves.files.saturating_add(storage.files),
+        bytes: saves.bytes.saturating_add(storage.bytes),
+        newest_unix: saves.newest_unix,
         folder,
     })
 }
@@ -595,6 +837,27 @@ mod tests {
     }
 
     #[test]
+    fn what_cannot_be_read_counts_as_a_save() {
+        use std::io::{Error, ErrorKind};
+        assert!(holds_saves(Err(Error::from(ErrorKind::PermissionDenied))));
+        assert!(unread(&Error::from(ErrorKind::PermissionDenied)));
+        assert!(!unread(&Error::from(ErrorKind::NotFound)));
+
+        let dir = temp_dir("saves-unread");
+        assert!(!holds_saves(Ok(dir.join("gone"))));
+        fs::write(dir.join("file"), "x").unwrap();
+        assert!(!holds_saves(Ok(dir.join("file"))));
+        fs::create_dir_all(dir.join("P/saves")).unwrap();
+        assert!(!holds_saves(Ok(dir.join("P"))));
+        assert!(!any(&dir));
+        // A file where the folder should be cannot be listed.
+        fs::write(dir.join("P/storage"), "x").unwrap();
+        assert!(holds_saves(Ok(dir.join("P"))));
+        assert!(any(&dir));
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn refuses_half_a_profile_and_foreign_archives() {
         let dir = temp_dir("saves-bad");
         let (data, backups) = (dir.join("data"), dir.join("backups"));
@@ -725,6 +988,104 @@ mod tests {
         fs::remove_dir_all(dir).unwrap();
     }
 
+    /// Runs `f` until the launcher is "killed" at `place`.
+    fn killed_at(place: &str, f: impl FnOnce()) {
+        use crate::core::failpoint;
+        failpoint::arm(&[&format!("kill {place}")]);
+        let ended = std::panic::catch_unwind(std::panic::AssertUnwindSafe(f));
+        failpoint::disarm();
+        assert!(ended.is_err(), "{place} was not reached");
+    }
+
+    /// The first leaves no `saves`, the second the saves of one day beside the storage
+    /// of another, the third no `storage`.
+    #[test]
+    fn a_launcher_killed_while_it_replaces_saves_can_go_back() {
+        for place in [
+            "restore swap AB12/saves",
+            "restore set aside AB12/storage",
+            "restore swap AB12/storage",
+        ] {
+            let dir = temp_dir("saves-killed");
+            let (data, backups) = (dir.join("data"), dir.join("backups"));
+            seed(&data, "AB12", "day one");
+            let first = backup(&data, &backups, "", 1000).unwrap();
+            seed(&data, "AB12", "day two");
+            assert_eq!(unfinished(&data, &backups), None);
+            killed_at(place, || {
+                let _ = restore(&first, &data, &backups, 2000);
+            });
+            let Some(Before::Backup(before)) = unfinished(&data, &backups) else {
+                panic!("{place}: nothing is offered");
+            };
+            assert!(before.to_string_lossy().ends_with("before-restore.zip"));
+            // Killed again on the way back: the backup offered is still the first one,
+            // not the one of what the first left behind.
+            killed_at("restore swap AB12/storage", || {
+                let _ = go_back(&data, &backups, 3000);
+            });
+            assert_eq!(unfinished(&data, &backups), Some(Before::Backup(before)));
+
+            assert_eq!(go_back(&data, &backups, 4000), Ok(false), "{place}");
+            assert_eq!(read(data.join("AB12/saves/0001/slot.bin")), "day two");
+            assert_eq!(read(data.join("AB12/storage/settings/cfg")), "cfg day two");
+            assert_eq!(unfinished(&data, &backups), None);
+            assert_eq!(go_back(&data, &backups, 5000), Ok(false), "nothing to do");
+            fs::remove_dir_all(dir).unwrap();
+        }
+    }
+
+    #[test]
+    fn half_brought_in_saves_are_set_aside_where_there_were_none() {
+        let dir = temp_dir("saves-killed-new");
+        let (from, data, backups) = (dir.join("from"), dir.join("data"), dir.join("backups"));
+        seed(&from, "AB12", "theirs");
+        let bring = |now| bring_in(&from.join("AB12"), &data, "AB12", &backups, now);
+        killed_at("restore swap AB12/storage", || {
+            let _ = bring(1000);
+        });
+        assert_eq!(unfinished(&data, &backups), Some(Before::Nothing));
+        assert_eq!(go_back(&data, &backups, 2000), Ok(true));
+        assert!(profiles(&data).is_empty() && unfinished(&data, &backups).is_none());
+        let held = data.join(format!(".before-restore-{}", std::process::id()));
+        assert_eq!(read(held.join("AB12/saves/0001/slot.bin")), "theirs");
+
+        // Beside another game's saves: those are put back, the new ones set aside.
+        seed(&data, "CD34", "other");
+        killed_at("restore swap AB12/storage", || {
+            let _ = bring(3000);
+        });
+        assert_eq!(go_back(&data, &backups, 4000), Ok(true));
+        assert_eq!(profiles(&data), ["CD34"]);
+        assert_eq!(read(data.join("CD34/saves/0001/slot.bin")), "other");
+        bring(5000).unwrap();
+        assert_eq!(read(data.join("AB12/storage/settings/cfg")), "cfg theirs");
+        assert_eq!(unfinished(&data, &backups), None);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_lost_backup_is_said_and_a_note_leads_nowhere_else() {
+        let dir = temp_dir("saves-note");
+        let (data, backups) = (dir.join("data"), dir.join("backups"));
+        seed(&data, "AB12", "mine");
+        for text in [
+            r#"{"profiles":["AB12"],"backup":"saves-gone.zip"}"#,
+            r#"{"profiles":["../AB12"],"backup":null}"#,
+            r#"{"profiles":["AB12"],"backup":"../other.zip"}"#,
+            "",
+        ] {
+            fs::write(data.join(NOTE), text).unwrap();
+            assert_eq!(unfinished(&data, &backups), Some(Before::Lost), "{text}");
+            assert!(go_back(&data, &backups, 1000).unwrap_err().contains("not found"));
+            assert_eq!(read(data.join("AB12/saves/0001/slot.bin")), "mine");
+        }
+        keep_as_is(&data).unwrap();
+        assert_eq!(unfinished(&data, &backups), None);
+        keep_as_is(&data).unwrap();
+        fs::remove_dir_all(dir).unwrap();
+    }
+
     #[test]
     fn a_restore_that_cannot_be_undone_names_the_safety_backup() {
         use crate::core::failpoint;
@@ -754,6 +1115,8 @@ mod tests {
         assert_eq!(read(held.join("AB12/saves/0001/slot.bin")), "day two");
         assert!(message.contains(&held.display().to_string()), "{message}");
 
+        assert_eq!(unfinished(&data, &backups), Some(Before::Backup(safety.clone())));
+
         // The backup the message names brings back everything from before.
         restore(&safety, &data, &backups, 3000).unwrap();
         assert_eq!(read(data.join("AB12/saves/0001/slot.bin")), "day two");
@@ -762,6 +1125,7 @@ mod tests {
             held.exists(),
             "a later restore does not delete what was kept"
         );
+        assert_eq!(unfinished(&data, &backups), None);
         fs::remove_dir_all(dir).unwrap();
     }
 
@@ -774,6 +1138,46 @@ mod tests {
             .collect();
         out.sort();
         out
+    }
+
+    /// Run with `cargo test --manifest-path apps/launcher/Cargo.toml --locked --lib core::saves::tests::bench_look_in_large_tree -- --ignored --nocapture`.
+    #[test]
+    #[ignore = "manual filesystem traversal benchmark"]
+    fn bench_look_in_large_tree() {
+        use std::hint::black_box;
+        use std::time::Instant;
+
+        let dir = temp_dir("saves-bench");
+        let profile = "0A1B2C3D";
+        let folder = dir.join(profile);
+        for part in ["saves", "storage"] {
+            let root = folder.join(part);
+            for bucket in 0..64 {
+                fs::create_dir_all(root.join(format!("bucket-{bucket:02}"))).unwrap();
+            }
+            for file in 0..5_000 {
+                let path = root
+                    .join(format!("bucket-{:02}", file % 64))
+                    .join(format!("slot-{file:05}.bin"));
+                fs::write(path, [file as u8]).unwrap();
+            }
+        }
+
+        let warm = look_in(&folder, profile).unwrap();
+        assert_eq!((warm.files, warm.bytes), (10_000, 10_000));
+        black_box(warm);
+        for sample in 0..7 {
+            let start = Instant::now();
+            let found = look_in(&folder, profile).unwrap();
+            black_box((found.files, found.bytes, found.newest_unix));
+            eprintln!(
+                "sample={} files={} ns_per_scan={}",
+                sample + 1,
+                found.files,
+                start.elapsed().as_nanos()
+            );
+        }
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

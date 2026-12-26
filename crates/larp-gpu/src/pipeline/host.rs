@@ -7,7 +7,9 @@
 
 use std::collections::HashMap;
 use std::ffi::{CStr, CString};
-use std::sync::{Arc, LazyLock, OnceLock, RwLock};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, LazyLock, Mutex, Once, OnceLock, RwLock};
+use std::time::{Duration, Instant};
 
 use larp_shader::emit::{ROOT_CBV_SPACE, SAMPLER_SPACE, USER_DATA_SPACE};
 use windows::Win32::Graphics::Direct3D::ID3DBlob;
@@ -21,6 +23,257 @@ use crate::host::host;
 #[cfg(test)]
 #[path = "host/tests.rs"]
 mod tests;
+
+mod user_data;
+pub(crate) use user_data::UserDataPlan;
+
+/// How long one host pipeline may take before the watchdog names it. The
+/// first compile of a large shader takes seconds; a call that has not
+/// returned after this many is the one a run stops at.
+const COMPILE_TOO_LONG: Duration = Duration::from_secs(20);
+
+/// One pipeline the driver is compiling right now, since when, and whether
+/// the watchdog has named it already.
+struct InFlight {
+    /// Unique per compile, so the same shader set compiled twice is two
+    /// entries rather than one that has already been named.
+    id: u64,
+    /// What the log line names: the shader set, which is what a reader puts
+    /// in `LARP_LEAVE_OUT` to skip it.
+    what: String,
+    since: Instant,
+    /// `true` once this compile has been named, so the next scan names the
+    /// one behind it instead of this one again.
+    reported: bool,
+}
+
+/// The pipelines the driver is compiling right now.
+///
+/// A pipeline is made by a call into the driver's compiler that does not
+/// return until the driver is done with it. A call that never returns
+/// therefore leaves nothing in the log: the title sits at its menu, the
+/// pipeline counts stay where they are, and the only sign is memory that
+/// keeps growing. A watchdog thread names the pipeline instead, so a run
+/// that stops at one can be told which one it is (its shader hashes go in
+/// `LARP_LEAVE_OUT` to skip it and get past).
+///
+/// Reporting is per compile, not per shader set: the entry is removed when
+/// the compile returns ([`Compiling`]), so a set that stalls again later is
+/// a new entry and is named again. With two compiles stuck at once the
+/// watchdog names the oldest unreported one each scan, so the second one is
+/// named on the next scan rather than never.
+static COMPILING: Mutex<Vec<InFlight>> = Mutex::new(Vec::new());
+static COMPILING_ID: AtomicU64 = AtomicU64::new(1);
+
+/// Marks the compile `what` names as being in flight until the returned
+/// guard is dropped, and starts (once) the watchdog that reports one that
+/// takes too long.
+///
+/// `what` is asked only when a compile actually starts, so a pipeline that
+/// `blobs::pipeline` passes over (an on-disk blob during warm-up) neither
+/// formats nor allocates a label.
+fn compiling(what: impl Fn() -> String) -> Compiling {
+    let id = COMPILING_ID.fetch_add(1, Ordering::Relaxed);
+    let what = what();
+    let since = Instant::now();
+    COMPILING
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .push(InFlight {
+            id,
+            what,
+            since,
+            reported: false,
+        });
+    watch_compiling();
+    Compiling(id)
+}
+
+struct Compiling(u64);
+
+impl Drop for Compiling {
+    fn drop(&mut self) {
+        let mut held = COMPILING.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(i) = held.iter().position(|e| e.id == self.0) {
+            held.swap_remove(i);
+        }
+    }
+}
+
+fn watch_compiling() {
+    static STARTED: Once = Once::new();
+    STARTED.call_once(|| {
+        let spawned = std::thread::Builder::new()
+            .name("larp-pipeline-watch".into())
+            .spawn(|| {
+                loop {
+                    std::thread::sleep(Duration::from_secs(5));
+                    // Named under the lock it is marked in: two scans cannot
+                    // both pick the same compile.
+                    let named = {
+                        let mut held = COMPILING.lock().unwrap_or_else(|e| e.into_inner());
+                        overdue(&mut held, COMPILE_TOO_LONG, Instant::now())
+                    };
+                    if let Some((waited, what)) = named {
+                        tracing::warn!(
+                            shaders = what,
+                            seconds = waited.as_secs(),
+                            "host pipeline: the driver has been compiling this one for too long (a run that \
+                             stops at one pipeline names it here; its shader hashes go in LARP_LEAVE_OUT)"
+                        );
+                    }
+                }
+            });
+        if spawned.is_err() {
+            tracing::warn!("host pipeline: the compile watchdog did not start");
+        }
+    });
+}
+
+/// The oldest compile that has been running past `threshold` and has not been
+/// named yet, marked as named.
+///
+/// Split out from [`watch_compiling`] so what counts as "too long" and which
+/// compile is picked can be tested without a driver: the caller decides the
+/// threshold and when to look, and the answer is picked from entries it
+/// passes in.
+///
+/// Unreported first, *then* oldest: picking the longest wait outright would
+/// pin the answer to one compile for as long as it hangs, and a second stuck
+/// compile behind it would never be named. Marking the entry it returns is
+/// what lets the next scan move on to that second one.
+fn overdue(held: &mut [InFlight], threshold: Duration, now: Instant) -> Option<(Duration, String)> {
+    let mut worst: Option<(usize, Duration)> = None;
+    for (i, compile) in held.iter().enumerate() {
+        if compile.reported {
+            continue;
+        }
+        let waited = now.duration_since(compile.since);
+        if waited < threshold {
+            continue;
+        }
+        if worst.is_none_or(|(_, w)| waited > w) {
+            worst = Some((i, waited));
+        }
+    }
+    let (i, waited) = worst?;
+    held[i].reported = true;
+    Some((waited, held[i].what.clone()))
+}
+
+#[cfg(test)]
+mod watchdog_tests {
+    use super::{InFlight, overdue};
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn dropping_a_guard_removes_only_its_own_compile() {
+        let first = super::compiling(|| "same".to_owned());
+        let second = super::compiling(|| "same".to_owned());
+        let tracked = |id| {
+            super::COMPILING
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .iter()
+                .any(|e| e.id == id)
+        };
+        let id = first.0;
+        assert!(tracked(id));
+        drop(first);
+        assert!(!tracked(id));
+        assert!(tracked(second.0));
+    }
+
+    fn compiling(now: Instant, what: &str, since: Duration) -> InFlight {
+        InFlight {
+            id: 0,
+            what: what.to_owned(),
+            since: now - since,
+            reported: false,
+        }
+    }
+
+    #[test]
+    fn nothing_is_overdue_when_every_compile_is_young() {
+        let now = Instant::now() + Duration::from_secs(40);
+        let mut held = [compiling(now, "[compute abc]", Duration::from_secs(1))];
+        assert_eq!(overdue(&mut held, Duration::from_secs(20), now), None);
+    }
+
+    #[test]
+    fn a_compile_past_the_threshold_is_named() {
+        let now = Instant::now() + Duration::from_secs(40);
+        let mut held = [compiling(now, "[compute abc]", Duration::from_secs(25))];
+        assert_eq!(
+            overdue(&mut held, Duration::from_secs(20), now).map(|(_, what)| what),
+            Some("[compute abc]".to_owned())
+        );
+    }
+
+    #[test]
+    fn the_longest_waiting_compile_is_the_one_named() {
+        let now = Instant::now() + Duration::from_secs(40);
+        let mut held = [
+            compiling(now, "young", Duration::from_secs(21)),
+            compiling(now, "oldest", Duration::from_secs(40)),
+            compiling(now, "middle", Duration::from_secs(30)),
+        ];
+        assert_eq!(
+            overdue(&mut held, Duration::from_secs(20), now).map(|(_, w)| w),
+            Some("oldest".to_owned())
+        );
+    }
+
+    #[test]
+    fn an_empty_set_has_nothing_overdue() {
+        let now = Instant::now() + Duration::from_secs(40);
+        assert_eq!(overdue(&mut [], Duration::from_secs(20), now), None);
+    }
+
+    #[test]
+    fn a_second_stall_behind_the_first_is_named_on_the_next_scan() {
+        let now = Instant::now() + Duration::from_secs(40);
+        // A at 40 s and B at 30 s, both past the 20 s threshold. Naming the
+        // longest wait outright would return A on every scan and B never.
+        let mut held = [
+            compiling(now, "A", Duration::from_secs(40)),
+            compiling(now, "B", Duration::from_secs(30)),
+        ];
+        assert_eq!(
+            overdue(&mut held, Duration::from_secs(20), now).map(|(_, w)| w),
+            Some("A".to_owned())
+        );
+        assert_eq!(
+            overdue(&mut held, Duration::from_secs(20), now).map(|(_, w)| w),
+            Some("B".to_owned())
+        );
+        assert_eq!(
+            overdue(&mut held, Duration::from_secs(20), now),
+            None,
+            "each compile is named once"
+        );
+    }
+
+    #[test]
+    fn the_same_shader_set_stalling_twice_is_named_twice() {
+        let now = Instant::now() + Duration::from_secs(40);
+        // The first compile of the set stalls and is named...
+        let mut held = vec![compiling(now, "[compute abc]", Duration::from_secs(30))];
+        assert_eq!(
+            overdue(&mut held, Duration::from_secs(20), now).map(|(_, what)| what),
+            Some("[compute abc]".to_owned())
+        );
+        // ...it returns, so its guard removes the entry...
+        held.clear();
+        // ...and a later compile of the same set stalls, which is a compile of
+        // its own and is named again rather than suppressed for the run.
+        held.push(compiling(now, "[compute abc]", Duration::from_secs(25)));
+        assert_eq!(
+            overdue(&mut held, Duration::from_secs(20), now).map(|(_, what)| what),
+            Some("[compute abc]".to_owned())
+        );
+    }
+}
 
 /// A stream's graphics state, owned (the title's stream lives only for the
 /// creation call). Subobjects the stream leaves out keep D3D12's defaults.
@@ -506,6 +759,10 @@ pub(crate) struct Stage {
     pub(crate) root_srvs: Vec<(u8, u32)>,
     /// Root UAVs: one-view tables.
     pub(crate) root_uavs: Vec<(u8, u32)>,
+    /// The table buffer views it reads as root shader resource views
+    /// (`larp_shader::emit::HostShader::promoted_srvs`), each with its root
+    /// parameter.
+    pub(crate) promoted_srvs: Vec<PromotedBuffer>,
     /// The program walks structures by the sites table
     /// (`larp_shader::emit::sites::listed`) and binds no host structure
     /// view: what `crate::rt::walks_bound` is told of at each bind.
@@ -523,14 +780,62 @@ pub(crate) struct Stage {
     pub(crate) plan: Arc<Plan>,
 }
 
+/// A table's buffer view a stage reads as a root shader resource view
+/// ([`Stage::promoted_srvs`]): where a bind finds the view, what the program
+/// reads of it, and the root parameter it binds the view's bytes at.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct PromotedBuffer {
+    /// The table's root parameter in the title's root signature.
+    pub(crate) slot: u8,
+    /// The view's entry in the table.
+    pub(crate) entry: u32,
+    /// The bytes of the view the program's reads end at
+    /// (`larp_shader::emit::PromotedSrv::reach`).
+    pub(crate) reach: u32,
+    /// Its place among the stage's such views (its register less
+    /// `PROMOTED_SRV_BASE`): its two bits of `USER_PROMOTED_SHIFTS` are at
+    /// twice this.
+    pub(crate) place: u8,
+    /// Ours.
+    pub(crate) param: u32,
+    /// The program checks its other reads against the view's size, which a
+    /// bind gives it (`larp_shader::emit::PromotedSrv::sized`,
+    /// `USER_PROMOTED_SIZE`).
+    pub(crate) sized: bool,
+}
+
+/// [`PromotedBuffer`] of the view `view` of a translation, bound at root
+/// parameter `param`; none for one this host cannot bind as the program
+/// reads it: a register outside the views' own, or reads past what the
+/// buffer of zeros holds, which is bound where a table holds no such view
+/// (`crate::shadow::zeros`, 64 KiB). No translation gives either; an entry
+/// of the shader cache is only as right as its bytes.
+fn promoted_buffer(view: &larp_shader::emit::PromotedSrv, param: u32) -> Option<PromotedBuffer> {
+    use larp_shader::emit::{PROMOTED_SRV_BASE, PROMOTED_SRV_MOST};
+    let place = view.register.checked_sub(PROMOTED_SRV_BASE).filter(|&k| k < PROMOTED_SRV_MOST)?;
+    (view.reach <= 1 << 16).then_some(PromotedBuffer {
+        slot: view.slot,
+        entry: view.entry,
+        reach: view.reach,
+        place,
+        param,
+        sized: view.sized,
+    })
+}
+
 /// What a bind of a stage reads of its program alone, laid out once when
 /// the host pipeline is made (`crate::draw`'s `bind` and `table_lists`).
 pub(crate) struct Plan {
+    /// A surviving stride-table root, including explicit replacement bindings.
+    pub(crate) needs_strides: bool,
+    /// Buffer preparation is independent of the stride load surviving DCE.
+    pub(crate) uses_heap_buffers: bool,
+    /// A single CPU-evaluable buffer. Mixed or unknown indices use the sweep.
+    pub(crate) heap_buffer: Option<larp_shader::resource::HeapUse>,
     /// It reads its view tables through lists (`t<SLOT_TABLES>`).
     pub(crate) lists: bool,
-    /// It reads list words from its user data (`USER_TABLE_WORD`), which a
-    /// bind fills from the lists it builds.
-    pub(crate) words: bool,
+    /// The two phases of immutable user-data reads, with list words first.
+    pub(crate) user_data: UserDataPlan,
     /// It reads title memory by address (`t<SLOT_MEMORY>`); it traces a
     /// host structure (a structure view's root SRV).
     pub(crate) memory: bool,
@@ -566,7 +871,8 @@ pub(crate) struct TablePlan {
     pub(crate) halves: Vec<u32>,
     pub(crate) half_dwords: Vec<u32>,
     /// The entries whose dword the shader takes as a view's slot alone
-    /// (`slot_views`), as bits (entry k is bit k % 64 of word k / 64);
+    /// (`slot_views`), and those whose reads need the view's end
+    /// ([`ended_entries`]), as bits (entry k is bit k % 64 of word k / 64);
     /// `every_slot`: every entry of the table. At the others a buffer
     /// view's bytes may be named by their place.
     pub(crate) slot_bits: Vec<u64>,
@@ -576,6 +882,33 @@ pub(crate) struct TablePlan {
     /// computed ones. Diagnostics builds.
     #[cfg(feature = "diagnostics")]
     pub(crate) constant_reads: Vec<(u32, u32, u32)>,
+}
+
+/// Whether the records of [`ended_entries`] get views with an end: on unless
+/// `LARP_HIT_RECORD_ENDS=0`.
+fn hit_record_ends() -> bool {
+    static ON: std::sync::LazyLock<bool> =
+        std::sync::LazyLock::new(|| larp_core::switch::asked("LARP_HIT_RECORD_ENDS").unwrap_or(true));
+    *ON
+}
+
+/// The table entries (root parameter, entry) whose reads may pass the end of the title's view
+/// and rely on the zeros the console gives there. A buffer view named by its bytes' place has no
+/// end (`larp_shader::emit::BYTES_IN_HEAP`): such a read would return whatever memory follows.
+///
+/// They are the 64-byte records of the programs that look up what a ray hit: an object drawn in
+/// a batch reads its paint there by its number in the batch, and where the batch has no paint of
+/// its own the title binds one record, so that every object but the first reads past it. The
+/// programs are known by the two lists of the scene's records that only they read, of 68 and of
+/// 116 bytes each.
+fn ended_entries(table_used: &[larp_shader::UsedResource]) -> Vec<(u8, u32)> {
+    let records = |stride| {
+        table_used.iter().filter(move |u| u.kind == larp_shader::ResourceType::Srv && u.stride == stride)
+    };
+    if records(68).next().is_none() || records(116).next().is_none() {
+        return Vec::new();
+    }
+    records(64).map(|u| (u.slot, u.table_offset_dwords / 8)).collect()
 }
 
 impl Plan {
@@ -596,6 +929,7 @@ impl Plan {
                 .map(|u| (u.slot, u.dword));
         }
         let table_used: Vec<_> = t.used.iter().filter(|u| u.root == RootType::Table).copied().collect();
+        let ended = if hit_record_ends() { ended_entries(&table_used) } else { Vec::new() };
         let mut slots: Vec<u8> = host
             .user_data
             .iter()
@@ -630,12 +964,18 @@ impl Plan {
                     used,
                     named,
                     named_bits,
-                    indexed: host.root_indexed_views.iter().filter(|v| v.table_slot == slot).copied().collect(),
+                    indexed: host.root_indexed_views.iter().filter(|v| v.heap_use().is_none() && v.table_slot == slot).copied().collect(),
                     halves,
                     half_dwords,
                     slot_bits: {
                         let mut bits = Vec::new();
-                        for v in host.slot_views.iter().filter(|v| v.0 == slot && v.1 != larp_shader::emit::EVERY_ENTRY) {
+                        for v in host
+                            .slot_views
+                            .iter()
+                            .filter(|v| v.1 != larp_shader::emit::EVERY_ENTRY)
+                            .chain(&ended)
+                            .filter(|v| v.0 == slot)
+                        {
                             let at = v.1 as usize / 64;
                             if bits.len() <= at {
                                 bits.resize(at + 1, 0u64);
@@ -655,13 +995,22 @@ impl Plan {
                 }
             })
             .collect();
-        let words = host.user_data.iter().any(|u| u.root == RootType::Other(larp_shader::emit::USER_TABLE_WORD));
+        let user_data = UserDataPlan::of(&host.user_data);
+        use larp_shader::resource::HeapUse;
+        let needs_strides = host.root_srvs.contains(&larp_shader::emit::SLOT_STRIDES);
+        let mut buffers = host.root_indexed_views.iter().filter_map(|v| v.heap_use())
+            .filter(|u| *u != HeapUse::DynamicTexture);
+        let first = buffers.next();
+        let heap_buffer = first.filter(|u| !t.replaced && matches!(u, HeapUse::RootIndexedHeap { .. }) && buffers.next().is_none());
         Plan {
+            needs_strides,
+            uses_heap_buffers: needs_strides || first.is_some(),
+            heap_buffer,
             // Lists also for a program that reads some of their words only
             // from its user data (`USER_TABLE_WORD`): building them is what
             // makes the views they name readable and what the words come from.
-            lists: host.root_srvs.contains(&SLOT_TABLES) || words,
-            words,
+            lists: host.root_srvs.contains(&SLOT_TABLES) || user_data.has_words(),
+            user_data,
             memory: host.root_srvs.contains(&SLOT_MEMORY),
             structures: host.root_srvs.iter().any(|&s| sites::is_rtas_slot(s)),
             biased,
@@ -693,8 +1042,87 @@ impl Stage {
     }
 }
 
+/// The code of a mesh pipeline's two stages with the mesh shader handing its triangles to the
+/// pixel shader, which solves its barycentrics from them (`larp_shader::emit::with_triangles`):
+/// for a host without barycentrics. None where they do not translate so, where the mesh shader has
+/// no room for it, or where a stage's code is not the translator's: the pipeline is then refused
+/// as before.
+fn triangles_handed_on(stages: &[Stage]) -> Option<Vec<Arc<[u8]>>> {
+    triangles_handed_on_by(stages, |stage| {
+        let s = &stage.shader;
+        super::catch_translation(s.stage, &s.hash, stage.quad, || {
+            crate::shader_cache::host_shader_triangles(&s.container, Some(&s.blake3), stage.quad, stage.fallback)
+        })
+    })
+}
+
+/// [`triangles_handed_on`] with the translation of a stage for it from `translate`.
+fn triangles_handed_on_by(
+    stages: &[Stage],
+    translate: impl Fn(&Stage) -> Result<larp_shader::emit::HostShader, String>,
+) -> Option<Vec<Arc<[u8]>>> {
+    let shaders = || stages.iter().map(|s| &s.shader.hash).collect::<Vec<_>>();
+    let mut codes = Vec::new();
+    for stage in stages {
+        let t = stage.translated();
+        if t.replaced {
+            return None;
+        }
+        let host = match translate(stage) {
+            Ok(host) => host,
+            Err(error) => {
+                tracing::info!(%error, shaders = ?shaders(), "barycentrics behind a mesh shader: a stage does not translate for them");
+                return None;
+            }
+        };
+        if !bound_alike(&host, &t.host) {
+            tracing::warn!(shaders = ?shaders(), "barycentrics behind a mesh shader: a stage's bindings differ");
+            return None;
+        }
+        codes.push(Arc::<[u8]>::from(host.dxil));
+    }
+    if !(larp_shader::emit::hands_on_triangles(&codes[0]) && larp_shader::emit::solves_barycentrics(&codes[1])) {
+        tracing::info!(shaders = ?shaders(), "barycentrics behind a mesh shader: no room for its triangles");
+        return None;
+    }
+    Some(codes)
+}
+
+/// Whether `made` reads what a bind for `own` gives it: the root signature is made from a stage's
+/// own translation, and so is what each bind puts there (a user-data dword by its place, which
+/// under `LARP_USER_DATA_DENSE` is the order of the program's reads; the kind of a table's view;
+/// the table views bound as root views under `LARP_PROMOTE_SRVS`).
+fn bound_alike(made: &larp_shader::emit::HostShader, own: &larp_shader::emit::HostShader) -> bool {
+    made.user_data == own.user_data
+        && made.static_samplers == own.static_samplers
+        && made.root_cbvs == own.root_cbvs
+        && made.root_srvs == own.root_srvs
+        && made.root_uavs == own.root_uavs
+        && made.root_indexed_views == own.root_indexed_views
+        && made.half_views == own.half_views
+        && made.slot_views == own.slot_views
+        && made.promoted_srvs == own.promoted_srvs
+}
+
 fn should_retry_without_replacement(device_healthy: bool, any_replaced: bool) -> bool {
     device_healthy && any_replaced
+}
+
+/// Whether a stage translated as `t` has another translation to make a
+/// refused pipeline from ([`Shader::translate_unreplaced`]): its code is a
+/// replacement's, or it binds table buffer views as root views
+/// (`LARP_PROMOTE_SRVS`), which take two dwords each of a root signature's
+/// 64 (`larp_shader::emit::ROOT_SIGNATURE_DWORDS`) that its stages share.
+fn has_plain_translation(t: &Translated) -> bool {
+    t.replaced || !t.host.promoted_srvs.is_empty()
+}
+
+/// The dwords of the root parameters `params` where they pass a root
+/// signature's and a stage binds table buffer views as root views
+/// (`root_views`); none for a pipeline without such views, whatever its
+/// parameters take.
+fn past_with_root_views(params: &[D3D12_ROOT_PARAMETER1], root_views: bool) -> Option<u32> {
+    root_views.then(|| root_cost(params).0).filter(|&dwords| dwords > larp_shader::emit::ROOT_SIGNATURE_DWORDS)
 }
 
 enum BuildOutcome {
@@ -704,6 +1132,38 @@ enum BuildOutcome {
 
 fn translation(s: &Shader, quad: bool) -> Option<&Translated> {
     if quad { s.quad_translated() } else { s.translated() }
+}
+
+/// Keeps the first bind of a host pipeline from running on two threads at once.
+///
+/// The title records on several threads, so two of them can be the first to
+/// bind the same new pipeline together. Direct3D allows that. On NVIDIA cards
+/// the driver has been seen to read through a null pointer with two threads at
+/// the same instruction and the same driver object: it seems to finish a
+/// pipeline at its first bind without a guard. The first bind here holds a lock
+/// that others of the same pipeline wait for; a later one costs one load.
+#[derive(Default)]
+pub(crate) struct FirstBind {
+    done: std::sync::atomic::AtomicBool,
+    first: std::sync::Mutex<()>,
+    /// Binds that found no first bind finished and went on to the lock.
+    #[cfg(test)]
+    arrived: std::sync::atomic::AtomicU32,
+}
+
+impl FirstBind {
+    pub(crate) fn run(&self, bind: impl FnOnce()) {
+        use std::sync::atomic::Ordering;
+        // Acquire: what the finished first bind did happens before this one.
+        if self.done.load(Ordering::Acquire) {
+            return bind();
+        }
+        #[cfg(test)]
+        self.arrived.fetch_add(1, Ordering::Relaxed);
+        let _first = self.first.lock().unwrap_or_else(|e| e.into_inner());
+        bind();
+        self.done.store(true, Ordering::Release);
+    }
 }
 
 pub(crate) struct HostPipeline {
@@ -743,6 +1203,10 @@ pub(crate) struct HostPipeline {
     /// What the card's time spent in it goes under (`crate::cardzones::pipeline`): made at its
     /// first mark and kept for the run.
     pub(crate) card_name: std::sync::OnceLock<&'static str>,
+    /// The same pipeline from its stages' plain translations ([`HostPipeline::plain`]);
+    /// `None` inside: it could not be made.
+    pub(crate) plain: OnceLock<Option<Box<HostPipeline>>>,
+    pub(crate) first_bind: FirstBind,
 }
 
 /// Group-base binding of a compute stage whose user data are the root constants at
@@ -891,6 +1355,48 @@ impl HostPipeline {
     /// state `g`, or for one compute shader. With `quad`, the quad mask
     /// variant of the graphics one (`super::quad_pipeline`).
     pub(crate) fn new(shaders: &[Arc<Shader>], g: Option<&GraphicsState>, quad: bool) -> Option<HostPipeline> {
+        Self::new_as(shaders, g, quad, false)
+    }
+
+    /// The same pipeline with every buffer view of a table read through the table's list, once
+    /// a bind has met a view a root shader resource view cannot stand for
+    /// (`crate::draw::State::bind_fitting`): the bind after it, and every later one, runs with
+    /// this. None until then, for every pipeline that binds no such views (all of them without
+    /// `LARP_PROMOTE_SRVS`), and where it could not be made ([`HostPipeline::plain_tried`]).
+    pub(crate) fn plain(&self) -> Option<&HostPipeline> {
+        self.plain.get()?.as_deref()
+    }
+
+    /// Whether [`HostPipeline::plain`] was asked for: with none made, the views a root view
+    /// cannot stand for are bound as far as it can.
+    pub(crate) fn plain_tried(&self) -> bool {
+        self.plain.get().is_some()
+    }
+
+    /// [`HostPipeline::plain`], made at the first ask on the thread that asks (a second ask
+    /// waits for it): `shaders` and `g` are what this pipeline was made from. The draw or
+    /// dispatch waits, for it reads other data than the title's with this pipeline.
+    pub(crate) fn plain_or_make(&self, shaders: &[Arc<Shader>], g: Option<&GraphicsState>) -> Option<&HostPipeline> {
+        self.plain
+            .get_or_init(|| {
+                let quad = self.quad_stage || self.stages.iter().any(|s| s.quad);
+                let made = Self::new_as(shaders, g, quad, true).map(Box::new);
+                // What the making left on this thread for the warm manifest is of another
+                // pipeline than the title pipeline's key names (`super::make`).
+                super::blobs::take_last_name();
+                super::samplers::take_run_own();
+                tracing::info!(
+                    pipeline = %self.name,
+                    made = made.is_some(),
+                    "table buffer views as root views: a table holds a view a root view cannot stand for, the \
+                     pipeline reads its tables through lists from here on"
+                );
+                made
+            })
+            .as_deref()
+    }
+
+    fn new_as(shaders: &[Arc<Shader>], g: Option<&GraphicsState>, quad: bool, plain: bool) -> Option<HostPipeline> {
         let host = host()?;
         // The adapter does not change for the process: ask DXGI once, not
         // once per pipeline.
@@ -907,6 +1413,7 @@ impl HostPipeline {
             shaders,
             g,
             quad,
+            plain,
         );
         if made.is_some() {
             // The NVIDIA driver maps and reads its shader cache as pipelines are made.
@@ -940,6 +1447,7 @@ impl HostPipeline {
         shaders: &[Arc<Shader>],
         g: Option<&GraphicsState>,
         quad: bool,
+        plain: bool,
     ) -> Option<HostPipeline> {
         let _zone = larp_tracy::zone!("host pipeline", "{shaders:?}");
         // For the report when the host device is removed: what this thread
@@ -1007,13 +1515,22 @@ impl HostPipeline {
                 fallbacks,
             )
         };
+        if plain {
+            // The stages that bind table buffer views as root views (a pixel or a compute
+            // stage's program, never a first stage's) from their plain translations, any other
+            // as it is.
+            let bound = |s: &Shader, q| translation(s, q).is_some_and(|t| !t.host.promoted_srvs.is_empty());
+            let fallbacks: Vec<bool> = stages.iter().map(|&(s, _, q)| bound(s, q)).collect();
+            let all = stages.iter().zip(&fallbacks).all(|(&(s, _, q), &f)| !f || s.translate_unreplaced(q).is_some());
+            return if all && fallbacks.contains(&true) { try_build(&stages, Some(fallbacks)).ok() } else { None };
+        }
         match try_build(&stages, None) {
             Ok(pso) => Some(pso),
             Err(BuildOutcome::PassedOver) => None,
             Err(BuildOutcome::Refused) => {
                 let any_replaced = stages
                     .iter()
-                    .any(|&(s, _, q)| translation(s, q).is_some_and(|t| t.replaced));
+                    .any(|&(s, _, q)| translation(s, q).is_some_and(has_plain_translation));
                 // SAFETY: plain COM query on a live device.
                 let healthy = unsafe { device.GetDeviceRemovedReason() }.is_ok();
                 if !should_retry_without_replacement(healthy, any_replaced) {
@@ -1022,7 +1539,7 @@ impl HostPipeline {
                 let fallbacks: Vec<bool> = stages
                     .iter()
                     .map(|&(s, _, q)| {
-                        translation(s, q).is_some_and(|t| t.replaced) && s.translate_unreplaced(q).is_some()
+                        translation(s, q).is_some_and(has_plain_translation) && s.translate_unreplaced(q).is_some()
                     })
                     .collect();
                 if !fallbacks.iter().any(|&fallback| fallback) {
@@ -1041,7 +1558,8 @@ impl HostPipeline {
                 }
                 tracing::warn!(
                     ?shaders,
-                    "host pipeline: refused with shader replacement on healthy device, retrying with translated stages"
+                    "host pipeline: refused with a shader replacement or with table views bound as root views on a \
+                     healthy device, retrying with the stages' plain translations"
                 );
                 try_build(&fallback_stages, Some(fallbacks)).ok()
             }
@@ -1163,6 +1681,7 @@ impl HostPipeline {
                 root_cbvs: Vec::new(),
                 root_srvs: Vec::new(),
                 root_uavs: Vec::new(),
+                promoted_srvs: Vec::new(),
                 walks_listed: !t.root_srvs.iter().any(|&s| larp_shader::emit::sites::is_rtas_slot(s))
                     && u64::from_str_radix(&shader.hash, 16).is_ok_and(larp_shader::emit::sites::listed),
                 heap_structures: !fallback && crate::shader_replace::heap_structures(&shader.hash),
@@ -1257,6 +1776,30 @@ impl HostPipeline {
                     });
                 }
             }
+            // The table buffer views the stage reads as root shader resource
+            // views, at their own registers: root descriptors as the title's
+            // root SRVs are, bound at each draw to the address of the bytes
+            // of the view the table holds then (`crate::draw`). Their data
+            // is volatile ([`root_descriptor_flags`]): a view may be of
+            // bytes a dispatch writes while the address stays bound.
+            for view in &t.promoted_srvs {
+                let Some(bound) = promoted_buffer(view, params.len() as u32) else {
+                    tracing::warn!(?shaders, ?view, "host root signature: refused, a table buffer view it cannot bind as a root view");
+                    return Err(BuildOutcome::Refused);
+                };
+                stage.promoted_srvs.push(bound);
+                params.push(D3D12_ROOT_PARAMETER1 {
+                    ParameterType: D3D12_ROOT_PARAMETER_TYPE_SRV,
+                    Anonymous: D3D12_ROOT_PARAMETER1_0 {
+                        Descriptor: D3D12_ROOT_DESCRIPTOR1 {
+                            ShaderRegister: u32::from(view.register),
+                            RegisterSpace: ROOT_CBV_SPACE,
+                            Flags: root_descriptor_flags(D3D12_ROOT_PARAMETER_TYPE_SRV, view.register),
+                        },
+                    },
+                    ShaderVisibility: visibility,
+                });
+            }
             sampled.push(&t.static_samplers);
             for (n, s) in t.static_samplers.iter().enumerate() {
                 samplers.push(D3D12_STATIC_SAMPLER_DESC {
@@ -1305,9 +1848,25 @@ impl HostPipeline {
                 return Err(BuildOutcome::Refused);
             }
         };
+        // Behind a mesh shader no geometry stage can write what a pixel shader translated
+        // without barycentrics reads: both stages take their translations for that.
+        let codes = match codes.get(1) {
+            Some(ps) if is_mesh && larp_shader::emit::reads_emulated_barycentrics(ps) => {
+                triangles_handed_on(&bound).unwrap_or(codes)
+            }
+            _ => codes,
+        };
         // Where the driver keeps the static samplers: a part of the blobs'
         // names beside the root signature.
         let places = super::samplers::places(device, &sampled);
+        // A root signature holds 64 dwords. One that passes them with table
+        // views bound as root views (a pixel stage's beside a first stage
+        // with much user data) is made again from the stages' plain
+        // translations (`make_on`); any other goes to the host as it is.
+        if let Some(dwords) = past_with_root_views(&params, bound.iter().any(|s| !s.promoted_srvs.is_empty())) {
+            tracing::warn!(?shaders, dwords, "host root signature: refused, its parameters pass 64 dwords");
+            return Err(BuildOutcome::Refused);
+        }
         let (root, root_blob) = match root_signature(device, &params, &samplers, is_compute, deny) {
             Ok(root) => root,
             Err(e) => {
@@ -1342,10 +1901,12 @@ impl HostPipeline {
                 device,
                 &name,
                 "compute",
-                // SAFETY: the description points at live data; the cached
-                // blob outlives the call.
-                |cached| unsafe {
-                    device.CreateComputePipelineState(&*with_cached(&desc, cached, |d, c| d.CachedPSO = c))
+                |cached| {
+                    let _compiling = compiling(|| format!("{shaders:?}"));
+                    // SAFETY: the description and cached blob outlive the driver call.
+                    unsafe {
+                        device.CreateComputePipelineState(&*with_cached(&desc, cached, |d, c| d.CachedPSO = c))
+                    }
                 },
             );
             let pso = match made {
@@ -1361,6 +1922,7 @@ impl HostPipeline {
             crate::host::name(&pso, || format!("{shaders:?}"));
             let group_base = bound.first().and_then(|stage| group_base_in(stage.user_data, &stage.translated().host));
             return Ok(HostPipeline {
+                first_bind: FirstBind::default(),
                 compute: true,
                 group_base,
                 mesh: false,
@@ -1377,6 +1939,7 @@ impl HostPipeline {
                 sample_mask: u32::MAX,
                 quad_stage: false,
                 card_name: std::sync::OnceLock::new(),
+                plain: OnceLock::new(),
             });
         }
         let Some(g) = g else {
@@ -1426,7 +1989,7 @@ impl HostPipeline {
             // Before the host compiles it: a crash in the driver's compiler
             // leaves this line without the "made" line after it.
             tracing::trace!(?shaders, "host pipeline: creating");
-            let pso = match mesh_pipeline(device, &root, code(0), code(1), g, raster, sample_mask, depth_bounds, &name) {
+            let pso = match mesh_pipeline(device, &root, code(0), code(1), g, raster, sample_mask, depth_bounds, &name, || format!("{shaders:?}")) {
                 Ok(pso) => pso,
                 // Its blob is on disk: not made now (`super::blobs::unless_on_disk`).
                 Err(_) if super::blobs::passed_over() => return Err(BuildOutcome::PassedOver),
@@ -1439,6 +2002,7 @@ impl HostPipeline {
             tracing::trace!(?shaders, "host mesh pipeline: made");
             crate::host::name(&pso, || format!("{shaders:?}"));
             return Ok(HostPipeline {
+                first_bind: FirstBind::default(),
                 compute: false,
                 group_base: None,
                 mesh: true,
@@ -1455,6 +2019,7 @@ impl HostPipeline {
                 sample_mask: g.sample_mask,
                 quad_stage: has_quad_stage,
                 card_name: std::sync::OnceLock::new(),
+                plain: OnceLock::new(),
             });
         }
 
@@ -1533,16 +2098,25 @@ impl HostPipeline {
         };
         let make = |desc: &D3D12_GRAPHICS_PIPELINE_STATE_DESC, name: &str| {
             if depth_bounds {
-                return graphics_depth_bounds_pipeline(device, &root, desc, g.depth1(), name);
+                return graphics_depth_bounds_pipeline(
+                    device,
+                    &root,
+                    desc,
+                    g.depth1(),
+                    name,
+                    || format!("{shaders:?}"),
+                );
             }
             super::blobs::pipeline(
                 device,
                 name,
                 "graphics",
-                // SAFETY: the description points at live data; the cached
-                // blob outlives the call.
-                |cached| unsafe {
-                    device.CreateGraphicsPipelineState(&*with_cached(desc, cached, |d, c| d.CachedPSO = c))
+                |cached| {
+                    let _compiling = compiling(|| format!("{shaders:?}"));
+                    // SAFETY: the description and cached blob outlive the driver call.
+                    unsafe {
+                        device.CreateGraphicsPipelineState(&*with_cached(desc, cached, |d, c| d.CachedPSO = c))
+                    }
                 },
             )
         };
@@ -1594,6 +2168,7 @@ impl HostPipeline {
             "host pipeline: graphics state"
         );
         Ok(HostPipeline {
+            first_bind: FirstBind::default(),
             compute: false,
             group_base: None,
             mesh: false,
@@ -1609,6 +2184,7 @@ impl HostPipeline {
             sample_mask: g.sample_mask,
             quad_stage: has_quad_stage,
             card_name: std::sync::OnceLock::new(),
+            plain: OnceLock::new(),
             state: {
                 let (d, r, b) = (&g.depth, &g.rasterizer, &g.blend.RenderTarget[0]);
                 let face = |f: &D3D12_DEPTH_STENCILOP_DESC| {
@@ -1673,6 +2249,7 @@ fn stream_pipeline<S>(
     stream: &mut S,
     name: &str,
     kind: &str,
+    what: impl Fn() -> String,
 ) -> windows::core::Result<ID3D12PipelineState> {
     use windows::core::Interface;
     /// The stream with a cached pipeline after its subobjects
@@ -1698,7 +2275,9 @@ fn stream_pipeline<S>(
         device,
         name,
         kind,
-        |cached| match cached {
+        |cached| {
+            let _compiling = compiling(&what);
+            match cached {
             // SAFETY: the stream holds whole subobjects pointing at live data.
             None => unsafe { device2.CreatePipelineState(&desc) },
             Some(_) => {
@@ -1714,6 +2293,7 @@ fn stream_pipeline<S>(
                 };
                 // SAFETY: as above; the cached blob outlives the call.
                 unsafe { device2.CreatePipelineState(&desc) }
+            }
             }
         },
     )
@@ -1746,6 +2326,7 @@ fn graphics_depth_bounds_pipeline(
     d: &D3D12_GRAPHICS_PIPELINE_STATE_DESC,
     depth: D3D12_DEPTH_STENCIL_DESC1,
     name: &str,
+    what: impl Fn() -> String,
 ) -> windows::core::Result<ID3D12PipelineState> {
     use windows::core::Interface;
     #[repr(C)]
@@ -1790,13 +2371,13 @@ fn graphics_depth_bounds_pipeline(
     };
     if d.GS.pShaderBytecode.is_null() {
         let mut stream = base;
-        stream_pipeline(device, &mut stream, name, "graphics")
+        stream_pipeline(device, &mut stream, name, "graphics", &what)
     } else {
         let mut stream = StreamGs {
             base,
             gs: Sub(D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_GS, d.GS),
         };
-        stream_pipeline(device, &mut stream, name, "graphics")
+        stream_pipeline(device, &mut stream, name, "graphics", &what)
     }
 }
 
@@ -1818,6 +2399,7 @@ fn mesh_pipeline(
     sample_mask: u32,
     depth_bounds: bool,
     name: &str,
+    what: impl Fn() -> String,
 ) -> windows::core::Result<ID3D12PipelineState> {
     use windows::core::Interface;
     #[repr(C)]
@@ -1851,7 +2433,7 @@ fn mesh_pipeline(
                 D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE,
             ),
         };
-        stream_pipeline(device, &mut stream, name, "mesh")
+        stream_pipeline(device, &mut stream, name, "mesh", &what)
     };
     if depth_bounds {
         let mut stream = Stream {
@@ -1870,7 +2452,7 @@ fn mesh_pipeline(
                 D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE,
             ),
         };
-        stream_pipeline(device, &mut stream, name, "mesh")
+        stream_pipeline(device, &mut stream, name, "mesh", &what)
     } else {
         build(Sub(D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_DEPTH_STENCIL, g.depth))
     }
@@ -1951,7 +2533,11 @@ fn shared_layout(
         sites::{SLOT_RT_COUNTS, SLOT_RTAS},
     };
     use crate::rt::{SLOT_INSTANCES, SLOT_POOL};
-    if is_amd || !shader.static_samplers.is_empty() || !shader.root_cbvs.is_empty() {
+    if is_amd
+        || !shader.static_samplers.is_empty()
+        || !shader.root_cbvs.is_empty()
+        || !shader.promoted_srvs.is_empty()
+    {
         return None;
     }
     let layout = match visibility {
@@ -2264,6 +2850,63 @@ fn cached_root(device: &ID3D12Device, bytes: &[u8]) -> windows::core::Result<ID3
 }
 
 #[cfg(test)]
+mod first_bind_tests {
+    use super::FirstBind;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::mpsc::channel;
+    use std::time::{Duration, Instant};
+
+    /// The first bind is held open until four others have passed the check for
+    /// a finished one, so each of them has to wait. A bind that does not wait
+    /// runs before the first is over, or without the lock.
+    #[test]
+    fn others_wait_for_the_first_bind_and_later_ones_do_not_wait() {
+        const OTHERS: u32 = 4;
+        const LONG: Duration = Duration::from_secs(30);
+        let (first, over) = (FirstBind::default(), AtomicBool::new(false));
+        std::thread::scope(|scope| {
+            let (entered, inside) = channel();
+            let (leave, go) = channel::<()>();
+            let (first, over) = (&first, &over);
+            scope.spawn(move || {
+                first.run(|| {
+                    entered.send(()).unwrap();
+                    go.recv().unwrap();
+                    over.store(true, Ordering::Release);
+                });
+            });
+            inside.recv_timeout(LONG).unwrap();
+            let (bound, binds) = channel();
+            for _ in 0..OTHERS {
+                let bound = bound.clone();
+                scope.spawn(move || {
+                    first.run(|| {
+                        let locked = first.first.try_lock().is_err();
+                        bound.send((over.load(Ordering::Acquire), locked)).unwrap();
+                    });
+                });
+            }
+            // These bounds only end a broken run; nothing is concluded from time.
+            let since = Instant::now();
+            while first.arrived.load(Ordering::Relaxed) != 1 + OTHERS {
+                assert!(binds.try_recv().is_err(), "a bind ran before the first was over");
+                assert!(since.elapsed() < LONG, "the others never came to the lock");
+                std::thread::yield_now();
+            }
+            leave.send(()).unwrap();
+            for _ in 0..OTHERS {
+                assert_eq!(binds.recv_timeout(LONG), Ok((true, true)), "(first bind over, lock held)");
+            }
+        });
+        // Afterwards one bind may run inside another's time.
+        let mut nested = false;
+        first.run(|| first.run(|| nested = true));
+        assert!(nested);
+        assert_eq!(first.arrived.load(Ordering::Relaxed), 1 + 4, "a later bind took the lock");
+    }
+}
+
+#[cfg(test)]
 mod cache_tests {
     use super::*;
 
@@ -2467,6 +3110,7 @@ mod replacement_fallback_tests {
             lds_meetings: [0; 2],
             constant_reads: Vec::new(),
             slot_views: Vec::new(),
+            promoted_srvs: Vec::new(),
         }
     }
 
@@ -2488,6 +3132,81 @@ mod replacement_fallback_tests {
     }
 
     #[test]
+    fn a_refused_pipeline_is_made_again_from_plain_translations_of_replaced_or_promoted_stages() {
+        // Neither: nothing else to make the pipeline from.
+        let t = translated(HwStage::Ps, vec![], 4, false);
+        assert!(!has_plain_translation(&t));
+        // A replacement's code.
+        assert!(has_plain_translation(&translated(HwStage::Ps, vec![], 4, true)));
+        // Table buffer views bound as root views (two dwords each of the signature's 64).
+        let mut t = translated(HwStage::Ps, vec![], 4, false);
+        t.host.promoted_srvs.push(larp_shader::emit::PromotedSrv { register: 128, slot: 1, entry: 2, reach: 16, sized: false });
+        assert!(has_plain_translation(&t));
+    }
+
+    #[test]
+    fn only_a_pipeline_with_root_views_of_table_buffers_is_refused_for_its_size_here() {
+        let view = D3D12_ROOT_PARAMETER1 { ParameterType: D3D12_ROOT_PARAMETER_TYPE_SRV, ..Default::default() };
+        // 32 root views take the 64 dwords of a root signature whole.
+        let mut params = vec![view; 32];
+        assert_eq!(past_with_root_views(&params, true), None);
+        params.push(view);
+        assert_eq!(past_with_root_views(&params, true), Some(66));
+        // Without such views the host answers for it, as it did.
+        assert_eq!(past_with_root_views(&params, false), None);
+    }
+
+    #[test]
+    fn a_table_buffer_view_is_bound_as_a_root_view_only_as_its_program_reads_it() {
+        use larp_shader::emit::PromotedSrv;
+        let view = |register: u8, reach: u32| PromotedSrv { register, slot: 3, entry: 7, reach, sized: false };
+        // Its place among the stage's views is its register from 128 on; sixteen at most.
+        assert_eq!(
+            promoted_buffer(&view(128, 64), 9),
+            Some(PromotedBuffer { slot: 3, entry: 7, reach: 64, place: 0, param: 9, sized: false })
+        );
+        assert_eq!(promoted_buffer(&view(143, 1 << 16), 9).map(|b| b.place), Some(15));
+        assert_eq!(promoted_buffer(&view(144, 64), 9), None);
+        assert_eq!(promoted_buffer(&view(127, 64), 9), None);
+        // Reads past the 64 KiB of the buffer of zeros.
+        assert_eq!(promoted_buffer(&view(128, (1 << 16) + 4), 9), None);
+        // Its data may change while it is bound.
+        assert_eq!(
+            root_descriptor_flags(D3D12_ROOT_PARAMETER_TYPE_SRV, 128),
+            D3D12_ROOT_DESCRIPTOR_FLAG_DATA_VOLATILE
+        );
+    }
+
+    #[test]
+    fn dynamic_heap_bvh_requires_a_sweep_alongside_an_exact_buffer() {
+        use larp_shader::{RootParam, RootType, ir, resource, structure};
+
+        let param = |root, slot, user_data, sgprs| RootParam {
+            root, slot, user_data, sgprs, table_offset_dwords: 0, base_register: 0,
+        };
+        let layout = [param(RootType::Constants, 0, 0, 4), param(RootType::ResourceHeap, 1, 6, 1)];
+        let plan = |image| {
+            let words = [
+                0xbe87_0380u32, 0x8f08_8501, // s7 = 0, s8 = s1 << 5
+                0xf40c_0403, 8 << 25, 0xe0c8_4000, 0x8004_0000, // atomic through s[16:19]
+                0x8708_ff02, 0x3e0, // s8 = s2 & 0x3e0, outside the CPU's low-mask form
+                0xf40c_0403, 8 << 25, image, 0x0004_0000, 0xbf81_0000,
+            ];
+            let code: Vec<_> = words.into_iter().flat_map(u32::to_le_bytes).collect();
+            let p = ir::build(&code, false, 16).expect("valid heap program");
+            let lanes = structure::structure(&p).expect("single block");
+            let resources = resource::track(&p, &layout, HwStage::Cs, Some(&lanes)).expect("heap views");
+            let mut t = translated(HwStage::Cs, vec![], 0, false);
+            t.host.root_indexed_views = resources.root_indexed_views;
+            Plan::of(&t)
+        };
+        assert!(plan(0xf000_0108).heap_buffer.is_some()); // image_load
+        let bvh = plan(0xf000_0001 | (0x67 << 18)); // image_bvh64_intersect_ray
+        assert!(bvh.uses_heap_buffers);
+        assert_eq!(bvh.heap_buffer, None);
+    }
+
+    #[test]
     fn shared_layout_requires_all_bindings_and_preserves_amd() {
         let mut cs = host_shader(HwStage::Cs, vec![], 24);
         cs.root_srvs = vec![255, 252];
@@ -2504,6 +3223,11 @@ mod replacement_fallback_tests {
         cs.root_cbvs.push(0);
         assert!(shared_layout(false, compute, &cs).is_none());
         cs.root_cbvs.clear();
+        // A table buffer view bound as a root view is a root parameter no shared layout has.
+        cs.promoted_srvs.push(larp_shader::emit::PromotedSrv { register: 128, slot: 1, entry: 2, reach: 16, sized: false });
+        assert!(shared_layout(false, compute, &cs).is_none());
+        cs.promoted_srvs.clear();
+        assert!(shared_layout(false, compute, &cs).is_some());
         cs.static_samplers.push(larp_shader::emit::StaticSampler::from_words([0; 4]));
         assert!(shared_layout(false, compute, &cs).is_none());
         assert!(shared_layout(false, compute, &host_shader(HwStage::Cs, vec![], 25)).is_none());
@@ -2530,7 +3254,7 @@ mod replacement_fallback_tests {
             t.host.root_srvs = vec![255, 252];
             t.host.root_uavs = vec![254];
             let cs = Shader::for_test("compute", "0000000000000001", t, None);
-            let pso = HostPipeline::make_on(&device, amd, false, false, || {}, &[cs], None, false)
+            let pso = HostPipeline::make_on(&device, amd, false, false, || {}, &[cs], None, false, false)
                 .expect("compute pipeline");
             (pso, super::super::blobs::take_last_name().expect("blob name"))
         };
@@ -2640,6 +3364,7 @@ mod replacement_fallback_tests {
             &[vs.clone(), ps.clone()],
             Some(&g),
             false,
+            false,
         )
         .expect("healthy device should fall back to translated PS after replacement is refused");
         let fallback_blob = super::super::blobs::take_last_name().expect("fallback blob name");
@@ -2664,6 +3389,7 @@ mod replacement_fallback_tests {
             &[vs.clone(), ps.clone()],
             Some(&g),
             false,
+            false,
         )
         .expect("second PSO should reuse the cached fallback translation");
         assert!(std::ptr::eq(cached_fallback, repeated_pso.stages[1].translated()));
@@ -2684,6 +3410,7 @@ mod replacement_fallback_tests {
             || {},
             &[vs, direct_ps],
             Some(&g),
+            false,
             false,
         )
         .expect("direct unreplaced PS builds");
@@ -2708,6 +3435,7 @@ mod replacement_fallback_tests {
                 unreplaced_ps.clone(),
             ],
             Some(&g),
+            false,
             false,
         );
         assert!(refused.is_none());
@@ -3028,6 +3756,7 @@ mod mesh_link_tests {
         HostShader {
             stage,
             dxil: dxil.to_vec(),
+            promoted_srvs: Vec::new(),
             user_data: Vec::new(),
             samplers: Vec::new(),
             static_samplers: Vec::new(),

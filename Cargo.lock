@@ -219,6 +219,7 @@ dependencies = [
  "blake3",
  "clap",
  "iced-x86",
+ "larp-archives",
  "larp-core",
  "larp-game",
  "larp-gpu",
@@ -233,6 +234,10 @@ dependencies = [
  "walkdir",
  "windows-sys",
 ]
+
+[[package]]
+name = "larp-archives"
+version = "0.1.0"
 
 [[package]]
 name = "larp-core"
@@ -277,6 +282,7 @@ dependencies = [
  "larp-formats",
  "larp-gpu",
  "larp-pipeline",
+ "larp-recommend",
  "larp-shader",
  "larp-tracy",
  "loom",
@@ -298,6 +304,7 @@ dependencies = [
  "larp-gpu",
  "larp-loader",
  "larp-pe",
+ "larp-recommend",
  "larp-tracy",
  "loom",
  "opus-pure",
@@ -339,6 +346,10 @@ dependencies = [
  "larp-tracy",
  "tracing",
 ]
+
+[[package]]
+name = "larp-recommend"
+version = "0.1.0"
 
 [[package]]
 name = "larp-shader"

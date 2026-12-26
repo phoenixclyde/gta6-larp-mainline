@@ -23,6 +23,8 @@ pub(super) enum Store {
     InvertY,
     WheelInvert,
     VehicleAutoCenter,
+    /// The analog trigger keys (F11), for this run only.
+    AnalogTriggers,
 }
 
 /// A row backed by the menu file or the live controls store.
@@ -55,12 +57,14 @@ pub(super) const STARTS: &[Start] = &[
     },
     Start { key: "invert_y", store: Store::InvertY, values: OFF_ON, first: None },
     Start { key: "wheel_invert", store: Store::WheelInvert, values: OFF_ON, first: None },
+    Start { key: "analog_triggers", store: Store::AnalogTriggers, values: OFF_ON, first: None },
     Start {
         key: "controls",
         store: Store::Menu,
         values: &[("auto", "menu.choice.auto"), ("direct", "look.controls.direct"), ("mnk", "look.controls.mnk"), ("pad", "look.controls.pad")],
         first: Some("LARP_CONTROLS"),
     },
+    Start { key: "native_kbm", store: Store::Menu, values: OFF_ON, first: Some("LARP_NATIVE_KBM") },
     Start {
         key: "prompts",
         store: Store::Menu,
@@ -118,12 +122,26 @@ pub(super) const STARTS: &[Start] = &[
         ],
         first: Some("LARP_HAPTICS_GAIN_DB"),
     },
+    Start { key: "heat_haze", store: Store::Menu, values: ON_OFF, first: Some("LARP_HEAT_HAZE") },
+    Start {
+        key: "lamp_contact_shadows",
+        store: Store::Menu,
+        values: &[("1", "menu.choice.on"), ("auto", "menu.choice.auto"), ("0", "menu.choice.off")],
+        first: Some("LARP_LAMP_CONTACT_SHADOWS"),
+    },
     Start { key: "mfg_unlocker", store: Store::Menu, values: OFF_ON, first: Some("LARP_MFG_UNLOCKER") },
     Start {
         key: "fg_backend",
         store: Store::Menu,
         values: &[("ngx", "look.fg_backend.larp"), ("streamline", "Streamline")],
         first: Some("LARP_FG_BACKEND"),
+    },
+    Start {
+        key: "dlss_preset",
+        store: Store::Menu,
+        // Only the presets NVIDIA's SDK does not mark as removed or reverting to the default.
+        values: &[("auto", "menu.choice.auto"), ("J", "J"), ("K", "K"), ("L", "L"), ("M", "M")],
+        first: Some("LARP_DLSS_PRESET"),
     },
     Start {
         key: "perf_overlay",
@@ -177,6 +195,27 @@ pub(super) const STARTS: &[Start] = &[
     },
     Start { key: "stretch", store: Store::Menu, values: OFF_ON, first: Some("LARP_STRETCH") },
     Start {
+        key: "game_language",
+        store: Store::Menu,
+        // Only languages the title's own package declares, each under its own name.
+        values: &[
+            ("auto", "menu.choice.auto"),
+            ("en-US", "English"),
+            ("de-DE", "Deutsch"),
+            ("fr-FR", "Français"),
+            ("it-IT", "Italiano"),
+            ("es-ES", "Español (España)"),
+            ("es-MX", "Español (Latinoamérica)"),
+            ("pt-BR", "Português (Brasil)"),
+            ("pl-PL", "Polski"),
+            ("ru-RU", "Русский"),
+            ("ko-KR", "한국어"),
+            ("zh-CN", "简体中文"),
+            ("zh-TW", "繁體中文"),
+        ],
+        first: Some("LARP_GAME_LANGUAGE"),
+    },
+    Start {
         key: "stream_budget",
         store: Store::Menu,
         values: &[("", "menu.value.default"), ("2000", "2000 MB"), ("3000", "3000 MB"), ("4000", "4000 MB"), ("5000", "5000 MB"), ("6000", "6000 MB")],
@@ -212,7 +251,7 @@ pub(super) fn name(text: &'static str) -> &'static str {
 pub(super) fn live_now(o: &Start) -> bool {
     match o.store {
         Store::VehicleAutoCenter => crate::vehicle::auto_center_hook_active(),
-        Store::Sensitivity | Store::InvertY | Store::WheelInvert => true,
+        Store::Sensitivity | Store::InvertY | Store::WheelInvert | Store::AnalogTriggers => true,
         Store::Menu => matches!(
             o.key,
             "display_mode" | "graphics_preset" | "ds_trigger_strength" | "ds_lightbar" | "haptics_gain"
@@ -224,7 +263,8 @@ pub(super) fn live_now(o: &Start) -> bool {
 pub(super) struct Selection {
     /// Where to open the chooser, even when the live value falls between presets.
     pub(super) index: usize,
-    pub(super) custom: Option<f32>,
+    /// The value's own text, when no preset is that value.
+    pub(super) custom: Option<String>,
 }
 
 impl Selection {
@@ -275,10 +315,8 @@ pub(super) fn selection(s: &State, i: usize) -> Selection {
             return Selection { index, custom: None };
         }
     }
-    if fixed(i)
-        && let Some(raw) = o.first.and_then(first_raw)
-        && let Some(index) = match_first_value(o, &raw)
-    {
+    let raw = if fixed(i) { o.first.and_then(first_raw) } else { None };
+    if let Some(index) = raw.as_deref().and_then(|raw| match_first_value(o, raw)) {
         return Selection { index, custom: None };
     }
     let index = match o.store {
@@ -288,10 +326,11 @@ pub(super) fn selection(s: &State, i: usize) -> Selection {
                 .map(|(i, (value, _))| (i, (value.parse::<f32>().expect("numeric sensitivity choice") - sens).abs()))
                 .min_by(|a, b| a.1.total_cmp(&b.1))
                 .expect("sensitivity presets");
-            return Selection { index, custom: (distance != 0.0).then_some(sens) };
+            return Selection { index, custom: (distance != 0.0).then(|| sens.to_string()) };
         }
         Store::InvertY => usize::from(mouse::look_invert_y()),
         Store::WheelInvert => usize::from(mouse::wheel_invert()),
+        Store::AnalogTriggers => usize::from(mouse::analog_triggers()),
         Store::VehicleAutoCenter => {
             let value = mouse::vehicle_auto_center_mode().ini_value();
             o.values.iter().position(|&(v, _)| v == value).unwrap_or(0)
@@ -302,7 +341,9 @@ pub(super) fn selection(s: &State, i: usize) -> Selection {
             .and_then(|k| o.values.iter().position(|(v, _)| *v == k))
             .unwrap_or_else(|| default_of(o)),
     };
-    Selection { index, custom: None }
+    // Fixed to something that is no preset: the menu's own choice does not count, so it is not shown.
+    let custom = raw.map(|raw| raw.trim().to_owned()).filter(|raw| !raw.is_empty());
+    Selection { index, custom }
 }
 
 /// The preset index used by menu navigation and settings import/export.
@@ -368,6 +409,14 @@ fn match_first_value(o: &Start, raw: &str) -> Option<usize> {
             "larp" => find("ngx"),
             _ => None,
         },
+        // NGX's own numbers of the presets.
+        "dlss_preset" => match lower.as_str() {
+            "10" => find("J"),
+            "11" => find("K"),
+            "12" => find("L"),
+            "13" => find("M"),
+            _ => None,
+        },
         "perf_overlay" => match lower.as_str() {
             "medium" | "on" | "true" | "yes" => find("1"),
             "small" => find("mini"),
@@ -386,7 +435,7 @@ fn match_first_value(o: &Start, raw: &str) -> Option<usize> {
             _ => None,
         },
         "panel_scale" | "panel_opacity" => find(lower.trim_end_matches('%').trim()),
-        "panel_corner" => find(&lower.replace('_', "-")),
+        "panel_corner" | "game_language" => find(&lower.replace('_', "-")),
         "sensitivity" => {
             let parsed = lower.parse::<f32>().ok()?;
             o.values
@@ -407,8 +456,32 @@ fn default_of(o: &Start) -> usize {
     if o.key == "panel_scale" { o.values.iter().position(|(v, _)| *v == "100").unwrap_or(0) } else { 0 }
 }
 
-/// Whether what goes first (the environment, the command line) fixes the option.
+/// Whether what goes first (the environment, the command line, the profile for
+/// small cards) fixes the option.
 pub(super) fn fixed(i: usize) -> bool {
+    first_fixes(i) || super::small_card::leaves_out(STARTS[i].key)
+}
+
+/// What fixes the option [`fixed`] says is, by name.
+pub(super) fn fixed_by(i: usize) -> &'static str {
+    if super::small_card::leaves_out(STARTS[i].key) {
+        larp_core::i18n::text("setting.small_card.label")
+    } else {
+        STARTS[i].first.unwrap_or_default()
+    }
+}
+
+/// Where to change what fixes it.
+pub(super) fn fixed_note(i: usize) -> String {
+    if super::small_card::leaves_out(STARTS[i].key) {
+        larp_core::i18n::text("menu.note.fixed_by_small_card").to_owned()
+    } else {
+        super::fixed_note(fixed_by(i))
+    }
+}
+
+/// Whether the environment or the command line fixes the option.
+fn first_fixes(i: usize) -> bool {
     match STARTS[i].first {
         Some(first) if first.starts_with("--") => std::env::args().any(|a| a == first || a.starts_with(&format!("{first}="))),
         Some(var) => env_chooses(std::env::var_os(var).as_deref()) && !SET_BY_MENU.lock().unwrap_or_else(|e| e.into_inner()).contains(&var),
@@ -446,6 +519,12 @@ pub(super) fn set(s: &mut State, i: usize, to: usize) {
         println!("settings       menu: panel_shown -> {}", name(o.values[to].1));
         return;
     }
+    if o.store == Store::AnalogTriggers {
+        // At once and not kept: they are off at every start.
+        mouse::set_analog_triggers(value == "1");
+        println!("settings       menu: analog_triggers -> {}", name(o.values[to].1));
+        return;
+    }
     let saved = match o.store {
         Store::Sensitivity => Some(mouse::set_sensitivity(value.parse().expect("numeric sensitivity choice"))),
         Store::InvertY => Some(mouse::set_invert_y(value == "1")),
@@ -453,7 +532,7 @@ pub(super) fn set(s: &mut State, i: usize, to: usize) {
         Store::VehicleAutoCenter => Some(mouse::set_vehicle_auto_center_mode(
             mouse::AutoCenterMode::parse(value).expect("vehicle auto-center choice"),
         )),
-        Store::Menu => None,
+        Store::AnalogTriggers | Store::Menu => None,
     };
     if let Some(result) = saved {
         match result {
@@ -531,6 +610,7 @@ pub(super) fn alt_enter_switched(s: &mut State, borderless: bool) {
     }
     menu::set_value(s, o.key, (to != 0).then_some(o.values[to].0));
     println!("settings       Alt+Enter: display_mode -> {} (kept for the next start)", name(o.values[to].1));
+    menu::refresh(s);
 }
 
 const PERFORMANCE_SETTINGS: &[(&str, &str)] = &[
@@ -578,7 +658,7 @@ pub(super) fn apply_performance_preset(s: &mut State) {
         .filter_map(|&(key, value)| {
             let index = s.opts.iter().position(|o| o.def.key == key)?;
             let opt = &s.opts[index];
-            if opt.env.is_some() {
+            if opt.fixed().is_some() {
                 return None;
             }
             Some((index, key, super::parse(opt.def, value)?))
@@ -586,7 +666,11 @@ pub(super) fn apply_performance_preset(s: &mut State) {
         .collect();
 
     if targets.is_empty() {
-        s.menu.note = Some(larp_core::i18n::text("look.preset.performance.fixed").to_owned());
+        let held = s.opts.iter().any(|o| o.held.is_some());
+        s.menu.note = Some(
+            larp_core::i18n::text(if held { "menu.note.fixed_by_small_card" } else { "look.preset.performance.fixed" })
+                .to_owned(),
+        );
         return;
     }
 
@@ -696,26 +780,42 @@ pub(super) fn toggle_performance_preset(s: &mut State) {
 
 /// Starts larp again with the same command line and ends this run. The
 /// variables `larp run` set from the menu's file are left out, so the new
-/// run reads that file again. False if the new run could not be started.
+/// run reads that file again. This run ends as it does when its window is
+/// closed ([`lifecycle::end_title`]), so it leaves no crash marker for the new
+/// one to start in Safe Mode by, and the new one waits for that end. False if
+/// the new run could not be started.
 pub(super) fn restart() -> bool {
+    use crate::modules::lifecycle;
+
+    // A second press while this run ends starts nothing more.
+    if lifecycle::title_ending() {
+        return true;
+    }
     let Ok(exe) = std::env::current_exe() else { return false };
     let mut cmd = std::process::Command::new(exe);
     cmd.args(std::env::args_os().skip(1));
     for var in SET_BY_MENU.lock().unwrap_or_else(|e| e.into_inner()).iter() {
         cmd.env_remove(var);
     }
-    match cmd.spawn() {
+    match lifecycle::start_successor(cmd) {
         Ok(_) => {
             println!("settings       menu: restarting");
-            crate::playtime::checkpoint();
-            crate::modules::gameinput::shutdown();
-            std::process::exit(0);
+            lifecycle::end_title("restart from the menu", Box::new(|| {}));
+            true
         }
         Err(e) => {
             println!("settings       menu: restart not started ({e})");
             false
         }
     }
+}
+
+/// Ends the title as closing its window does: suspended first, then the
+/// orderly-shutdown hooks, so the next start is a normal one. Returns at
+/// once.
+pub(super) fn quit() {
+    println!("settings       menu: quitting");
+    crate::modules::lifecycle::end_title("quit from the settings menu", Box::new(|| {}));
 }
 
 // ------------------------------------------------------------ shader heap
@@ -1307,6 +1407,34 @@ mod tests {
         assert!(!file_off.contains("display_mode"), "{file_off:?}");
     }
 
+    /// An open menu shows the mode Alt+Enter switched to at once; a closed one stays closed.
+    #[test]
+    fn alt_enter_shows_an_open_menu_again() {
+        if fixed(STARTS.iter().position(|o| o.key == "display_mode").expect("display_mode")) {
+            return; // LARP_DISPLAY_MODE set where the tests run: the option is fixed
+        }
+        let dir = std::env::temp_dir().join(format!("larp-extra-alt-enter-open-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("a scratch folder");
+        let mut s = State {
+            path: dir.join("settings.ini"),
+            file: super::super::file::File::parse(""),
+            opts: Vec::new(),
+            menu: super::super::menu::Menu::default(),
+            manager: None,
+            live: false,
+            applied: false,
+        };
+        let mut shown = |open: bool, borderless: bool| {
+            s.menu.open = open;
+            let before = menu::SHOW_COUNT.get();
+            alt_enter_switched(&mut s, borderless);
+            menu::SHOW_COUNT.get() - before
+        };
+        let counts = [shown(false, true), shown(true, false), shown(true, true)];
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(counts, [0, 1, 1]);
+    }
+
     #[test]
     fn every_start_option_has_a_default_first_and_distinct_values() {
         for o in STARTS {
@@ -1325,7 +1453,8 @@ mod tests {
     /// pipeline may depend on: an option added later is classified here.
     #[test]
     fn every_start_variable_is_classified_for_the_warm_manifest() {
-        const IN_THE_IDENTITY: [&str; 2] = ["LARP_MFG_UNLOCKER", "LARP_FG_BACKEND"];
+        const IN_THE_IDENTITY: [&str; 4] =
+            ["LARP_MFG_UNLOCKER", "LARP_FG_BACKEND", "LARP_HEAT_HAZE", "LARP_LAMP_CONTACT_SHADOWS"];
         let vars: Vec<&str> = STARTS.iter().filter_map(|o| o.first).filter(|f| f.starts_with("LARP_")).collect();
         for named in ["LARP_PANEL_COLOR", "LARP_DISPLAY_MODE"].iter().chain(&IN_THE_IDENTITY) {
             assert!(vars.contains(named), "{named} is no start option's variable: {vars:?}");
@@ -1404,6 +1533,11 @@ mod tests {
         assert_eq!(val("fg_backend", "larp"), Some("ngx"));
         assert_eq!(val("fg_backend", "unknown"), None);
 
+        for (raw, shown) in [("K", "K"), (" m ", "M"), ("10", "J"), ("11", "K"), ("12", "L"), ("13", "M")] {
+            assert_eq!(val("dlss_preset", raw), Some(shown), "{raw}");
+        }
+        assert_eq!(val("dlss_preset", "E"), None);
+
         for raw in ["nintendo", "switch", "switch-pro", " SWITCH-PRO "] {
             assert_eq!(val("prompts", raw), Some("nintendo"), "{raw}");
         }
@@ -1434,6 +1568,10 @@ mod tests {
         assert_eq!(val("panel_corner", "top_right"), Some("top-right"));
         assert_eq!(val("sensitivity", "1.0"), Some("1"));
         assert_eq!(val("stream_budget", "4000"), Some("4000"));
+        for (raw, shown) in [("es-MX", "es-MX"), (" zh_cn ", "zh-CN"), ("Auto", "auto")] {
+            assert_eq!(val("game_language", raw), Some(shown), "{raw}");
+        }
+        assert_eq!(val("game_language", "nl-NL"), None);
 
         let args = |s: &[&str]| s.iter().map(|v| (*v).to_owned()).collect::<Vec<_>>();
         assert_eq!(
@@ -1466,6 +1604,10 @@ mod tests {
         unsafe { std::env::set_var("LARP_FG_BACKEND", "streamline") };
         let shown = STARTS[fg_idx].values[current(&s, fg_idx)].0;
         let is_fixed = fixed(fg_idx);
+        // No preset: its own text is shown, and no preset is marked as chosen.
+        // SAFETY: as above.
+        unsafe { std::env::set_var("LARP_FG_BACKEND", " other ") };
+        let other = selection(&s, fg_idx);
         match prev {
             Some(v) => unsafe { std::env::set_var("LARP_FG_BACKEND", v) },
             None => unsafe { std::env::remove_var("LARP_FG_BACKEND") },
@@ -1474,6 +1616,8 @@ mod tests {
 
         assert!(is_fixed);
         assert_eq!(shown, "streamline");
+        assert_eq!(other.custom.as_deref(), Some("other"));
+        assert!((0..STARTS[fg_idx].values.len()).all(|i| !other.selected(i)));
     }
 
     fn batch_test_state(dir: &std::path::Path) -> State {
@@ -1499,6 +1643,7 @@ mod tests {
                     running: None,
                     queued: None,
                     title: None,
+                    held: None,
                     env: None,
                 }
             })
@@ -1603,6 +1748,43 @@ mod tests {
         assert!(!cleared.contains(PERFORMANCE_RESTORE_PENDING));
         assert_eq!(s.menu.note.as_deref(), Some(success));
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// The profile for small cards holds both of the preset's rows: applying
+    /// it saves nothing, and undoing an earlier one brings the player's own
+    /// values back into the file without touching what runs.
+    #[test]
+    fn the_preset_does_not_reach_past_the_small_card_profile() {
+        let dir = std::env::temp_dir().join(format!("larp-performance-small-card-{}", std::process::id()));
+        let mut s = batch_test_state(&dir);
+        apply_performance_preset(&mut s);
+        assert!(performance_backup_available(&s));
+        for o in &mut s.opts {
+            // As at the next start, with rows that would take a change at once.
+            o.running = o.wanted;
+            o.def = larp_game::settings::SETTINGS.iter().find(|d| d.key == o.def.key).unwrap();
+        }
+        super::super::small_card::hold(&mut s.opts);
+        let values = |s: &State| -> Vec<_> {
+            PERFORMANCE_SETTINGS
+                .iter()
+                .map(|&(key, _)| s.opts.iter().find(|o| o.def.key == key).unwrap())
+                .map(|o| (o.wanted, o.running, o.written()))
+                .collect()
+        };
+        let before = values(&s);
+        restore_performance_preset(&mut s);
+        let restored = values(&s);
+        apply_performance_preset(&mut s);
+        let applied = values(&s);
+        let note = s.menu.note.clone();
+        std::fs::remove_dir_all(&dir).unwrap();
+        for (before, after) in before.iter().zip(&restored) {
+            assert_ne!(before.0, after.0, "the file has the player's own again");
+            assert_eq!((before.1, before.2), (after.1, after.2), "this run goes on as it was");
+        }
+        assert_eq!(applied, restored);
+        assert_eq!(note.as_deref(), Some(larp_core::i18n::text("menu.note.fixed_by_small_card")));
     }
 
     #[test]

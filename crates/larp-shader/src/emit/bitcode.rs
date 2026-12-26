@@ -323,9 +323,17 @@ enum MdDef {
 
 #[derive(Default)]
 pub(crate) struct Module {
+    /// Dense or original b0 dwords carrying host table offsets for D2.
+    pub(super) table_offsets: Vec<u32>,
     /// Only explicitly opted-in translations may relax arithmetic and comparisons.
     /// Device probes and other generated shaders always start strict.
     pub(super) allow_fast_math: bool,
+    /// The clean-up leaves every heap handle's non-uniform mark, also on an index it finds
+    /// the same in every lane (`lower::heap_index_per_lane_here`).
+    pub(super) keep_non_uniform: bool,
+    /// The clean-up leaves the first lane's read of a value it finds the same in every lane:
+    /// ahead of a heap handle it is there for AMD's driver (`lower::heap_first_lane_enabled`).
+    pub(super) keep_first_lane: bool,
     types: Vec<TypeDef>,
     type_ids: FxHashMap<TypeDef, u32>,
     /// Cached primitive type ids, populated on first insertion so `types` order
@@ -347,6 +355,13 @@ pub(crate) struct Module {
 }
 
 impl Module {
+    /// The first-lane workaround is pixel-only. An explicitly selected program, including
+    /// compute, keeps its non-uniform marks independently of that switch.
+    pub(super) fn heap_cleanup(&mut self, pixel: bool, first_lane: bool, selected: bool) {
+        self.keep_first_lane = first_lane && pixel;
+        self.keep_non_uniform = self.keep_first_lane || selected;
+    }
+
     fn ty(&mut self, def: TypeDef) -> Ty {
         if let Some(&t) = self.type_ids.get(&def) {
             return Ty(t);
@@ -498,6 +513,24 @@ impl Module {
             }
         }
         Some(())
+    }
+
+    /// After DCE only instructions in block bodies reach the writer. Compare
+    /// bindings, since optimization can replace the original SSA handle.
+    pub(super) fn has_srv_binding(&self, slot: u8, space: u32) -> bool {
+        self.blocks.iter().flat_map(|b| &b.body).any(|&i| {
+            let Op::Call(f, args) = &self.insts[i as usize].op else { return false };
+            if self.funcs[*f as usize].name != "dx.op.createHandleFromBinding" {
+                return false;
+            }
+            let Some(&V::Const(k)) = args.get(1) else { return true };
+            let Const::Aggregate(fields) = &self.consts[k as usize].1 else { return true };
+            let &[lo, hi, s, class] = fields.as_slice() else { return true };
+            let value = |x| self.int_value(V::Const(x));
+            let slot = i64::from(slot);
+            value(class).is_none_or(|x| x == 0) && value(s).is_none_or(|x| x == i64::from(space))
+                && value(lo).is_none_or(|x| x <= slot) && value(hi).is_none_or(|x| x >= slot)
+        })
     }
 
     /// The value of an integer constant; `None` for anything else.
@@ -1948,13 +1981,46 @@ impl Module {
         let next = depth - 1;
         match &self.insts[idx as usize].op {
             Op::Cast(Cast::UiToFp, _) => true,
+            Op::Bin(Bin::Add, a, b) => {
+                self.is_provably_nonneg_f32(*a, next) && self.is_provably_nonneg_f32(*b, next)
+            }
+            Op::Bin(Bin::Mul, a, b) => {
+                self.is_provably_nonneg_f32(*a, next) && self.is_provably_nonneg_f32(*b, next)
+            }
             Op::Select(_, x, y) => {
                 self.is_provably_nonneg_f32(*x, next) && self.is_provably_nonneg_f32(*y, next)
             }
             Op::Call(f, args) => {
-                self.funcs[*f as usize].name == "dx.op.unary.f32"
-                    && args.len() == 2
-                    && self.int_value(args[0]) == Some(6) // FAbs clears sign bit
+                let name = self.funcs[*f as usize].name.as_str();
+                if name == "dx.op.unary.f32" && args.len() == 2 {
+                    // FAbs (6) clears sign bit. Note: Saturate (7) may preserve -0.0 on host GPUs.
+                    self.int_value(args[0]) == Some(6)
+                } else if name == "dx.op.binary.f32" && args.len() == 3 {
+                    match self.int_value(args[0]) {
+                        // FMax (35): non-negative if both operands are, or either is a positive normal
+                        // constant. A subnormal one may be flushed to zero, and the tie with a -0.0
+                        // on the other side may then give the -0.0.
+                        Some(35) => {
+                            self.is_pos_normal_f32_const(args[1])
+                                || self.is_pos_normal_f32_const(args[2])
+                                || (self.is_provably_nonneg_f32(args[1], next)
+                                    && self.is_provably_nonneg_f32(args[2], next))
+                        }
+                        // FMin (36): non-negative if both operands are.
+                        Some(36) => {
+                            self.is_provably_nonneg_f32(args[1], next)
+                                && self.is_provably_nonneg_f32(args[2], next)
+                        }
+                        _ => false,
+                    }
+                } else if name == "dx.op.tertiary.f32" && args.len() == 4 && self.int_value(args[0]) == Some(46) {
+                    // FMad (46): a * b + c is non-negative with positive sign if a, b, c all are.
+                    self.is_provably_nonneg_f32(args[1], next)
+                        && self.is_provably_nonneg_f32(args[2], next)
+                        && self.is_provably_nonneg_f32(args[3], next)
+                } else {
+                    false
+                }
             }
             _ => false,
         }
@@ -1999,6 +2065,28 @@ impl Module {
             let V::Inst(i) = row else { return None };
             let Op::Bin(Bin::Add, a, b) = self.insts[i as usize].op else { return None };
             Some((self.int_value(a)?, Some(b)))
+        }).collect()
+    }
+
+    /// Each `rawBufferLoad` on `handle`, before any clean-up: the constant in its byte offset
+    /// where that is `constant + value` (either way round) with a `value` that is no constant;
+    /// none for an offset of any other form.
+    #[cfg(test)]
+    pub(super) fn raw_load_bytes(&self, handle: V) -> Vec<Option<i64>> {
+        self.insts.iter().filter_map(|inst| {
+            let Op::Call(func, args) = &inst.op else { return None };
+            if !self.funcs[*func as usize].name.starts_with("dx.op.rawBufferLoad.") || args.get(1) != Some(&handle) {
+                return None;
+            }
+            let byte = || {
+                let V::Inst(i) = *args.get(2)? else { return None };
+                let Op::Bin(Bin::Add, a, b) = self.insts[i as usize].op else { return None };
+                match (self.int_value(a), self.int_value(b)) {
+                    (Some(k), None) | (None, Some(k)) => Some(k),
+                    _ => None,
+                }
+            };
+            Some(byte())
         }).collect()
     }
 
@@ -2113,6 +2201,33 @@ impl Module {
                 (loads, stores)
             })
             .collect()
+    }
+
+    /// For tests: the returns that can be reached from the entry with no call of
+    /// `dx.op.<name>` on the way.
+    #[cfg(test)]
+    pub(crate) fn returns_without(&self, name: &str) -> usize {
+        let calls = |b: usize| {
+            self.blocks[b].body.iter().any(|&i| match &self.insts[i as usize].op {
+                Op::Call(f, _) => self.funcs[*f as usize].name.strip_prefix("dx.op.") == Some(name),
+                _ => false,
+            })
+        };
+        let mut seen = vec![false; self.blocks.len()];
+        let mut stack = vec![0];
+        let mut returns = 0;
+        while let Some(b) = stack.pop() {
+            if std::mem::replace(&mut seen[b], true) || calls(b) {
+                continue;
+            }
+            match self.blocks[b].term {
+                Some(Term::Ret) => returns += 1,
+                Some(Term::Br(t)) => stack.push(t),
+                Some(Term::CondBr(_, t, f)) => stack.extend([t, f]),
+                _ => {}
+            }
+        }
+        returns
     }
 
     /// Split the completed entry prologue only after all entry values have

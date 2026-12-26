@@ -21,7 +21,8 @@
 //! - Rules by the program's own hash ([`Rule`], [`WHOLE`], [`IDLE_LDS_READS`], and the
 //!   lowering lists [`ALIKE`], [`HALF_WAVE_LDS`], [`BATCHED_LANE_READS`], [`COUNTED_VIEWS`],
 //!   [`CHOSEN_SAMPLERS`], [`OWN_BARRIERS`], [`ORDERED_VIEWS`], [`EXCHANGED_ADDS`],
-//!   [`BOUNDED_SCALAR_READS`], [`CUBE_ARRAYS`], [`ROUNDED_POINT_SAMPLES`], [`STRIPPED_GONE`]): a
+//!   [`BOUNDED_SCALAR_READS`], [`CUBE_ARRAYS`], [`ROUNDED_POINT_SAMPLES`], [`FENCED_MEETINGS`],
+//!   [`STRIPPED_GONE`]): a
 //!   form chosen for the program in `emit`, or a lowering detail ([`rule_of`], [`idle_lds_reads`],
 //!   [`lowering_of`], [`stripped_gone`]: the lists' analyses are general, the lists say for which
 //!   programs they are on). The key is the hash a program is known by ([`hash`]): the first 16 hex digits of the BLAKE3 of
@@ -51,6 +52,45 @@ pub(crate) struct Code {
 
 /// The table.
 pub(crate) const CODE: &[Code] = include!("by_hash/code.rs");
+
+/// The two translated writers of the ray-traced local shadows' mask atlas, in the byte layout the
+/// seven replacements of that path use: rules only while those are used
+/// ([`use_linear_shadow_atlas`]).
+const SHADOW_ATLAS: &[Code] = include!("by_hash/shadow_atlas.rs");
+
+static LINEAR_SHADOW_ATLAS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Whether the programs of [`SHADOW_ATLAS`] take the replacements' byte layout. Said before any
+/// program is translated or keyed; off until then, as with no replacements.
+pub fn use_linear_shadow_atlas(on: bool) {
+    LINEAR_SHADOW_ATLAS.store(on, std::sync::atomic::Ordering::Release);
+}
+
+/// What [`use_linear_shadow_atlas`] was last told.
+pub fn linear_shadow_atlas() -> bool {
+    LINEAR_SHADOW_ATLAS.load(std::sync::atomic::Ordering::Acquire)
+}
+
+/// The heat haze left out ([`heat_haze_left_out`]): its programs take their own "no haze" path.
+const HEAT_HAZE: &[Code] = include!("by_hash/heat_haze.rs");
+
+/// Whether `LARP_HEAT_HAZE` is an off word: the programs of [`HEAT_HAZE`], and no other, are
+/// translated without the haze.
+fn heat_haze_left_out() -> bool {
+    static OFF: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *OFF.get_or_init(|| larp_core::switch::asked("LARP_HEAT_HAZE") == Some(false))
+}
+
+/// The lamps' contact shadows left out ([`lamp_contact_shadows_left_out`]): the branch past the
+/// march through the screen's depth of each `CS_GenerateShadowMasks*` program, taken always.
+const LAMP_CONTACT: &[Code] = include!("by_hash/lamp_contact.rs");
+
+/// Whether `LARP_LAMP_CONTACT_SHADOWS` is an off word: the programs of [`LAMP_CONTACT`], and
+/// no other, are translated without the march.
+fn lamp_contact_shadows_left_out() -> bool {
+    static OFF: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *OFF.get_or_init(|| larp_core::switch::asked("LARP_LAMP_CONTACT_SHADOWS") == Some(false))
+}
 
 /// The replacement of CS_DefragHeap_ComputeRelocations' scan (0xcc..0x5dc), for the two builds
 /// of the program in [`CODE`]: see the comment of the first.
@@ -153,14 +193,54 @@ fn code_rules_for_key(len: usize, fnv: u64) -> impl Iterator<Item = &'static Cod
     code_rules_for_key_with(len, fnv, lod_fades(), fog)
 }
 
+/// [`code_rules_for_key`] with the opt-in [`LOD_FADES`] and [`FOG_FIX`] rules given explicitly.
 fn code_rules_for_key_with(
     len: usize,
     fnv: u64,
     lod: &'static [(u64, Code)],
     fog: &'static [Code],
 ) -> impl Iterator<Item = &'static Code> {
+    code_rules_with_all(
+        len,
+        fnv,
+        lod,
+        fog,
+        linear_shadow_atlas(),
+        lamp_contact_shadows_left_out(),
+        heat_haze_left_out(),
+    )
+}
+
+/// [`code_rules_for_key`], with those of [`SHADOW_ATLAS`] if `linear_atlas`, those of
+/// [`LAMP_CONTACT`] if `no_contact` and those of [`HEAT_HAZE`] if `no_haze`. The three are
+/// independent: the atlas follows the loaded replacements, the others their own switches.
+fn code_rules_with(
+    len: usize,
+    fnv: u64,
+    linear_atlas: bool,
+    no_contact: bool,
+    no_haze: bool,
+) -> impl Iterator<Item = &'static Code> {
+    let fog = fog_history_for(fog_fix_enabled(), len, fnv);
+    code_rules_with_all(len, fnv, lod_fades(), fog, linear_atlas, no_contact, no_haze)
+}
+
+/// All of the optional rule sets together: the three upstream ones behind their flags and the
+/// fork's opt-in [`LOD_FADES`] / [`FOG_FIX`] lists (already resolved to empty when off).
+fn code_rules_with_all(
+    len: usize,
+    fnv: u64,
+    lod: &'static [(u64, Code)],
+    fog: &'static [Code],
+    linear_atlas: bool,
+    no_contact: bool,
+    no_haze: bool,
+) -> impl Iterator<Item = &'static Code> {
     let wave32 = super::host_uses_wave32();
     CODE.iter()
+        .chain(if linear_atlas { SHADOW_ATLAS } else { &[] })
+        .chain(if no_contact { LAMP_CONTACT } else { &[] })
+        .chain(if no_haze { HEAT_HAZE } else { &[] })
         .chain(lod.iter().map(|(_, code)| code))
         .chain(fog.iter())
         .filter(move |r| r.every_host || wave32)
@@ -187,8 +267,9 @@ pub fn code_key(bytes: &[u8]) -> u64 {
     })
 }
 
-/// Whether `code` matches any entry in [`CODE`] or the active [`LOD_FADES`] or [`FOG_FIX`]
-/// edits (on either wave width).
+/// Whether `code` matches any entry in [`CODE`], [`SHADOW_ATLAS`], [`LAMP_CONTACT`] or
+/// [`HEAT_HAZE`] (on either wave width, whether the switches are off or not), or in the active
+/// [`LOD_FADES`] or [`FOG_FIX`] edits.
 pub fn has_code_rule(code: Option<CodeKey>) -> bool {
     let fog = match code {
         Some((len, fnv)) => fog_history_for(fog_fix_enabled(), len as usize, fnv),
@@ -203,9 +284,14 @@ fn has_code_rule_with(
     fog: &'static [Code],
 ) -> bool {
     let Some((len, fnv)) = code else { return false };
-    CODE.iter().any(|r| r.len == len as usize && r.fnv == fnv)
-        || lod.iter().any(|(_, r)| r.len == len as usize && r.fnv == fnv)
-        || fog.iter().any(|r| r.len == len as usize && r.fnv == fnv)
+    let len = len as usize;
+    CODE.iter()
+        .chain(SHADOW_ATLAS)
+        .chain(LAMP_CONTACT)
+        .chain(HEAT_HAZE)
+        .any(|r| r.len == len && r.fnv == fnv)
+        || lod.iter().any(|(_, r)| r.len == len && r.fnv == fnv)
+        || fog.iter().any(|r| r.len == len && r.fnv == fnv)
 }
 
 /// What is overridden for one program. The default overrides nothing.
@@ -501,6 +587,37 @@ fn cube_arrays_on() -> bool {
 /// what reading the texel before them breaks.
 const ROUNDED_POINT_SAMPLES: &[u64] = include!("by_hash/rounded_point_samples.rs");
 
+/// Programs whose LDS meetings (`lower::lds_meetings`: a console wave run as two host waves) also
+/// fence the writes to buffers (`Lower::meeting_mode`). They pass a value through LDS that says
+/// what may be read from buffers other threads wrote before it; the console orders the two with
+/// waits that have no host form of their own. Which programs: with the entries.
+const FENCED_MEETINGS: &[u64] = include!("by_hash/fenced_meetings.rs");
+
+/// Programs whose tables' buffer views are read through the tables' lists whatever
+/// `LARP_PROMOTE_SRVS` asks (`lower::Lower::plan_promoted`): the two compute programs of the
+/// sun's tile classification (its depth pass and the classifier). With table views bound
+/// through root parameters they left black 16x16 tiles in sunlight on NVIDIA, AMD and Intel
+/// hosts alike in a fork that binds them so, by a cause not found; nothing here has shown
+/// that a root shader resource view alone does not.
+const PLAIN_BINDINGS: [u64; 2] = [0x2f03_a2df_1050_3cef, 0x9991_e29f_eaa2_6e3e];
+
+/// Whether the program with hash `h` is one of [`PLAIN_BINDINGS`].
+pub(super) fn plain_bindings(h: u64) -> bool {
+    PLAIN_BINDINGS.contains(&h)
+}
+
+/// Programs whose tables' buffer views are read through the tables' lists where
+/// `LARP_PROMOTE_SRVS` is on (`lower::PromoteSrvs::ScreenBounded`), because they are no faster
+/// for root views: a compute program that took 0.31 ms a frame in place of 0.21 ms with its
+/// table views bound through root parameters, in a fork that binds them so (an RTX 4090 at
+/// 4K). The switch's word `all` binds its views too, so that it can be measured here.
+const NO_FASTER_PROMOTED: [u64; 1] = [0x915e_d81e_a580_a276];
+
+/// Whether the program with hash `h` is one of [`NO_FASTER_PROMOTED`].
+pub(super) fn no_faster_promoted(h: u64) -> bool {
+    NO_FASTER_PROMOTED.contains(&h)
+}
+
 /// The lowering details switched on for one program. The default switches nothing on.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(super) struct Lowering {
@@ -527,8 +644,14 @@ pub(super) struct Lowering {
     pub cube_array_sample: Option<usize>,
     /// [`ROUNDED_POINT_SAMPLES`].
     pub rounded_points: bool,
-    /// Table view containing a scalar unsigned UAV: user-data index and table dword.
+    /// [`FENCED_MEETINGS`].
+    pub fenced_meetings: bool,
+    /// Table view containing a scalar unsigned UAV: user-data index and table dword,
+    /// disabled only by an explicit `LARP_CLASSIFIER_UINT=0`.
     pub uint_buffer: Option<(u8, u32)>,
+    /// Table view containing an unsigned image UAV accessed as bitcast floats:
+    /// user-data index and table dword.
+    pub uint_image: Option<(u8, u32)>,
 }
 
 #[cfg(test)]
@@ -544,11 +667,24 @@ pub(super) fn set_test_lowering(l: Option<Lowering>) -> Option<Lowering> {
     TEST_LOWERING.replace(l)
 }
 
+fn classifier_uint_from(value: Option<&std::ffi::OsStr>) -> bool {
+    larp_core::switch::asked_in("LARP_CLASSIFIER_UINT", value).unwrap_or(true)
+}
+
+fn classifier_uint() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| classifier_uint_from(std::env::var_os("LARP_CLASSIFIER_UINT").as_deref()))
+}
+
 pub(super) fn lowering_of(h: u64) -> Lowering {
     #[cfg(test)]
     if let Some(l) = TEST_LOWERING.get() {
         return l;
     }
+    lowering_of_with_classifier_uint(h, classifier_uint())
+}
+
+fn lowering_of_with_classifier_uint(h: u64, classifier_uint: bool) -> Lowering {
     Lowering {
         alike: ALIKE.contains(&h),
         halves: HALF_WAVE_LDS.contains(&h),
@@ -564,9 +700,23 @@ pub(super) fn lowering_of(h: u64) -> Lowering {
             .find(|e| e.0 == h && cube_arrays_on())
             .map(|e| e.1),
         rounded_points: ROUNDED_POINT_SAMPLES.contains(&h),
-        // The shadow and raster classifiers access packed tile flags through R32_UINT.
-        uint_buffer: matches!(h, 0x9991e29feaa26e3e | 0x67353810417f6c19 | 0x4e9b58cc637d9272)
-            .then_some((4, 480)),
+        fenced_meetings: FENCED_MEETINGS.contains(&h),
+        // Keep the classifiers' packed tile flags in R32_UINT as main does; allow an
+        // explicit diagnostic opt-out for the reported but unverified tiled-shadow regression.
+        uint_buffer: (classifier_uint
+            && matches!(
+                h,
+                0x9991e29feaa26e3e | 0x67353810417f6c19 | 0x4e9b58cc637d9272
+            ))
+        .then_some((4, 480)),
+        // Water polygon clipping LUT baker accesses its R32_UINT atomic working
+        // texture through bitcast float stores/loads (asuint(1.0f) reset and
+        // asfloat() blit), which cannot be distinguished from float views by ISA.
+        uint_image: match h {
+            0x6daa342503914b24 => Some((4, 0)),
+            0x2dc300328b06cea3 => Some((4, 8)),
+            _ => None,
+        },
     }
 }
 
@@ -585,7 +735,9 @@ thread_local! {
             bounded_scalar_reads: false,
             cube_array_sample: None,
             rounded_points: false,
+            fenced_meetings: false,
             uint_buffer: None,
+            uint_image: None,
         }) };
 }
 
@@ -632,10 +784,37 @@ pub(super) fn hash(c: &Container) -> u64 {
 }
 
 pub(super) fn rule_of(h: u64) -> Option<Rule> {
-    rule_for_host(h, super::host_nvidia())
+    rule_for_host(h, super::host_nvidia(), super::lower::light_forms())
 }
 
-fn rule_for_host(h: u64, nvidia: bool) -> Option<Rule> {
+/// The programs whose rule `LARP_LIGHT_WAVE_FORMS=1` leaves out
+/// (`super::lower::light_forms`): the ones Intel's compiler for Arc A-series cards was
+/// seen to work on for minutes, or to spill in, under their exact form. The other
+/// programs of [`WHOLE`] keep their rule, `CS_ShadowRenderTiledMiscCB`
+/// (804b342cb4b9d1e9) too: without lane pairs its shadows are 16 x 16-pixel steps.
+pub(super) fn light_on_asking(h: u64) -> bool {
+    matches!(
+        h,
+        0xa53a_7977_fe76_2268 // CS_IrradianceCache_Shade
+            | 0xbe14_e72d_8636_2031 // CS_IrradianceCache_ShadeSecondary
+            | 0x6f22_5b64_1c5b_0708 // TV_Tiled_LocalLights
+            | 0x65de_113e_23fa_4fdd // CS_ShadowRenderTiled* from here on
+            | 0x466e_c41d_3f9d_24c0
+            | 0x56f3_bf2d_9388_e5a7
+            | 0x31d7_0320_7b51_549a
+            | 0x240c_b516_c1af_0bc3
+            | 0x1d44_a723_bdeb_bf27
+            | 0xb4b0_4272_3270_7598
+            | 0xabd7_a221_0689_8c66
+            | 0xab54_55fc_6abb_804f
+            | 0xd7db_5773_1ada_919b
+    )
+}
+
+fn rule_for_host(h: u64, nvidia: bool, light: bool) -> Option<Rule> {
+    if light && light_on_asking(h) {
+        return None;
+    }
     // CS_ShadowRenderTiledCascadesAlphaCB chooses a filter for the whole console wave.
     // On NVIDIA keep both halves in that decision when targeting 32-lane waves.
     if h == 0x922e_1d0e_e1e1_9a85 && nvidia {
@@ -656,7 +835,7 @@ fn scoped_rayquery_digest() -> &'static [u8; 32] {
     scoped_digest(&DIGEST, crate::SCOPED_RAYQUERY)
 }
 
-fn scoped_alike_digest() -> &'static [u8; 32] {
+pub(super) fn scoped_alike_digest() -> &'static [u8; 32] {
     static DIGEST: std::sync::OnceLock<[u8; 32]> = std::sync::OnceLock::new();
     scoped_digest(&DIGEST, crate::SCOPED_ALIKE)
 }
@@ -701,7 +880,7 @@ pub(super) fn tag13_gate(program: &crate::native::NativeProgram, host_wave32: bo
 }
 
 /// The rules by hash and optional subsystem sources that apply to `container`,
-/// as one digest (tags 1–7 for rules/tables, 40 for wide descriptor joins, and tags 11–17 for scoped
+/// as one digest (tags 1–7 for rules/tables, 40 for wide descriptor joins, 41 for no depth of field, and tags 11–17 for scoped
 /// subsystems: `rayquery.rs` + `sites/plan.rs` for `sites`, `alike.rs` for
 /// `ALIKE`, `own_bits.rs` for wave64 CS > 32 threads on wave32 hosts,
 /// `bitcode/pairs.rs` for `Rule::LanePairs` on wave64 CS targeting wave32 and
@@ -845,8 +1024,8 @@ impl ProgramFacts {
     }
 }
 
-/// The digest of the rules of tags 2–7 and 40 (the tables, [`WHOLE`], the lowering lists,
-/// [`super::sites`] and wide joins): what the program's hash picks, known without its code. The
+/// The digest of the rules of tags 2–7, 40 and 41 (the tables, [`WHOLE`], the lowering lists,
+/// [`super::sites`], wide joins and no depth of field): what the program's hash picks, known without its code. The
 /// shader cache keys on it; [`rules_for_with_code`] gives the full digest.
 pub(crate) fn static_rules_for(c: &Container, h: u64) -> [u8; 32] {
     let mut f = Feed(blake3::Hasher::new());
@@ -889,7 +1068,7 @@ fn rules_digest(
     )
 }
 
-/// Tags 2–7 and 40 into `f`, each tag also to `log`: whether any applies, and whether the
+/// Tags 2–7, 40 and 41 into `f`, each tag also to `log`: whether any applies, and whether the
 /// [`super::sites`] entry does.
 fn feed_static(h: u64, r: Rules, f: &mut Feed, log: &mut dyn FnMut(u64)) -> (bool, bool) {
     let mut any = false;
@@ -928,7 +1107,8 @@ fn feed_static(h: u64, r: Rules, f: &mut Feed, log: &mut dyn FnMut(u64)) -> (boo
     if l != Lowering::default() {
         let Lowering {
             alike, halves, batch, counted, chosen_samplers, own_barriers, ordered_views, exchanged_adds,
-            bounded_scalar_reads, cube_array_sample, rounded_points, uint_buffer,
+            bounded_scalar_reads, cube_array_sample, rounded_points, fenced_meetings, uint_buffer,
+            uint_image,
         } = l;
         tag(f, 4);
         for on in [alike, halves, batch, counted, chosen_samplers] {
@@ -963,6 +1143,14 @@ fn feed_static(h: u64, r: Rules, f: &mut Feed, log: &mut dyn FnMut(u64)) -> (boo
             f.u64(13);
             f.usize(offset);
         }
+        if fenced_meetings {
+            f.u64(11);
+        }
+        if let Some((user_data, dword)) = uint_image {
+            f.u64(12);
+            f.u64(u64::from(user_data));
+            f.u32(dword);
+        }
         any = true;
     }
     if idle_lds_reads_of(h) {
@@ -975,6 +1163,11 @@ fn feed_static(h: u64, r: Rules, f: &mut Feed, log: &mut dyn FnMut(u64)) -> (boo
     }
     if wide_joins_any_group(h) {
         tag(f, 40);
+        any = true;
+    }
+    // (only when on, so that the digest of every program stays as it was without the switch)
+    if super::dof::clamps_to_zero(h).is_some() {
+        tag(f, 41);
         any = true;
     }
     // (tag 7)
@@ -1136,6 +1329,78 @@ mod page_boundary_fixture;
 mod tests {
     use super::*;
 
+    #[test]
+    fn classifier_uint_switch_uses_shared_switch_words() {
+        use std::ffi::OsStr;
+
+        assert!(classifier_uint_from(None));
+        for (value, expected) in [
+            ("", true),
+            ("   ", true),
+            ("invalid", true),
+            ("OFF ", false),
+            ("\"0\"", false),
+            ("0", false),
+            ("off", false),
+            ("false", false),
+            ("no", false),
+            ("1", true),
+            ("on", true),
+            ("true", true),
+            ("yes", true),
+        ] {
+            assert_eq!(
+                classifier_uint_from(Some(OsStr::new(value))),
+                expected,
+                "{value:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn classifier_uint_views_keep_main_default_and_are_limited_to_classifier_programs() {
+        for h in [0x9991e29feaa26e3e, 0x67353810417f6c19, 0x4e9b58cc637d9272] {
+            assert_eq!(lowering_of_with_classifier_uint(h, false).uint_buffer, None);
+            assert_eq!(lowering_of_with_classifier_uint(h, classifier_uint_from(None)).uint_buffer, Some((4, 480)));
+            assert_eq!(
+                lowering_of_with_classifier_uint(h, true).uint_buffer,
+                Some((4, 480))
+            );
+        }
+        assert_eq!(lowering_of_with_classifier_uint(0, false).uint_buffer, None);
+        assert_eq!(lowering_of_with_classifier_uint(0, true).uint_buffer, None);
+        // The separate R32_UINT water LUT image added on main must not
+        // change when the classifier buffer diagnostic is disabled.
+        for (h, slot) in [(0x6daa342503914b24, (4, 0)), (0x2dc300328b06cea3, (4, 8))] {
+            for on in [false, true] {
+                let lowering = lowering_of_with_classifier_uint(h, on);
+                assert_eq!(lowering.uint_buffer, None);
+                assert_eq!(lowering.uint_image, Some(slot));
+            }
+        }
+    }
+
+    #[test]
+    fn classifier_uint_changes_only_named_rule_digests() {
+        let digest = |h, on| {
+            let previous = set_test_lowering(Some(lowering_of_with_classifier_uint(h, on)));
+            let digest = rules_digest(h, None, Rules::default(), false, None);
+            set_test_lowering(previous);
+            digest
+        };
+        for h in [0x9991e29feaa26e3e, 0x67353810417f6c19, 0x4e9b58cc637d9272] {
+            assert_ne!(digest(h, false), digest(h, true), "{h:#018x}");
+        }
+        for h in [0, FENCED_MEETINGS[0], 0x6daa342503914b24, 0x2dc300328b06cea3] {
+            assert_eq!(digest(h, false), digest(h, true), "{h:#018x}");
+        }
+    }
+
+    #[test]
+    fn classifier_uint_is_a_shader_cache_switch() {
+        assert!(crate::SWITCHES.contains(&"LARP_CLASSIFIER_UINT"));
+    }
+
     /// Each program [`ROUNDED_POINT_SAMPLES`] names gets the move in its lowering details, and
     /// a program it does not name does not.
     #[test]
@@ -1216,7 +1481,7 @@ mod tests {
     /// depend on the order.
     #[test]
     fn tables_name_each_program_once() {
-        let tables: [(&str, Vec<u64>); 15] = [
+        let tables: [(&str, Vec<u64>); 16] = [
             ("CUBE_ARRAYS", CUBE_ARRAYS.iter().map(|e| e.0).collect()),
             ("TABLE", TABLE.iter().map(|e| e.0).collect()),
             ("WHOLE", WHOLE.iter().map(|e| e.0).collect()),
@@ -1231,6 +1496,7 @@ mod tests {
             ("EXCHANGED_ADDS", EXCHANGED_ADDS.to_vec()),
             ("BOUNDED_SCALAR_READS", BOUNDED_SCALAR_READS.to_vec()),
             ("ROUNDED_POINT_SAMPLES", ROUNDED_POINT_SAMPLES.to_vec()),
+            ("FENCED_MEETINGS", FENCED_MEETINGS.to_vec()),
             ("STRIPPED_GONE", STRIPPED_GONE.to_vec()),
         ];
         for (name, table) in tables {
@@ -1706,8 +1972,10 @@ mod tests {
             .chain(EXCHANGED_ADDS.iter().copied())
             .chain(CUBE_ARRAYS.iter().map(|e| e.0))
             .chain(ROUNDED_POINT_SAMPLES.iter().copied())
+            .chain(FENCED_MEETINGS.iter().copied())
             .chain(STRIPPED_GONE.iter().copied())
             .chain([0x9991e29feaa26e3e, 0x67353810417f6c19, 0x4e9b58cc637d9272])
+            .chain([0x6daa342503914b24, 0x2dc300328b06cea3])
             .chain(super::super::sites::table_hashes())
             .collect();
         all_hashes.sort_unstable();
@@ -1879,7 +2147,7 @@ mod tests {
         let check = || {
             assert!(!has_code_rule(None));
             assert!(!has_code_rule(Some((0, 0))));
-            for rule in CODE {
+            for rule in CODE.iter().chain(SHADOW_ATLAS) {
                 let len = u32::try_from(rule.len).expect("CODE entry length fits u32");
                 assert!(
                     has_code_rule(Some((len, rule.fnv))),
@@ -1894,6 +2162,181 @@ mod tests {
         crate::emit::lower::with_forced_wave32(check);
     }
 
+    /// The two translated writers of the shadow-mask atlas (issue #2806) store
+    /// `round(63 v) << 2 | (3 - class)`, and what they replace it with is the code meant.
+    #[test]
+    fn the_shadow_atlas_writers_store_the_linear_value_above_the_inverted_class() {
+        let text = |len: usize, fnv: u64| -> Vec<(usize, Vec<String>)> {
+            SHADOW_ATLAS
+                .iter()
+                .filter(|r| r.len == len && r.fnv == fnv)
+                .map(|r| {
+                    assert_eq!(r.words.len() * 4, r.to - r.from, "{:#x}: no word left over", r.from);
+                    assert!(r.every_host);
+                    let code: Vec<u8> =
+                        r.words.iter().chain(&[0xBF81_0000]).flat_map(|w| w.to_le_bytes()).collect();
+                    let mut lines: Vec<String> =
+                        crate::gfx10::decode(&code).unwrap().iter().map(|i| i.text(len == 29632)).collect();
+                    assert_eq!(lines.pop().as_deref(), Some("s_endpgm"));
+                    (r.from, lines)
+                })
+                .collect()
+        };
+        let line = |s: &str| s.to_owned();
+        assert_eq!(
+            text(29632, 0x40c3_10aa_bce1_82f4),
+            [
+                (0x60d0, vec![line("s_mov_b64 s[36:37], exec")]),
+                (
+                    0x60d8,
+                    vec![
+                        line("v_fma_f32 v5, lit(0x427c0000), v5, 0.5"),
+                        line("v_cvt_u32_f32 v5, v5"),
+                        line("v_lshl_or_b32 v5, v5, 2, 3"),
+                    ]
+                ),
+                (0x6318, vec![line("s_mov_b64 exec, s[36:37]")]),
+            ]
+        );
+        assert_eq!(
+            text(32896, 0x342a_9848_c7dc_1377),
+            [
+                (0x6ccc, vec![line("s_and_b32 s39, s80, exec_lo")]),
+                (
+                    0x6cd4,
+                    vec![
+                        line("s_mov_b32 s36, exec_lo"),
+                        line("v_fma_f32 v9, lit(0x427c0000), v9, 0.5"),
+                        line("v_cvt_u32_f32 v5, v9"),
+                        line("v_lshl_or_b32 v5, v5, 2, 3"),
+                    ]
+                ),
+                (0x6f50, vec![line("v_mov_b32 v6, v7")]),
+                (0x6f80, vec![line("v_sub_nc_u32 v7, 3, v7")]),
+                (0x6f94, vec![line("v_lshl_or_b32 v6, v6, 2, v7")]),
+            ]
+        );
+    }
+
+    /// The two writers take the replacements' layout only while those are said to be used, and
+    /// no other program's rules depend on it.
+    #[test]
+    fn the_shadow_atlas_writers_are_changed_only_beside_their_replacements() {
+        let writers = [(29632, 0x40c3_10aa_bce1_82f4, 3), (32896, 0x342a_9848_c7dc_1377, 5)];
+        assert_eq!(SHADOW_ATLAS.len(), 8);
+        for (len, fnv, rules) in writers {
+            assert!(CODE.iter().all(|r| (r.len, r.fnv) != (len, fnv)));
+            assert!(has_code_rule(Some((len as u32, fnv))), "keyed by its code either way");
+            assert_eq!(code_rules_with(len, fnv, false, false, false).count(), 0);
+            assert_eq!(code_rules_with(len, fnv, true, false, false).count(), rules);
+        }
+        for r in CODE {
+            assert_eq!(code_rules_with(r.len, r.fnv, true, false, false).count(), code_rules_with(r.len, r.fnv, false, false, false).count());
+        }
+        let used = || writers.map(|(len, fnv, _)| code_rules_for_key(len, fnv).count());
+        assert_eq!(used(), [0, 0], "off until said");
+        use_linear_shadow_atlas(true);
+        let on = used();
+        use_linear_shadow_atlas(false);
+        assert_eq!((on, used()), ([3, 5], [0, 0]));
+    }
+
+    /// The local-shadow classifier and the whole-tile screen trace run as console waves.
+    #[test]
+    fn the_local_shadow_tile_programs_run_as_console_waves() {
+        assert_eq!(rule_of(0x2620_6188_6907_2a85), Some(Rule::LanePairs));
+        assert_eq!(rule_of(0xeb9a_057a_81d1_8c42), Some(Rule::WaveWide));
+        assert!(idle_lds_reads_of(0xeb9a_057a_81d1_8c42));
+    }
+
+    /// The word that keeps every lane in the scattering writes what the title's own writes
+    /// there: the saved mask, EXEC and SCC, so nothing after it reads an older SCC.
+    #[test]
+    fn heat_haze_split_writes_what_the_titles_does() {
+        let written = |word: u32| {
+            let code: Vec<u8> = [word, 0xbf81_0000].iter().flat_map(|w| w.to_le_bytes()).collect();
+            let program = crate::ir::build(&code, true, 16).expect("ir::build");
+            let inst = &program.blocks[0].insts[0];
+            (inst.name().to_owned(), inst.writes.iter().map(|w| w.0).collect::<Vec<_>>())
+        };
+        let (title, title_writes) = written(0xbeca_246a);
+        let (ours, our_writes) = written(0xbeca_257e);
+        assert_eq!((title.as_str(), ours.as_str()), ("s_and_saveexec_b64", "s_or_saveexec_b64"));
+        assert!(title_writes.contains(&crate::ir::Reg::Scc));
+        assert_eq!(our_writes, title_writes);
+        // The plain move this could be mistaken for leaves SCC as it was.
+        assert!(!written(0xbeca_047e).1.contains(&crate::ir::Reg::Scc));
+        assert!(HEAT_HAZE.iter().any(|r| r.words == [0xbeca_257e]));
+    }
+
+    /// The switch adds one rule of one word to each of its programs and nothing to any other:
+    /// a conditional branch made unconditional over the same distance, or the compute
+    /// programs' split into lanes with and without haze sending every lane the first way.
+    #[test]
+    fn heat_haze_rules_only_take_the_programs_own_path() {
+        assert_eq!(HEAT_HAZE.len(), 6);
+        for (n, rule) in HEAT_HAZE.iter().enumerate() {
+            assert!(rule.every_host && rule.to == rule.from + 4 && rule.to < rule.len);
+            let &[word] = rule.words else { panic!("one word") };
+            assert!(
+                word >> 16 == 0xbf82 || word == 0xbeca_257e || word == S_NOP,
+                "{word:#010x}: s_branch, s_or_saveexec_b64 s[74:75], exec or s_nop"
+            );
+            assert!(HEAT_HAZE[..n].iter().all(|r| r.fnv != rule.fnv));
+            assert!(CODE.iter().all(|r| (r.len, r.fnv) != (rule.len, rule.fnv)));
+            assert!(has_code_rule(Some((rule.len as u32, rule.fnv))));
+            assert_eq!(code_rules_with(rule.len, rule.fnv, false, false, false).count(), 0);
+            assert_eq!(code_rules_with(rule.len, rule.fnv, false, false, true).count(), 1);
+        }
+        for rule in CODE {
+            assert_eq!(
+                code_rules_with(rule.len, rule.fnv, false, false, true).count(),
+                code_rules_with(rule.len, rule.fnv, false, false, false).count()
+            );
+        }
+    }
+
+    /// The switch adds one rule to each of its programs, a branch made one that is always taken
+    /// over the same distance, and nothing to any other.
+    #[test]
+    fn lamp_contact_rules_only_make_a_branch_unconditional() {
+        assert_eq!(LAMP_CONTACT.len(), 6);
+        for (n, rule) in LAMP_CONTACT.iter().enumerate() {
+            assert!(rule.every_host && rule.to == rule.from + 4 && rule.to < rule.len);
+            let &[word] = rule.words else { panic!("one word") };
+            let distance = word & 0xffff;
+            assert_eq!(word >> 16, 0xbf82, "s_branch");
+            assert!(rule.to + 4 * distance as usize <= rule.len && distance < 0x8000);
+            assert!(LAMP_CONTACT[..n].iter().all(|r| r.fnv != rule.fnv));
+            assert!(CODE.iter().all(|r| (r.len, r.fnv) != (rule.len, rule.fnv)));
+            assert!(has_code_rule(Some((rule.len as u32, rule.fnv))));
+            assert_eq!(code_rules_with(rule.len, rule.fnv, false, false, false).count(), 0);
+            assert_eq!(code_rules_with(rule.len, rule.fnv, false, true, false).count(), 1);
+        }
+        for rule in CODE {
+            assert_eq!(
+                code_rules_with(rule.len, rule.fnv, false, true, false).count(),
+                code_rules_with(rule.len, rule.fnv, false, false, false).count()
+            );
+        }
+    }
+
+    /// The three optional sets are independent: each adds only its own rules, whatever is said
+    /// of the others.
+    #[test]
+    fn optional_rule_sets_do_not_touch_each_other() {
+        for (n, table) in [SHADOW_ATLAS, LAMP_CONTACT, HEAT_HAZE].into_iter().enumerate() {
+            for rule in table {
+                let own: Vec<_> = table.iter().filter(|r| (r.len, r.fnv) == (rule.len, rule.fnv)).map(|r| (r.from, r.to)).collect();
+                for gates in 0..8u32 {
+                    let on = |set: usize| gates >> set & 1 == 1;
+                    let got: Vec<_> = code_rules_with(rule.len, rule.fnv, on(0), on(1), on(2)).map(|r| (r.from, r.to)).collect();
+                    assert_eq!(got, if on(n) { own.clone() } else { Vec::new() }, "set {n}, gates {gates:03b}");
+                }
+            }
+        }
+    }
+
     /// The decoration blur's two programs, and no other, read their table's SRV with bounds.
     #[test]
     fn bounded_scalar_reads_name_the_decoration_blur_only() {
@@ -1903,6 +2346,24 @@ mod tests {
         }
         assert!(!lowering_of(0xfd67_a8f1_ed9d_bd53).bounded_scalar_reads);
         assert_eq!(BOUNDED_SCALAR_READS.len(), 2);
+    }
+
+    #[test]
+    fn ssr_prepass_hashes_resolve_to_wave_wide() {
+        for h in [0x7168_dd78_1ca7_efb9, 0xd2b1_69b8_2f67_ec5b] {
+            for (nvidia, light) in [(false, false), (false, true), (true, false), (true, true)] {
+                assert_eq!(rule_for_host(h, nvidia, light), Some(Rule::WaveWide), "{h:#018x}");
+            }
+            assert!(idle_lds_reads_of(h), "{h:#018x}");
+            assert!(stripped_gone_of(h), "{h:#018x}");
+        }
+    }
+
+    #[test]
+    fn uint_image_names_water_distance_baker_slots_only() {
+        assert_eq!(lowering_of(0x6daa_3425_0391_4b24).uint_image, Some((4, 0)));
+        assert_eq!(lowering_of(0x2dc3_0032_8b06_cea3).uint_image, Some((4, 8)));
+        assert_eq!(lowering_of(0x6daa_3425_0391_4b25).uint_image, None);
     }
 }
 
@@ -1926,11 +2387,30 @@ mod tiled_shadow_tests {
     #[test]
     fn cascades_alpha_pairs_on_nvidia_only() {
         let alpha = 0x922e_1d0e_e1e1_9a85;
-        assert_eq!(rule_for_host(alpha, true), Some(Rule::LanePairs));
-        assert_eq!(rule_for_host(alpha, false), None);
+        assert_eq!(rule_for_host(alpha, true, false), Some(Rule::LanePairs));
+        assert_eq!(rule_for_host(alpha, false, false), None);
         for h in SHADOWS.into_iter().filter(|&h| h != alpha) {
-            assert_eq!(rule_for_host(h, true), rule_for_host(h, false));
+            assert_eq!(rule_for_host(h, true, false), rule_for_host(h, false, false));
         }
+    }
+
+    /// The light forms take the rule of the thirteen named programs and of no other.
+    #[test]
+    fn light_forms_leave_out_the_named_rules_only() {
+        let mut left_out = 0;
+        for &(h, rule) in super::WHOLE {
+            assert_eq!(rule_for_host(h, false, false), Some(rule), "{h:#018x}");
+            let light = rule_for_host(h, false, true);
+            if super::light_on_asking(h) {
+                assert!(matches!(rule, Rule::WaveWide | Rule::LanePairs), "{h:#018x}");
+                assert_eq!(light, None, "{h:#018x}");
+                left_out += 1;
+            } else {
+                assert_eq!(light, Some(rule), "{h:#018x}");
+            }
+        }
+        assert_eq!(left_out, 13);
+        assert_eq!(rule_for_host(0x804b_342c_b4b9_d1e9, false, true), Some(Rule::LanePairs));
     }
 
     #[test]
