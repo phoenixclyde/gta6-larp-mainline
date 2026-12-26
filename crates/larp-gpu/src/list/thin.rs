@@ -276,7 +276,7 @@ impl Front {
         if crate::perf_flags::hold_freed()
             && let Some(recording) = &self.recording
         {
-            held(&recording.live).begin();
+            held(&recording.live).begin_tagged((std::ptr::from_ref(recording) as u64 & !0xF) | 3);
         }
     }
 

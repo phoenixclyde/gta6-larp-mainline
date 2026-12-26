@@ -7596,7 +7596,7 @@ impl State {
         // read through lists only (`HostList::hold_copy` has the commands
         // that bind nothing).
         if crate::perf_flags::hold_freed() {
-            self.live.begin();
+            self.live.begin_tagged((std::ptr::from_ref(list) as u64 & !0xF) | 1);
         }
         // Scope thread-local weak shadow lookups (`descriptor::host::find_in_list`)
         // to this list while binding this draw/dispatch (zero TLS traffic when off).
@@ -10251,7 +10251,7 @@ impl State {
         // Live from here, before any look at a staged view
         // (`crate::descriptor::stage::Live`): what the lists name and made
         // readable stands while the state stays live.
-        let live = self.live.begin();
+        let live = self.live.begin_tagged((std::ptr::from_ref(list) as u64 & !0xF) | 2);
         self.seen.begin(list, live);
         // The counts the lists stand under, before any record's slot is
         // loaded: a count that moves after this is found moved at the next
