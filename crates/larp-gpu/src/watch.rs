@@ -17,7 +17,7 @@
 //! A system call writing into a guarded block fails (none is known to).
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 #[cfg(test)]
 use std::sync::atomic::AtomicU64;
 use std::sync::{Mutex, OnceLock, RwLock};
@@ -710,6 +710,30 @@ static GUARDS: Mutex<Guards> = Mutex::new(Guards {
     hot: BTreeMap::new(),
 });
 
+/// The tag ([`thread_tag`]) of the thread that holds [`GUARDS`] now, 0 when
+/// free. A fault inside the guarded section (a copy, an allocation) enters
+/// [`install`]'s handler on the thread already holding the lock; taking the
+/// lock again there would wait for ever (T-332).
+static GUARDS_HOLDER: AtomicU32 = AtomicU32::new(0);
+
+/// A small tag of the current thread for [`GUARDS_HOLDER`]. Const-initialised
+/// thread-local: taking it in the handler allocates nothing and locks nothing.
+fn thread_tag() -> u32 {
+    use std::cell::Cell;
+    thread_local! {
+        static TAG: Cell<u32> = const { Cell::new(0) };
+    }
+    static NEXT: AtomicU32 = AtomicU32::new(1);
+    TAG.with(|tag| {
+        let mut value = tag.get();
+        if value == 0 {
+            value = NEXT.fetch_add(1, Ordering::Relaxed);
+            tag.set(value);
+        }
+        value
+    })
+}
+
 // The other addresses of a guarded block's bytes. The title shows some
 // physical pages at more than one address and writes them through one the
 // copy did not take (see [`Guards::alias`]); the runtime's own writes into
@@ -760,8 +784,43 @@ fn known_view(g: &Guards, block: usize) -> bool {
     g.views.contains(&block) || g.protected.contains(&block) || g.absent.contains(&block)
 }
 
-fn guards() -> std::sync::MutexGuard<'static, Guards> {
-    locked(&GUARDS, 0)
+/// [`guards`]'s guard: the lock taken, and its thread noted in
+/// [`GUARDS_HOLDER`] for [`install`]'s handler.
+struct HeldGuards(std::sync::MutexGuard<'static, Guards>);
+
+impl std::ops::Deref for HeldGuards {
+    type Target = Guards;
+    fn deref(&self) -> &Guards {
+        &self.0
+    }
+}
+
+impl std::ops::DerefMut for HeldGuards {
+    fn deref_mut(&mut self) -> &mut Guards {
+        &mut self.0
+    }
+}
+
+impl Drop for HeldGuards {
+    fn drop(&mut self) {
+        GUARDS_HOLDER.store(0, Ordering::Release);
+    }
+}
+
+fn guards() -> HeldGuards {
+    let g = locked(&GUARDS, 0);
+    GUARDS_HOLDER.store(thread_tag(), Ordering::Release);
+    HeldGuards(g)
+}
+
+/// [`guards`] for [`install`]'s write-fault handler: `None` when this thread
+/// already holds the guards (a fault inside the guarded section, where taking
+/// the lock again would never return).
+fn guards_in_handler() -> Option<HeldGuards> {
+    if GUARDS_HOLDER.load(Ordering::Acquire) == thread_tag() {
+        return None;
+    }
+    Some(guards())
 }
 
 /// The write-watch journal, shared read lock taken.
@@ -1942,6 +2001,25 @@ thread_local! {
 /// an address inside what changes ever held that can be read, or written,
 /// now is run again too. Anything else is not ours and goes on to the
 /// next handler.
+/// Whether [`on_gap`] must wait for a change covering `at`: one that does not
+/// meet this thread's own reading in place (`reading`, (0, 0) if none). A
+/// change meeting that reading waits for the reading to end, so waiting for
+/// the change would never end (T-332). A thread holding the guards does not
+/// wait either: the change needs the guards.
+fn gap_waits(
+    changes: &[(u64, usize, usize, bool)],
+    at: usize,
+    reading: (usize, usize),
+    holds_guards: bool,
+) -> bool {
+    if holds_guards {
+        return false;
+    }
+    changes.iter().any(|c| {
+        c.1 <= at && at < c.2 && !(reading.1 > reading.0 && meet(reading.0, reading.1, c.1, c.2))
+    })
+}
+
 fn install_gap() {
     use windows_sys::Win32::Foundation::{EXCEPTION_ACCESS_VIOLATION, NTSTATUS};
     use windows_sys::Win32::System::Diagnostics::Debug::{
@@ -1964,15 +2042,21 @@ fn install_gap() {
         if (what != READ && what != WRITE) || at < CHANGED[0].load(Relaxed) || at >= CHANGED[1].load(Relaxed) {
             return EXCEPTION_CONTINUE_SEARCH;
         }
-        let held = |s: &Spans| s.changes.iter().any(|c| c.1 <= at && at < c.2);
+        let reading = READING.with(|r| r.get());
+        let holds_guards = GUARDS_HOLDER.load(std::sync::atomic::Ordering::Acquire) == thread_tag();
         let mut s = spans();
-        if held(&s) {
-            while held(&s) {
+        if gap_waits(&s.changes, at, reading, holds_guards) {
+            while gap_waits(&s.changes, at, reading, holds_guards) {
                 s = spans_wait(s, crate::stall::Doing::Handler, at);
             }
-            drop(s);
-            VIEW_CALLS[6].fetch_add(1, Relaxed);
-            return EXCEPTION_CONTINUE_EXECUTION;
+            // A change this thread's own reading blocks may still cover `at`:
+            // it cannot be waited for; the check below decides.
+            let covered = s.changes.iter().any(|c| c.1 <= at && at < c.2);
+            if !covered {
+                drop(s);
+                VIEW_CALLS[6].fetch_add(1, Relaxed);
+                return EXCEPTION_CONTINUE_EXECUTION;
+            }
         }
         // Looked at under the spans' lock: no change begins meanwhile.
         let again = accessible(at, what == WRITE);
@@ -1994,13 +2078,17 @@ fn install_gap() {
 /// What the runtime holds while it changes what title memory shows
 /// ([`title_memory_remapping`]).
 pub struct Remapping {
-    _held: Span,
+    _held: Option<Span>,
     since: std::time::Instant,
 }
 
 impl Drop for Remapping {
     fn drop(&mut self) {
         REMAPS[2].fetch_add(self.since.elapsed().as_micros() as u64, std::sync::atomic::Ordering::Relaxed);
+        // The change is out of the list first, then this thread is no longer
+        // changing: the other order left a window with CHANGING 0 but the
+        // change still covering its bytes (T-332).
+        drop(self._held.take());
         CHANGING.set(CHANGING.get().saturating_sub(1));
     }
 }
@@ -2047,15 +2135,39 @@ pub fn title_memory_remapping(at: usize, len: usize) -> Remapping {
     REMAPS[0].fetch_add(1, Relaxed);
     REMAPS[1].fetch_add(started.elapsed().as_micros() as u64, Relaxed);
     Remapping {
-        _held: held,
+        _held: Some(held),
         since: std::time::Instant::now(),
     }
+}
+
+thread_local! {
+    /// The range this thread reads in place ([`title_memory_reading`]), or
+    /// (0, 0). One reading at a time: a thread takes no second reading.
+    static READING: std::cell::Cell<(usize, usize)> = const { std::cell::Cell::new((0, 0)) };
 }
 
 /// What a read of title memory in place holds ([`title_memory_reading`]).
 /// Not `Send`: a read in a thread's slot ends on that thread, so that the
 /// thread's end cannot free the slot under it.
-pub struct Reading(#[allow(dead_code)] Held, std::marker::PhantomData<*const ()>);
+pub struct Reading(Option<Held>, std::marker::PhantomData<*const ()>);
+
+impl Reading {
+    fn new(at: usize, end: usize, held: Held) -> Self {
+        READING.with(|r| {
+            debug_assert_eq!(r.get(), (0, 0), "a thread takes one reading at a time");
+            r.set((at, end));
+        });
+        Reading(Some(held), std::marker::PhantomData)
+    }
+}
+
+impl Drop for Reading {
+    fn drop(&mut self) {
+        // The hold ends first, then the reading is said to be over.
+        drop(self.0.take());
+        READING.with(|r| r.set((0, 0)));
+    }
+}
 
 /// In the spans' list, or in the reading thread's own slot ([`read_own`]).
 enum Held {
@@ -2082,13 +2194,13 @@ impl Drop for Held {
 pub fn title_memory_reading(at: usize, len: usize) -> Reading {
     let end = at.saturating_add(len);
     if let Some(slot) = read_own(at, end) {
-        return Reading(Held::Own(slot), std::marker::PhantomData);
+        return Reading::new(at, end, Held::Own(slot));
     }
     let mut s = spans();
     while s.changes.iter().any(|c| meet(c.1, c.2, at, end)) {
         s = spans_wait(s, crate::stall::Doing::ReadingWait, at);
     }
-    Reading(Held::Listed(s.read(at, end)), std::marker::PhantomData)
+    Reading::new(at, end, Held::Listed(s.read(at, end)))
 }
 
 /// [`title_memory_reading`] if it can be had at once: `None` while the
@@ -2097,7 +2209,7 @@ pub fn title_memory_reading(at: usize, len: usize) -> Reading {
 pub fn title_memory_reading_now(at: usize, len: usize) -> Option<Reading> {
     let end = at.saturating_add(len);
     if let Some(slot) = read_own(at, end) {
-        return Some(Reading(Held::Own(slot), std::marker::PhantomData));
+        return Some(Reading::new(at, end, Held::Own(slot)));
     }
     read_listed_now(at, end)
 }
@@ -2108,7 +2220,7 @@ fn read_listed_now(at: usize, end: usize) -> Option<Reading> {
     if s.changes.iter().any(|c| meet(c.1, c.2, at, end)) {
         return None;
     }
-    Some(Reading(Held::Listed(s.read(at, end)), std::marker::PhantomData))
+    Some(Reading::new(at, end, Held::Listed(s.read(at, end))))
 }
 
 /// The runtime mapped or unmapped title memory `[at, at + len)`: what it
@@ -2245,7 +2357,13 @@ fn install() {
         // Held across both checks: another thread may have opened the block
         // since this one faulted, and a copy may have guarded it again since
         // (then it is ours again, not read-only for some other reason).
-        let mut g = guards();
+        let Some(mut g) = guards_in_handler() else {
+            // This thread holds the guards: the fault is inside the guarded
+            // section, not a guarded block's write that can be opened here.
+            // Taking the lock again would never return (T-332); let the fault
+            // go on to be reported.
+            return if writable(at) { EXCEPTION_CONTINUE_EXECUTION } else { EXCEPTION_CONTINUE_SEARCH };
+        };
         // A block read-only only to name its writer ([`observe`]): it has
         // its protection back; a guard on it is still opened below. Under
         // the guards' lock, which `observe` holds while it makes blocks
@@ -2286,6 +2404,9 @@ fn install() {
     static ONCE: std::sync::Once = std::sync::Once::new();
     // SAFETY: the handler only touches our guard state and protections.
     ONCE.call_once(|| unsafe {
+        // Read before a fault can enter the handler: `faulted` uses it, and
+        // the handler takes no OnceLock, environment or log lock (T-330/T-332).
+        let _ = hot();
         AddVectoredExceptionHandler(1, Some(on_write));
         HANDLER_INSTALLED.store(true, Ordering::Release);
     });
@@ -2575,6 +2696,44 @@ mod adaptive_hot_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A fault inside the guarded section must not make the handler wait on
+    /// the lock its own thread holds (T-332): it gets `None` and lets the
+    /// fault go on. Other threads take the guards as before.
+    #[test]
+    fn the_handler_does_not_wait_on_guards_its_own_thread_holds() {
+        let held = guards();
+        assert!(guards_in_handler().is_none(), "own thread holds the guards");
+        drop(held);
+        let from_other = std::thread::spawn(|| guards_in_handler().is_some())
+            .join()
+            .expect("other thread");
+        assert!(from_other, "a thread without the guards takes them");
+    }
+
+    /// The gap handler waits for a change, but not for one this thread's
+    /// own reading blocks (that change waits for the reading to end: waiting
+    /// for it would never end, T-332), nor while holding the guards.
+    #[test]
+    fn the_gap_handler_does_not_wait_for_a_change_its_own_reading_blocks() {
+        let changes = [(1u64, 0x1000usize, 0x2000usize, false)];
+        assert!(gap_waits(&changes, 0x1800, (0, 0), false), "no reading: wait");
+        assert!(!gap_waits(&changes, 0x1800, (0x1000, 0x2000), false), "own reading meets it");
+        assert!(gap_waits(&changes, 0x1800, (0x3000, 0x4000), false), "reading elsewhere: wait");
+        assert!(!gap_waits(&changes, 0x1800, (0, 0), true), "holding the guards: no wait");
+        assert!(!gap_waits(&changes, 0x2500, (0, 0), false), "outside the change: no wait");
+    }
+
+    /// A reading is noted for the gap handler while it is held, and cleared
+    /// when it is dropped.
+    #[test]
+    fn a_reading_is_noted_for_the_gap_handler_until_dropped() {
+        let (at, len) = (0x1000usize, 0x2000usize);
+        let reading = title_memory_reading(at, len);
+        assert_eq!(READING.with(|r| r.get()), (at, at + len));
+        drop(reading);
+        assert_eq!(READING.with(|r| r.get()), (0, 0));
+    }
 
     #[test]
     fn exhausted_own_slot_retries_are_bounded_and_recover() {
