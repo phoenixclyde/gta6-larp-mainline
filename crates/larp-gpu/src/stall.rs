@@ -43,6 +43,8 @@ pub(crate) enum Doing {
     ChangeWait,
     /// Our handler of a write to a guarded block (argument: the address).
     Handler,
+    /// Our gap handler waiting for a mapping change (argument: the address).
+    GapWait,
     /// Waiting for the card (a fence; argument: [`card_wait`]'s name).
     CardWait,
     /// Waiting for the line of submissions sent ahead to move (a flight
@@ -58,7 +60,7 @@ pub(crate) enum Doing {
 
 impl Doing {
     fn from(n: u32) -> Doing {
-        const ALL: [Doing; 12] = [
+        const ALL: [Doing; 13] = [
             Doing::Nothing,
             Doing::Idle,
             Doing::GuardsLock,
@@ -66,6 +68,7 @@ impl Doing {
             Doing::ReadingWait,
             Doing::ChangeWait,
             Doing::Handler,
+            Doing::GapWait,
             Doing::CardWait,
             Doing::LineWait,
             Doing::WideWait,
@@ -174,6 +177,7 @@ fn zone(what: Doing) -> larp_tracy::Zone {
         Doing::ReadingWait => at!("wait: reading in place while the mapping changes"),
         Doing::ChangeWait => at!("wait: a mapping change until reads in place end"),
         Doing::Handler => at!("guard fault: a write to a guarded block"),
+        Doing::GapWait => at!("guard fault: wait for a mapping change"),
         Doing::CardWait => at!("wait: the card (a fence)"),
         Doing::LineWait => at!("wait: the line of flights"),
         Doing::WideWait => at!("wait: the other threads' refresh jobs"),

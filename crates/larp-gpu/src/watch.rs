@@ -813,14 +813,41 @@ fn guards() -> HeldGuards {
     HeldGuards(g)
 }
 
+/// The longest an exception handler waits for the guards or for a mapping
+/// change before leaving the fault to the next handler (T-332).
+const HANDLER_WAIT: std::time::Duration = std::time::Duration::from_secs(1);
+
 /// [`guards`] for [`install`]'s write-fault handler: `None` when this thread
 /// already holds the guards (a fault inside the guarded section, where taking
-/// the lock again would never return).
-fn guards_in_handler() -> Option<HeldGuards> {
+/// the lock again would never return), or when the guards stay held past
+/// `limit` (another thread may be stalled inside its guarded section).
+fn guards_in_handler_within(limit: std::time::Duration) -> Option<HeldGuards> {
     if GUARDS_HOLDER.load(Ordering::Acquire) == thread_tag() {
         return None;
     }
-    Some(guards())
+    let started = std::time::Instant::now();
+    loop {
+        match GUARDS.try_lock() {
+            Ok(g) => {
+                GUARDS_HOLDER.store(thread_tag(), Ordering::Release);
+                return Some(HeldGuards(g));
+            }
+            Err(std::sync::TryLockError::Poisoned(e)) => {
+                GUARDS_HOLDER.store(thread_tag(), Ordering::Release);
+                return Some(HeldGuards(e.into_inner()));
+            }
+            Err(std::sync::TryLockError::WouldBlock) => {
+                if started.elapsed() >= limit {
+                    return None;
+                }
+                std::thread::yield_now();
+            }
+        }
+    }
+}
+
+fn guards_in_handler() -> Option<HeldGuards> {
+    guards_in_handler_within(HANDLER_WAIT)
 }
 
 /// The write-watch journal, shared read lock taken.
@@ -1884,6 +1911,21 @@ fn spans_wait(
     s
 }
 
+/// [`spans_wait`] for a handler: at most `limit`, returning whether it timed
+/// out with nobody having notified it.
+fn spans_wait_for(
+    mut s: std::sync::MutexGuard<'static, Spans>,
+    what: crate::stall::Doing,
+    at: usize,
+    limit: std::time::Duration,
+) -> (std::sync::MutexGuard<'static, Spans>, bool) {
+    let _noted = crate::stall::doing(what, at as u64);
+    s.waiting += 1;
+    let (mut s, timed_out) = SPANS_LEFT.wait_timeout(s, limit).unwrap_or_else(|e| e.into_inner());
+    s.waiting -= 1;
+    (s, timed_out.timed_out())
+}
+
 /// Whether `[a, b)` and `[c, d)` share a byte.
 fn meet(a: usize, b: usize, c: usize, d: usize) -> bool {
     a < d && c < b
@@ -2046,8 +2088,17 @@ fn install_gap() {
         let holds_guards = GUARDS_HOLDER.load(std::sync::atomic::Ordering::Acquire) == thread_tag();
         let mut s = spans();
         if gap_waits(&s.changes, at, reading, holds_guards) {
+            let deadline = std::time::Instant::now() + HANDLER_WAIT;
             while gap_waits(&s.changes, at, reading, holds_guards) {
-                s = spans_wait(s, crate::stall::Doing::Handler, at);
+                let left = deadline.saturating_duration_since(std::time::Instant::now());
+                if left.is_zero() {
+                    break;
+                }
+                let (next, timed_out) = spans_wait_for(s, crate::stall::Doing::GapWait, at, left);
+                s = next;
+                if timed_out {
+                    break;
+                }
             }
             // A change this thread's own reading blocks may still cover `at`:
             // it cannot be waited for; the check below decides.
@@ -2382,7 +2433,6 @@ fn install() {
             crate::copystat::add(crate::copystat::C::GuardFaults, 1);
             #[cfg(feature = "diagnostics")]
             {
-                *FAULTED.lock().unwrap_or_else(|e| e.into_inner()).entry(at / BLOCK).or_insert(0) += 1;
                 // SAFETY: the system passes the faulting thread's context.
                 crate::writers::fault(unsafe { (*info).ContextRecord }, at);
             }
@@ -2407,6 +2457,8 @@ fn install() {
         // Read before a fault can enter the handler: `faulted` uses it, and
         // the handler takes no OnceLock, environment or log lock (T-330/T-332).
         let _ = hot();
+        #[cfg(feature = "diagnostics")]
+        let _ = crate::writers::observing();
         AddVectoredExceptionHandler(1, Some(on_write));
         HANDLER_INSTALLED.store(true, Ordering::Release);
     });
@@ -2472,10 +2524,6 @@ fn unobserve(start: usize, end: usize) -> bool {
     }
     restored
 }
-
-/// Diagnostics: guard faults taken per block since the start.
-#[cfg(feature = "diagnostics")]
-static FAULTED: Mutex<std::collections::BTreeMap<usize, u64>> = Mutex::new(std::collections::BTreeMap::new());
 
 /// Whether `at` is committed memory that can be read now, or written with
 /// `write` (read-only memory is another handler's: a guard's).
@@ -2733,6 +2781,51 @@ mod tests {
         assert_eq!(READING.with(|r| r.get()), (at, at + len));
         drop(reading);
         assert_eq!(READING.with(|r| r.get()), (0, 0));
+    }
+
+    /// Another thread holding the guards past the handler's wait bound makes
+    /// the handler give up instead of waiting forever (T-332 S4).
+    #[test]
+    fn the_handler_gives_up_on_guards_after_its_wait() {
+        crate::host::alone_in_process::alone(
+            module_path!(),
+            "the_handler_gives_up_on_guards_after_its_wait",
+            &[],
+            || {
+                let (held_tx, held_rx) = std::sync::mpsc::channel();
+                let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+                let holder = std::thread::spawn(move || {
+                    let _held = guards();
+                    held_tx.send(()).unwrap();
+                    release_rx.recv().unwrap();
+                });
+                held_rx.recv().unwrap();
+                let started = std::time::Instant::now();
+                assert!(guards_in_handler_within(std::time::Duration::from_millis(10)).is_none());
+                assert!(started.elapsed() < std::time::Duration::from_millis(500));
+                release_tx.send(()).unwrap();
+                holder.join().unwrap();
+                assert!(guards_in_handler_within(std::time::Duration::from_millis(10)).is_some());
+            },
+        );
+    }
+
+    /// The gap handler's wait on a mapping change is bounded too.
+    #[test]
+    fn a_gap_wait_is_bounded() {
+        crate::host::alone_in_process::alone(
+            module_path!(),
+            "a_gap_wait_is_bounded",
+            &[],
+            || {
+                let s = spans();
+                let started = std::time::Instant::now();
+                let (_s, timed_out) =
+                    spans_wait_for(s, crate::stall::Doing::GapWait, 0x1800, std::time::Duration::from_millis(15));
+                assert!(timed_out);
+                assert!(started.elapsed() >= std::time::Duration::from_millis(10));
+            },
+        );
     }
 
     #[test]
