@@ -457,6 +457,9 @@ const RUNTIME_ONLY: &[&str] = &[
     "LARP_TABLE_CLEAR_GUARD",
     "LARP_RECORD_PEER_GUARD",
     "LARP_RECORD_PEER_SKIP",
+    // Startup window rectangle (`larp_hle::modules::lifecycle`): window only,
+    // never a pipeline blob input.
+    "LARP_WINDOW_AT",
     // Where the layer's own panels are read from (`overlay::card`).
     "LARP_OVERLAY_CARD_COPY",
     "LARP_OVERLAY_CARD_IDLE_TRIM",

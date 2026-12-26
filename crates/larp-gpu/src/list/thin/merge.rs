@@ -236,7 +236,7 @@ fn classify(f: &Front, batch_waits: &WaitTracker) -> Result<Kind, Split> {
             {
                 return Err(Split::RepeatSync);
             }
-            CLEAR_RTV | CLEAR_DSV | COPY_TEXTURE => {
+            CLEAR_RTV | CLEAR_DSV | COPY_TEXTURE | COPY_TEXTURE_SNAPSHOT => {
                 work = true;
             }
             UPLOAD | TARGETS | TABLE | ROOT_VIEW | HEAPS | INDEX_BUFFER | VERTEX_BUFFERS
