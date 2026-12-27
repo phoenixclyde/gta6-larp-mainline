@@ -29,6 +29,7 @@
 //! the faulting sequence and the resume point match the table byte for byte.
 
 use std::ffi::c_void;
+use std::fmt;
 use std::ptr::null_mut;
 use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU32, Ordering};
 use std::sync::Mutex;
@@ -302,54 +303,84 @@ fn snapshot(fault: Fault, base: u64) -> Snapshot {
     }
 }
 
-fn describe_hex(value: Option<u64>) -> String {
-    value.map_or_else(|| "unreadable".to_owned(), |value| format!("{value:#x}"))
+/// `None` as "unreadable", `Some` as hex.
+struct DescribeHex(Option<u64>);
+
+impl fmt::Display for DescribeHex {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self.0 {
+            Some(value) => write!(f, "{value:#x}"),
+            None => f.write_str("unreadable"),
+        }
+    }
 }
 
-fn describe_u32(value: Option<u32>) -> String {
-    value.map_or_else(|| "unreadable".to_owned(), |value| format!("{value:#x}"))
+/// `None` as "unreadable", `Some` as hex.
+struct DescribeU32(Option<u32>);
+
+impl fmt::Display for DescribeU32 {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self.0 {
+            Some(value) => write!(f, "{value:#x}"),
+            None => f.write_str("unreadable"),
+        }
+    }
 }
 
-fn describe_state(value: Option<[u8; 4]>) -> String {
-    value.map_or_else(
-        || "unreadable".to_owned(),
-        |b| format!("{:02x} {:02x} {:02x} {:02x}", b[0], b[1], b[2], b[3]),
-    )
+/// The four state bytes as hex, or "unreadable".
+struct DescribeState(Option<[u8; 4]>);
+
+impl fmt::Display for DescribeState {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self.0 {
+            Some(b) => write!(f, "{:02x} {:02x} {:02x} {:02x}", b[0], b[1], b[2], b[3]),
+            None => f.write_str("unreadable"),
+        }
+    }
 }
 
-fn describe(snapshot: &Snapshot) -> String {
-    let r = &snapshot.record;
-    let table = match r.table {
-        Some(t) => format!(
-            "entry={} entry_ptr={} entry_info={} prev_ptr={} next_ptr={}",
-            t.index,
-            describe_hex(t.ptr),
-            describe_hex(t.info),
-            describe_hex(t.prev),
-            describe_hex(t.next),
-        ),
-        None => "none".to_owned(),
-    };
-    format!(
-        "site={} rip={:#x} tid={:#x} rsi={:#x} vtable={} r8={:#x} popcount={} peer={} id={} q90={} state94=[{}] field20={} field28={} rdi={:#x} token0={} token1={} table=[{}]",
-        snapshot.site,
-        snapshot.rip,
-        snapshot.tid,
-        snapshot.rsi,
-        describe_hex(r.vtable),
-        snapshot.r8,
-        snapshot.popcount,
-        describe_hex(r.peer),
-        describe_u32(r.id),
-        describe_hex(r.state90),
-        describe_state(r.state94),
-        describe_hex(r.field20),
-        describe_hex(r.field28),
-        snapshot.rdi,
-        describe_hex(r.token0),
-        describe_hex(r.token1),
-        table,
-    )
+/// One snapshot as the handler's log line prints it. `fmt::Display` formats
+/// into the deferred log's stack buffer, so the handler allocates nothing.
+struct Describe<'a>(&'a Snapshot);
+
+impl fmt::Display for Describe<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let s = self.0;
+        let r = &s.record;
+        write!(
+            f,
+            "site={} rip={:#x} tid={:#x} rsi={:#x} vtable={} r8={:#x} popcount={} peer={} id={} q90={} state94=[{}] field20={} field28={} rdi={:#x} token0={} token1={} table=[",
+            s.site,
+            s.rip,
+            s.tid,
+            s.rsi,
+            DescribeHex(r.vtable),
+            s.r8,
+            s.popcount,
+            DescribeHex(r.peer),
+            DescribeU32(r.id),
+            DescribeHex(r.state90),
+            DescribeState(r.state94),
+            DescribeHex(r.field20),
+            DescribeHex(r.field28),
+            s.rdi,
+            DescribeHex(r.token0),
+            DescribeHex(r.token1),
+        )?;
+        match r.table {
+            Some(t) => write!(
+                f,
+                "entry={} entry_ptr={} entry_info={} prev_ptr={} next_ptr={}",
+                t.index,
+                DescribeHex(t.ptr),
+                DescribeHex(t.info),
+                DescribeHex(t.prev),
+                DescribeHex(t.next),
+            )?,
+            None => f.write_str("none")?,
+        }
+        f.write_str("]")
+    }
 }
 
 fn site_name(guard: &RecordPeer, rip: usize) -> Option<&'static str> {
@@ -475,11 +506,11 @@ unsafe fn handle(info: *mut EXCEPTION_POINTERS) -> i32 {
             Step::Pass => return EXCEPTION_CONTINUE_SEARCH,
             Step::Report => {
                 let snapshot = snapshot_of(guard, rip, context);
-                tracing::warn!(
+                larp_core::deferred_log::log(format_args!(
                     "record peer: corrupt record peer at title+{:#x}, fault goes on: {}",
                     rip.wrapping_sub(guard.base),
-                    describe(&snapshot)
-                );
+                    Describe(&snapshot)
+                ));
                 return EXCEPTION_CONTINUE_SEARCH;
             }
             Step::Skip => {
@@ -488,13 +519,13 @@ unsafe fn handle(info: *mut EXCEPTION_POINTERS) -> i32 {
                     .is_ok()
                 {
                     let snapshot = snapshot_of(guard, rip, context);
-                    tracing::warn!(
+                    larp_core::deferred_log::log(format_args!(
                         "record peer: skipped corrupt record peer {} of {} at title+{:#x}: {}",
                         skipped.saturating_add(1),
                         SKIP_CAP,
                         rip.wrapping_sub(guard.base),
-                        describe(&snapshot)
-                    );
+                        Describe(&snapshot)
+                    ));
                     context.Rip = guard.skip_to as u64;
                     return EXCEPTION_CONTINUE_EXECUTION;
                 }
@@ -502,12 +533,12 @@ unsafe fn handle(info: *mut EXCEPTION_POINTERS) -> i32 {
             Step::CapReached => {
                 if !CAP_SAID.swap(true, Ordering::Relaxed) {
                     let snapshot = snapshot_of(guard, rip, context);
-                    tracing::warn!(
+                    larp_core::deferred_log::log(format_args!(
                         "record peer: skip cap of {} reached at title+{:#x}, fault goes on: {}",
                         SKIP_CAP,
                         rip.wrapping_sub(guard.base),
-                        describe(&snapshot)
-                    );
+                        Describe(&snapshot)
+                    ));
                 }
                 return EXCEPTION_CONTINUE_SEARCH;
             }
@@ -907,7 +938,7 @@ mod tests {
         assert_eq!(r.token1, Some(0x221B_8000_0002));
         assert_eq!(r.table, None, "the token is not in the title's job table");
 
-        let line = describe(&snap);
+        let line = Describe(&snap).to_string();
         for part in [
             "site=read",
             "tid=0xa78",
@@ -1040,7 +1071,7 @@ mod tests {
         assert_eq!(r.token1, None);
         assert_eq!(r.table, None);
         assert_eq!(snap.popcount, 1);
-        let line = describe(&snap);
+        let line = Describe(&snap).to_string();
         for part in [
             "site=write",
             "vtable=unreadable",
@@ -1074,7 +1105,7 @@ mod tests {
         assert_eq!(snap.record.vtable, Some(0));
         assert_eq!(snap.record.peer, Some(0));
         assert_eq!(snap.record.table, None);
-        assert!(describe(&snap).contains("site=lock"));
+        assert!(Describe(&snap).to_string().contains("site=lock"));
     }
 
     /// `on_fault` with a fabricated access violation: what it returns and

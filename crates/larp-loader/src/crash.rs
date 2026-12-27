@@ -1187,33 +1187,83 @@ fn words_near(address: usize) -> Option<String> {
     Some(format!("{start:#x}: {}", words.join(" ")))
 }
 
-/// Return addresses of the faulting thread's frames, from the faulting
-/// instruction up, by the unwind data of each image (the Windows loader
-/// registered it for title images too). Code without unwind data (our
-/// thunks, leaf functions) is taken to have its return address at `rsp`.
-pub(crate) fn unwind(context: CONTEXT) -> Vec<u64> {
-    let (mut low, mut high) = (0, 0);
-    // SAFETY: writes the current thread's stack bounds.
-    unsafe { GetCurrentThreadStackLimits(&mut low, &mut high) };
-    let mut frames = Vec::with_capacity(MAX_FRAMES);
-    unwind_into(context, low, high, &mut frames);
-    frames
-}
-
 /// A `CONTEXT` at the 16-byte alignment the unwind and capture functions need.
 #[repr(C, align(16))]
 pub(crate) struct Aligned16(pub(crate) CONTEXT);
 
-/// [`unwind`] for any thread of the process, its stack being `low..high`;
-/// pushes no more than `MAX_FRAMES`, so it does not allocate when `frames`
-/// has that capacity (another thread may be suspended holding the heap).
+/// Where [`walk`] stores return addresses: a growing `Vec` or a fixed slice.
+trait FrameSink {
+    fn len(&self) -> usize;
+    /// Stores `frame`; false when there is no room and the walk ends.
+    fn push(&mut self, frame: u64) -> bool;
+}
+
+impl FrameSink for Vec<u64> {
+    fn len(&self) -> usize {
+        Vec::len(self)
+    }
+
+    fn push(&mut self, frame: u64) -> bool {
+        Vec::push(self, frame);
+        true
+    }
+}
+
+/// A fixed slice of frames, for a walk that must not allocate (a handler).
+#[cfg(feature = "diagnostics")]
+struct SliceFrames<'a> {
+    frames: &'a mut [u64],
+    len: usize,
+}
+
+#[cfg(feature = "diagnostics")]
+impl FrameSink for SliceFrames<'_> {
+    fn len(&self) -> usize {
+        self.len
+    }
+
+    fn push(&mut self, frame: u64) -> bool {
+        if self.len == self.frames.len() {
+            return false;
+        }
+        self.frames[self.len] = frame;
+        self.len += 1;
+        true
+    }
+}
+
+/// Return addresses of a thread's frames, from `context.Rip` up, by the
+/// unwind data of each image (the Windows loader registered it for title
+/// images too). Code without unwind data (our thunks, leaf functions) is
+/// taken to have its return address at `rsp`. Pushes no more than
+/// `MAX_FRAMES`, so it does not allocate when `frames` has that capacity
+/// (another thread may be suspended holding the heap).
 pub(crate) fn unwind_into(context: CONTEXT, low: usize, high: usize, frames: &mut Vec<u64>) {
+    walk(context, low, high, frames);
+}
+
+/// [`unwind_into`] into a fixed slice, for a walk inside a handler: it
+/// allocates nothing and walks this thread's own stack. Returns how many
+/// frames were stored.
+#[cfg(feature = "diagnostics")]
+pub(crate) fn unwind_slice(context: CONTEXT, frames: &mut [u64]) -> usize {
+    let (mut low, mut high) = (0, 0);
+    // SAFETY: writes the current thread's stack bounds.
+    unsafe { GetCurrentThreadStackLimits(&mut low, &mut high) };
+    let mut sink = SliceFrames { frames, len: 0 };
+    walk(context, low, high, &mut sink);
+    sink.len
+}
+
+fn walk(context: CONTEXT, low: usize, high: usize, frames: &mut impl FrameSink) {
     // `RtlVirtualUnwind` writes the context with 16-byte aligned stores, and
     // windows-sys declares `CONTEXT` without that alignment: a by-value copy on
     // the stack can land 8 bytes off and fault (seen in a debug build).
     let mut aligned = Aligned16(context);
     let context = &mut aligned.0;
-    frames.push(context.Rip);
+    if !frames.push(context.Rip) {
+        return;
+    }
     while frames.len() < MAX_FRAMES {
         // Stop where reading the stack would fault inside this handler.
         let rsp = context.Rsp as usize;
@@ -1264,7 +1314,9 @@ pub(crate) fn unwind_into(context: CONTEXT, low: usize, high: usize, frames: &mu
         if context.Rip == 0 {
             break;
         }
-        frames.push(context.Rip);
+        if !frames.push(context.Rip) {
+            break;
+        }
     }
 }
 

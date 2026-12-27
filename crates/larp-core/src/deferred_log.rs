@@ -6,8 +6,10 @@
 //! event there can wait on any of them (T-330 was a `OnceLock` in the crash
 //! handler). [`log`] formats into a stack buffer with core formatting only
 //! (no allocation) and hands the bytes to the reporter thread started by
-//! [`install`]. Without an installed reporter (tests, tools) it logs
-//! directly, as before.
+//! [`install`]; [`defer`] hands over a job with a few words for work the
+//! handler cannot do itself (walking the faulting stack, naming modules
+//! through the loader, taking locks). Without an installed reporter (tests,
+//! tools) both run here, as before.
 
 use std::cell::UnsafeCell;
 use std::fmt;
@@ -16,6 +18,9 @@ use std::sync::atomic::{AtomicU64, AtomicU8, Ordering};
 
 const SLOTS: usize = 8;
 const MAX: usize = 512;
+/// Machine words a [`defer`] job carries: a fault's registers and a short
+/// stack walk.
+pub const JOB_WORDS: usize = 48;
 const FREE: u8 = 0;
 const FILLING: u8 = 1;
 const READY: u8 = 2;
@@ -38,9 +43,32 @@ impl Slot {
     };
 }
 
+/// A deferred job, its words and how many of them are used; valid while
+/// READY.
+type Job = (fn(&[u64]), [u64; JOB_WORDS], usize);
+
+struct JobSlot {
+    state: AtomicU8,
+    job: UnsafeCell<Option<Job>>,
+}
+
+// SAFETY: as for `Slot`: one thread at a time touches a slot's payload; a
+// producer claims it FREE->FILLING and publishes FILLING->READY, the
+// reporter claims a READY slot READY->FILLING and releases it FILLING->FREE.
+unsafe impl Sync for JobSlot {}
+
+impl JobSlot {
+    const EMPTY: JobSlot = JobSlot {
+        state: AtomicU8::new(FREE),
+        job: UnsafeCell::new(None),
+    };
+}
+
 static RING: [Slot; SLOTS] = [const { Slot::EMPTY }; SLOTS];
+static JOBS: [JobSlot; SLOTS] = [const { JobSlot::EMPTY }; SLOTS];
 static REPORTER: OnceLock<std::thread::Thread> = OnceLock::new();
 static DROPPED: AtomicU64 = AtomicU64::new(0);
+static JOBS_DROPPED: AtomicU64 = AtomicU64::new(0);
 
 /// Starts the reporter thread; call once during start-up, before handlers
 /// that may call [`log`] are registered.
@@ -53,6 +81,7 @@ pub fn install() {
         .spawn(|| loop {
             std::thread::park();
             drain();
+            run_jobs();
         });
     if let Ok(handle) = spawned {
         let _ = REPORTER.set(handle.thread().clone());
@@ -116,6 +145,60 @@ fn push(bytes: &[u8]) -> bool {
     true
 }
 
+/// Runs `job` with `payload` on the reporter thread, for work a handler
+/// cannot do itself: walking the faulting thread's stack, naming modules
+/// through the loader, taking locks. Only the first [`JOB_WORDS`] words of
+/// `payload` are carried. Without an installed reporter (tests, tools) `job`
+/// runs here, as [`log`] logs here. A full ring drops the job and counts it.
+pub fn defer(job: fn(&[u64]), payload: &[u64]) {
+    let payload = &payload[..payload.len().min(JOB_WORDS)];
+    let Some(reporter) = REPORTER.get() else {
+        job(payload);
+        return;
+    };
+    for slot in &JOBS {
+        if slot
+            .state
+            .compare_exchange(FREE, FILLING, Ordering::Acquire, Ordering::Relaxed)
+            .is_err()
+        {
+            continue;
+        }
+        let mut words = [0u64; JOB_WORDS];
+        words[..payload.len()].copy_from_slice(payload);
+        // SAFETY: the slot is ours until READY is stored.
+        unsafe {
+            *slot.job.get() = Some((job, words, payload.len()));
+        }
+        slot.state.store(READY, Ordering::Release);
+        reporter.unpark();
+        return;
+    }
+    JOBS_DROPPED.fetch_add(1, Ordering::Relaxed);
+}
+
+fn run_jobs() {
+    for slot in &JOBS {
+        if slot
+            .state
+            .compare_exchange(READY, FILLING, Ordering::Acquire, Ordering::Relaxed)
+            .is_err()
+        {
+            continue;
+        }
+        // SAFETY: a READY slot holds its job and words and is ours until
+        // FILLING->FREE.
+        if let Some((job, words, count)) = unsafe { *slot.job.get() } {
+            job(&words[..count]);
+        }
+        slot.state.store(FREE, Ordering::Release);
+    }
+    let dropped = JOBS_DROPPED.swap(0, Ordering::Relaxed);
+    if dropped != 0 {
+        tracing::warn!("{dropped} handler log job(s) were not shown (the reporter was busy)");
+    }
+}
+
 fn drain() {
     for slot in &RING {
         if slot
@@ -145,6 +228,12 @@ pub(crate) fn busy() -> usize {
     RING.iter().filter(|s| s.state.load(Ordering::Acquire) != FREE).count()
 }
 
+/// Job slots the reporter has not released yet (tests).
+#[cfg(test)]
+pub(crate) fn jobs_busy() -> usize {
+    JOBS.iter().filter(|s| s.state.load(Ordering::Acquire) != FREE).count()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -172,5 +261,34 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
         assert_eq!(DROPPED.load(Ordering::Relaxed), 0);
+    }
+
+    #[test]
+    fn a_deferred_job_runs_with_its_words_on_the_reporter_thread() {
+        use std::sync::OnceLock;
+        use std::sync::atomic::{AtomicBool, AtomicU64};
+
+        static CALLER: OnceLock<std::thread::ThreadId> = OnceLock::new();
+        static SUM: AtomicU64 = AtomicU64::new(0);
+        static ON_CALLER: AtomicBool = AtomicBool::new(true);
+        fn job(words: &[u64]) {
+            SUM.store(words.iter().sum(), Ordering::Relaxed);
+            ON_CALLER.store(
+                CALLER.get() == Some(&std::thread::current().id()),
+                Ordering::Relaxed,
+            );
+        }
+
+        install();
+        let _ = CALLER.set(std::thread::current().id());
+        defer(job, &[0x1000, 0x234]);
+        let started = std::time::Instant::now();
+        while jobs_busy() != 0 {
+            assert!(started.elapsed() < std::time::Duration::from_secs(10), "reporter did not run the job");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert_eq!(SUM.load(Ordering::Relaxed), 0x1234);
+        assert!(!ON_CALLER.load(Ordering::Relaxed), "the job ran on the calling thread");
+        assert_eq!(JOBS_DROPPED.load(Ordering::Relaxed), 0);
     }
 }

@@ -28,6 +28,7 @@
 //! sites match the table byte for byte.
 
 use std::ffi::c_void;
+use std::fmt;
 use std::mem::MaybeUninit;
 use std::ptr::null_mut;
 use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU32, Ordering};
@@ -447,47 +448,57 @@ fn snapshot(fault: Fault) -> Snapshot {
     }
 }
 
-fn describe_neighbors(neighbors: &[Neighbor; NEIGHBOR_COUNT]) -> String {
-    use std::fmt::Write as _;
-    let mut out = String::new();
-    for neighbor in neighbors {
-        if !out.is_empty() {
-            out.push(' ');
+/// The neighboring bucket slots as the log line prints them.
+struct DescribeNeighbors<'a>(&'a [Neighbor; NEIGHBOR_COUNT]);
+
+impl fmt::Display for DescribeNeighbors<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        for (i, neighbor) in self.0.iter().enumerate() {
+            if i > 0 {
+                f.write_str(" ")?;
+            }
+            let sign = if neighbor.delta < 0 { '-' } else { '+' };
+            match neighbor.value {
+                Some(value) => write!(f, "r9{sign}{}={value:#x}", neighbor.delta.abs())?,
+                None if neighbor.slot.is_some() => {
+                    write!(f, "r9{sign}{}=unreadable", neighbor.delta.abs())?
+                }
+                None => write!(f, "r9{sign}{}=none", neighbor.delta.abs())?,
+            }
         }
-        let sign = if neighbor.delta < 0 { '-' } else { '+' };
-        let _ = match neighbor.value {
-            Some(value) => write!(out, "r9{sign}{}={value:#x}", neighbor.delta.abs()),
-            None if neighbor.slot.is_some() => write!(out, "r9{sign}{}=unreadable", neighbor.delta.abs()),
-            None => write!(out, "r9{sign}{}=none", neighbor.delta.abs()),
-        };
+        Ok(())
     }
-    out
 }
 
-fn describe(snapshot: &Snapshot) -> String {
-    let t = snapshot.t.map_or_else(|| "unreadable".to_owned(), |t| format!("{t:#x}"));
-    let table = match snapshot.table {
-        Some(t) => format!(
-            "buckets={:#x} bucket_count={:#x} in_use={:#x} head={:#x}",
-            t.buckets, t.bucket_count, t.in_use, t.head
-        ),
-        None => "unreadable".to_owned(),
-    };
-    format!(
-        "site={} rip={:#x} r9={:#x} rdx={:#x} r8={:#x} r10={:#x} r11={:#x} W={:#x} T={} {} power_of_two={} neighbors=[{}]",
-        snapshot.site,
-        snapshot.rip,
-        snapshot.r9,
-        snapshot.rdx,
-        snapshot.r8,
-        snapshot.r10,
-        snapshot.r11,
-        snapshot.w,
-        t,
-        table,
-        if snapshot.power_of_two { "yes" } else { "no" },
-        describe_neighbors(&snapshot.neighbors),
-    )
+/// One snapshot as the handler's log line prints it. `fmt::Display` formats
+/// into the deferred log's stack buffer, so the handler allocates nothing.
+struct Describe<'a>(&'a Snapshot);
+
+impl fmt::Display for Describe<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let s = self.0;
+        write!(
+            f,
+            "site={} rip={:#x} r9={:#x} rdx={:#x} r8={:#x} r10={:#x} r11={:#x} W={:#x} T=",
+            s.site, s.rip, s.r9, s.rdx, s.r8, s.r10, s.r11, s.w
+        )?;
+        match s.t {
+            Some(t) => write!(f, "{t:#x}")?,
+            None => f.write_str("unreadable")?,
+        }
+        f.write_str(" ")?;
+        match s.table {
+            Some(t) => write!(
+                f,
+                "buckets={:#x} bucket_count={:#x} in_use={:#x} head={:#x}",
+                t.buckets, t.bucket_count, t.in_use, t.head
+            )?,
+            None => f.write_str("unreadable")?,
+        }
+        write!(f, " power_of_two={} neighbors=[", if s.power_of_two { "yes" } else { "no" })?;
+        write!(f, "{}", DescribeNeighbors(&s.neighbors))?;
+        f.write_str("]")
+    }
 }
 
 fn snapshot_of(guard: &TableClear, rip: usize, context: &CONTEXT) -> Snapshot {
@@ -597,11 +608,11 @@ unsafe fn handle(info: *mut EXCEPTION_POINTERS) -> i32 {
             Step::Pass => return EXCEPTION_CONTINUE_SEARCH,
             Step::Report => {
                 let snapshot = snapshot_of(guard, rip, context);
-                tracing::warn!(
+                larp_core::deferred_log::log(format_args!(
                     "world table clear: corrupt bucket at title+{:#x}, fault goes on: {}",
                     rip.wrapping_sub(guard.base),
-                    describe(&snapshot)
-                );
+                    Describe(&snapshot)
+                ));
                 return EXCEPTION_CONTINUE_SEARCH;
             }
             Step::Skip => {
@@ -610,13 +621,13 @@ unsafe fn handle(info: *mut EXCEPTION_POINTERS) -> i32 {
                     .is_ok()
                 {
                     let snapshot = snapshot_of(guard, rip, context);
-                    tracing::warn!(
+                    larp_core::deferred_log::log(format_args!(
                         "world table clear: skipped corrupt bucket {} of {} at title+{:#x}: {}",
                         skipped.saturating_add(1),
                         SKIP_CAP,
                         rip.wrapping_sub(guard.base),
-                        describe(&snapshot)
-                    );
+                        Describe(&snapshot)
+                    ));
                     context.Rip = guard.skip_to as u64;
                     return EXCEPTION_CONTINUE_EXECUTION;
                 }
@@ -624,12 +635,12 @@ unsafe fn handle(info: *mut EXCEPTION_POINTERS) -> i32 {
             Step::CapReached => {
                 if !CAP_SAID.swap(true, Ordering::Relaxed) {
                     let snapshot = snapshot_of(guard, rip, context);
-                    tracing::warn!(
+                    larp_core::deferred_log::log(format_args!(
                         "world table clear: skip cap of {} reached at title+{:#x}, fault goes on: {}",
                         SKIP_CAP,
                         rip.wrapping_sub(guard.base),
-                        describe(&snapshot)
-                    );
+                        Describe(&snapshot)
+                    ));
                 }
                 return EXCEPTION_CONTINUE_SEARCH;
             }
@@ -964,7 +975,7 @@ mod tests {
         assert_eq!(snap.neighbors[4].value, Some(0x2222));
         assert_eq!(snap.neighbors[7].delta, 4);
         assert_eq!(snap.neighbors[7].value, Some(0x6666));
-        let line = describe(&snap);
+        let line = Describe(&snap).to_string();
         for part in [
             "site=read",
             "r9=0xa",
@@ -1001,7 +1012,7 @@ mod tests {
         assert_eq!(snap.t, None);
         assert_eq!(snap.table, None);
         assert!(!snap.power_of_two, "0x9b0000 is not a power of two");
-        let line = describe(&snap);
+        let line = Describe(&snap).to_string();
         assert!(line.contains("site=write"), "{line}");
         assert!(line.contains("W=0x10"), "{line}");
         assert!(line.contains("T=unreadable"), "{line}");
@@ -1023,7 +1034,7 @@ mod tests {
         assert_eq!(neighbors[4].delta, 1);
         assert_eq!(neighbors[4].slot, Some(buckets + 16));
         assert_eq!(neighbors[4].value, None, "an unreadable slot has no value");
-        let text = describe_neighbors(&neighbors);
+        let text = DescribeNeighbors(&neighbors).to_string();
         assert!(text.contains("r9-1=0x7"), "{text}");
         assert!(text.contains("r9+1=unreadable"), "{text}");
     }

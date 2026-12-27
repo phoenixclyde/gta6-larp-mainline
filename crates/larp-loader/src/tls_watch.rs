@@ -44,7 +44,7 @@ use windows_sys::Win32::System::Threading::{
     GetCurrentThread, GetCurrentThreadId, TLS_OUT_OF_INDEXES, TlsAlloc, TlsGetValue, TlsSetValue,
 };
 
-use crate::crash::{Aligned16, locate};
+use crate::crash::{Aligned16, MAX_FRAMES, locate};
 
 /// The watched words' offsets in the title's thread-local block.
 const WORDS: [usize; 3] = [0x188, 0x198, 0x1a8];
@@ -52,6 +52,13 @@ const WORDS: [usize; 3] = [0x188, 0x198, 0x1a8];
 const SMALL: u64 = 0x1_0000;
 /// Small-value writes logged in the process.
 const LOGGED_SMALL: u32 = 16;
+/// Return addresses logged per small-value write; the walk's first frame is
+/// the writing instruction, reported apart.
+const LOGGED_FRAMES: usize = MAX_FRAMES - 1;
+/// Words one report carries: thread, word, value, writing instruction and
+/// up to [`LOGGED_FRAMES`] return addresses.
+const SMALL_WORDS: usize = 4 + LOGGED_FRAMES;
+const _: () = assert!(SMALL_WORDS <= larp_core::deferred_log::JOB_WORDS);
 
 /// DR7 for DR0 to DR2: local enables L0, L1, L2, and for each R/W = 01
 /// (data write) and LEN = 10 (8 bytes), at bits 16, 20 and 24.
@@ -307,19 +314,39 @@ unsafe extern "system" fn on_exception(info: *mut EXCEPTION_POINTERS) -> i32 {
 }
 
 /// Logs a write that left a value that is no pointer in a watched word.
+///
+/// Runs in the vectored handler: the stack walk stores fixed frames on the
+/// stack and allocates nothing, and naming the addresses (loader lookups)
+/// and printing run in [`report_small`] on the deferred log reporter.
 fn log_small(word: usize, value: u64, context: &CONTEXT) {
     // SAFETY: a plain query of the calling thread.
     let thread = unsafe { GetCurrentThreadId() };
-    let frames: Vec<String> = crate::crash::unwind(*context)
-        .into_iter()
-        .skip(1)
-        .map(|pc| locate(pc as usize))
-        .collect();
+    let mut frames = [0u64; MAX_FRAMES];
+    let walked = crate::crash::unwind_slice(*context, &mut frames);
+    let mut words = [0u64; SMALL_WORDS];
+    words[0] = u64::from(thread);
+    words[1] = word as u64;
+    words[2] = value;
+    words[3] = context.Rip;
+    let return_addresses = &frames[1..walked];
+    let count = return_addresses.len().min(LOGGED_FRAMES);
+    words[4..4 + count].copy_from_slice(&return_addresses[..count]);
+    larp_core::deferred_log::defer(report_small, &words[..4 + count]);
+}
+
+/// Prints one small-value write from its captured words, naming the writing
+/// instruction and the return addresses; runs on the reporter thread when
+/// one is installed.
+fn report_small(words: &[u64]) {
+    let Some([thread, word, value, rip]) = words.get(..4) else {
+        return;
+    };
+    let frames: Vec<String> = words[4..].iter().map(|&pc| locate(pc as usize)).collect();
     tracing::warn!(
         "TLS write watch: thread {thread} wrote {value:#x} to its title block +{word:#x}; \
          the writing instruction is the one before {} (a data breakpoint traps after the \
          write); return addresses: {}",
-        locate(context.Rip as usize),
+        locate(*rip as usize),
         frames.join(" ")
     );
 }

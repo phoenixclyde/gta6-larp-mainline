@@ -34,6 +34,7 @@
 //! for byte.
 
 use std::ffi::c_void;
+use std::fmt;
 use std::ptr::null_mut;
 use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU32, Ordering};
 use std::sync::Mutex;
@@ -386,57 +387,86 @@ fn snapshot_of(shape: &FaultShape, tid: u32) -> Snapshot {
     }
 }
 
-fn describe_hex(value: Option<u64>) -> String {
-    value.map_or_else(|| "unreadable".to_owned(), |value| format!("{value:#x}"))
-}
+/// `None` as "unreadable", `Some` as hex.
+struct DescribeHex(Option<u64>);
 
-fn describe_u32(value: Option<u32>) -> String {
-    value.map_or_else(|| "unreadable".to_owned(), |value| format!("{value:#x}"))
-}
-
-fn describe_rva(rva: usize) -> String {
-    if rva == NO_RVA {
-        "unreadable".to_owned()
-    } else {
-        format!("title+{rva:#x}")
-    }
-}
-
-fn describe_raw(raw: Option<[u8; RECORD_LEN]>) -> String {
-    use std::fmt::Write as _;
-    match raw {
-        Some(bytes) => {
-            let mut out = String::with_capacity(RECORD_LEN * 3);
-            for (i, byte) in bytes.iter().enumerate() {
-                if i > 0 {
-                    out.push(' ');
-                }
-                let _ = write!(out, "{byte:02x}");
-            }
-            out
+impl fmt::Display for DescribeHex {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self.0 {
+            Some(value) => write!(f, "{value:#x}"),
+            None => f.write_str("unreadable"),
         }
-        None => "unreadable".to_owned(),
     }
 }
 
-fn describe(snapshot: &Snapshot) -> String {
-    let r = &snapshot.record;
-    format!(
-        "tid={:#x} rdi={:#x} rdx={:#x} rsi={:#x} rax={:#x} ret={} rec={:#x} id={} type={} count={} ptr={} \
-         raw=[{}]",
-        snapshot.tid,
-        snapshot.rdi,
-        snapshot.rdx,
-        snapshot.rsi,
-        snapshot.rax,
-        describe_rva(snapshot.ret_rva),
-        snapshot.rec,
-        describe_u32(r.id),
-        describe_u32(r.kind),
-        describe_u32(r.count),
-        describe_hex(r.ptr),
-        describe_raw(r.raw),
-    )
+/// `None` as "unreadable", `Some` as hex.
+struct DescribeU32(Option<u32>);
+
+impl fmt::Display for DescribeU32 {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self.0 {
+            Some(value) => write!(f, "{value:#x}"),
+            None => f.write_str("unreadable"),
+        }
+    }
+}
+
+/// An image offset as `title+0x...`, or "unreadable" for [`NO_RVA`].
+struct DescribeRva(usize);
+
+impl fmt::Display for DescribeRva {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if self.0 == NO_RVA {
+            f.write_str("unreadable")
+        } else {
+            write!(f, "title+{:#x}", self.0)
+        }
+    }
+}
+
+/// A record's raw bytes as hex, or "unreadable".
+struct DescribeRaw(Option<[u8; RECORD_LEN]>);
+
+impl fmt::Display for DescribeRaw {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let Some(bytes) = self.0 else {
+            return f.write_str("unreadable");
+        };
+        for (i, byte) in bytes.iter().enumerate() {
+            if i > 0 {
+                f.write_str(" ")?;
+            }
+            write!(f, "{byte:02x}")?;
+        }
+        Ok(())
+    }
+}
+
+/// One snapshot as the handler's log lines print it. `fmt::Display` formats
+/// into the deferred log's stack buffer, so the handler allocates nothing.
+struct Describe<'a>(&'a Snapshot);
+
+impl fmt::Display for Describe<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let s = self.0;
+        let r = &s.record;
+        write!(
+            f,
+            "tid={:#x} rdi={:#x} rdx={:#x} rsi={:#x} rax={:#x} ret={} rec={:#x} id={} type={} count={} ptr={} raw=[{}]",
+            s.tid,
+            s.rdi,
+            s.rdx,
+            s.rsi,
+            s.rax,
+            DescribeRva(s.ret_rva),
+            s.rec,
+            DescribeU32(r.id),
+            DescribeU32(r.kind),
+            DescribeU32(r.count),
+            DescribeHex(r.ptr),
+            DescribeRaw(r.raw),
+        )
+    }
 }
 
 /// The guard the handler acts for: set before the handler is registered (so
@@ -538,12 +568,12 @@ unsafe fn handle(info: *mut EXCEPTION_POINTERS) -> i32 {
             Step::Report => {
                 let hit = HITS.fetch_add(1, Ordering::Relaxed).saturating_add(1);
                 let snapshot = snapshot_of(&shape, tid);
-                tracing::warn!(
+                larp_core::deferred_log::log(format_args!(
                     "title sort null: corrupt sort record at {}, hit {} not skipped (skip off), fault goes on: {}",
-                    describe_rva(rip_rva),
+                    DescribeRva(rip_rva),
                     hit,
-                    describe(&snapshot)
-                );
+                    Describe(&snapshot)
+                ));
                 return EXCEPTION_CONTINUE_SEARCH;
             }
             Step::Skip => {
@@ -555,12 +585,12 @@ unsafe fn handle(info: *mut EXCEPTION_POINTERS) -> i32 {
                     let snapshot = snapshot_of(&shape, tid);
                     let marked = add(shape.rec, RECORD_COUNT_AT).is_some_and(|at| write_u32(at, 1));
                     if !marked {
-                        tracing::warn!(
+                        larp_core::deferred_log::log(format_args!(
                             "title sort null: could not mark the record's count at {}, hit {}, fault goes on: {}",
-                            describe_rva(rip_rva),
+                            DescribeRva(rip_rva),
                             hit,
-                            describe(&snapshot)
-                        );
+                            Describe(&snapshot)
+                        ));
                         return EXCEPTION_CONTINUE_SEARCH;
                     }
                     context.Rsi = 0;
@@ -568,15 +598,15 @@ unsafe fn handle(info: *mut EXCEPTION_POINTERS) -> i32 {
                     context.R15 = 0;
                     context.Rax = 0;
                     context.Rip = guard.skip_to as u64;
-                    tracing::warn!(
+                    larp_core::deferred_log::log(format_args!(
                         "title sort null: skipped corrupt sort record {} of {} at {}, hit {}, count marked 1, resumed at {}: {}",
                         skipped.saturating_add(1),
                         SKIP_CAP,
-                        describe_rva(rip_rva),
+                        DescribeRva(rip_rva),
                         hit,
-                        describe_rva(rva_of(guard.skip_to, guard.base)),
-                        describe(&snapshot)
-                    );
+                        DescribeRva(rva_of(guard.skip_to, guard.base)),
+                        Describe(&snapshot)
+                    ));
                     return EXCEPTION_CONTINUE_EXECUTION;
                 }
             }
@@ -584,13 +614,13 @@ unsafe fn handle(info: *mut EXCEPTION_POINTERS) -> i32 {
                 let hit = HITS.fetch_add(1, Ordering::Relaxed).saturating_add(1);
                 if !CAP_SAID.swap(true, Ordering::Relaxed) {
                     let snapshot = snapshot_of(&shape, tid);
-                    tracing::warn!(
+                    larp_core::deferred_log::log(format_args!(
                         "title sort null: skip cap of {} reached at {}, hit {}, fault goes on: {}",
                         SKIP_CAP,
-                        describe_rva(rip_rva),
+                        DescribeRva(rip_rva),
                         hit,
-                        describe(&snapshot)
-                    );
+                        Describe(&snapshot)
+                    ));
                 }
                 return EXCEPTION_CONTINUE_SEARCH;
             }
@@ -1025,7 +1055,7 @@ mod tests {
         assert_eq!(snap.record.count, Some(8));
         assert_eq!(snap.record.ptr, Some(0));
         assert_eq!(snap.record.raw, Some(record_bytes()));
-        let line = describe(&snap);
+        let line = Describe(&snap).to_string();
         let mut raw = String::new();
         for (i, byte) in record_bytes().iter().enumerate() {
             if i > 0 {
@@ -1064,7 +1094,7 @@ mod tests {
         assert_eq!(empty.record.kind, None);
         assert_eq!(empty.record.count, None);
         assert_eq!(empty.record.ptr, None);
-        let line = describe(&empty);
+        let line = Describe(&empty).to_string();
         for part in [
             "ret=unreadable",
             "rec=0x0",
