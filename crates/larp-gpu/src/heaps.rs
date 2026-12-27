@@ -987,9 +987,8 @@ static MAKER_GATES: [MakerGate; KINDS] = [const { MakerGate::new() }; KINDS];
 #[cfg(test)]
 pub(crate) static CARD_POOL_TEST_LOCK: Mutex<()> = Mutex::new(());
 
-/// Buffers placed, buffers given back, pieces lost (a buffer that took no
-/// private data), heaps released.
-static COUNT: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
+/// Buffers placed, buffers given back, heaps released.
+static COUNT: [AtomicU64; 3] = [const { AtomicU64::new(0) }; 3];
 
 fn pools() -> std::sync::MutexGuard<'static, [Pool; KINDS]> {
     POOLS.lock().unwrap_or_else(|e| e.into_inner())
@@ -1837,7 +1836,7 @@ struct ReleasedHeap {
 impl Drop for ReleasedHeap {
     fn drop(&mut self) {
         crate::hostmem::heap_of_pieces_gone(self.kind.place(), self.size);
-        COUNT[3].fetch_add(1, Ordering::Relaxed);
+        COUNT[2].fetch_add(1, Ordering::Relaxed);
     }
 }
 
@@ -1905,7 +1904,7 @@ impl Piece {
         // SAFETY: a live `Piece`.
         let left = unsafe { &*this.cast::<Piece>() }.refs.fetch_sub(1, Ordering::AcqRel) - 1;
         if left == 0 {
-            // SAFETY: the last reference: made by `Box::into_raw` in `buffer`.
+            // SAFETY: the last reference: made by `Box::into_raw` in `place_buffer_with_attach`.
             let piece = unsafe { Box::from_raw(this.cast::<Piece>()) };
             crate::hostmem::piece_back(piece.pool, piece.kind.place(), piece.len);
             give(piece.kind, piece.heap, piece.at, piece.len);
@@ -1981,6 +1980,24 @@ fn place_buffer(
     flags: D3D12_RESOURCE_FLAGS,
     reserve: impl FnOnce(u64) -> Option<(ID3D12Heap, usize, u64)>,
 ) -> Option<ID3D12Resource> {
+    place_buffer_with_attach(device, kind, pool, size, state, flags, reserve, |buffer, owner| {
+        // SAFETY: a live buffer, which takes a reference until destruction.
+        unsafe { buffer.SetPrivateDataInterface(&KEY, owner) }
+    })
+}
+
+// Adapted from larp-more-better v0.8.0 / VODKA d5800d0 (GPL-3.0-or-later).
+#[track_caller]
+fn place_buffer_with_attach(
+    device: &ID3D12Device,
+    kind: Kind,
+    pool: crate::hostmem::Pool,
+    size: u64,
+    state: D3D12_RESOURCE_STATES,
+    flags: D3D12_RESOURCE_FLAGS,
+    reserve: impl FnOnce(u64) -> Option<(ID3D12Heap, usize, u64)>,
+    attach: impl FnOnce(&ID3D12Resource, &IUnknown) -> windows::core::Result<()>,
+) -> Option<ID3D12Resource> {
     let len = piece_len(size)?;
     let (heap, number, at) = reserve(len)?;
     let initial_state = placed_buffer_initial_state(kind, state);
@@ -2023,18 +2040,25 @@ fn place_buffer(
     // SAFETY: a COM object of ours, its first field its method table; the
     // `IUnknown` made here owns the reference it was made with.
     let unknown = unsafe { IUnknown::from_raw(piece.cast()) };
-    // SAFETY: a plain call on a live buffer; the host takes a reference of
-    // its own, and releases it when it destroys the buffer.
-    if unsafe { buffer.SetPrivateDataInterface(&KEY, &unknown) }.is_err() {
-        // The piece is given back when `unknown` goes, right here: keep it
-        // out of the heap instead, so that nothing else is placed in it
-        // while this buffer lives.
-        std::mem::forget(unknown);
-        COUNT[2].fetch_add(1, Ordering::Relaxed);
-    }
-    // Counted while taken; a lost piece stays counted, as it stays taken.
+    // Piece::release balances both counters even on attachment failure.
     crate::hostmem::piece(pool, kind.place(), len);
     COUNT[0].fetch_add(1, Ordering::Relaxed);
+    if let Err(error) = attach(&buffer, &unknown) {
+        // No caller has seen this resource. Destroy it before the last
+        // reference to its piece can make the range available again.
+        drop(buffer);
+        drop(unknown);
+        static SAID: std::sync::Once = std::sync::Once::new();
+        SAID.call_once(|| {
+            tracing::warn!(
+                error = %error,
+                size,
+                kind = kind as usize,
+                "a placed buffer refused its heap piece: falling back to committed buffers (said once)"
+            );
+        });
+        return None;
+    }
     Some(buffer)
 }
 
@@ -2165,15 +2189,17 @@ pub(crate) fn tiles(
 }
 
 /// For the line of `crate::made`: buffers placed and given back since the
-/// start, pieces lost, heaps held, heaps released since the start.
+/// start, pieces lost (kept for the line's format; an attach failure now
+/// returns its piece, so this is always 0), heaps held, heaps released
+/// since the start.
 pub(crate) fn counts() -> [u64; 5] {
     let heaps = pools().iter().map(|p| p.heaps.iter().flatten().count() as u64).sum();
     [
         COUNT[0].load(Ordering::Relaxed),
         COUNT[1].load(Ordering::Relaxed),
-        COUNT[2].load(Ordering::Relaxed),
+        0, // Retain the lost-piece field for existing diagnostics.
         heaps,
-        COUNT[3].load(Ordering::Relaxed),
+        COUNT[2].load(Ordering::Relaxed),
     ]
 }
 
@@ -2519,6 +2545,80 @@ mod tests {
         assert_eq!(live_heap_count(&pools()), 1, "hysteresis retains Card spare before 30s");
         sweep_idle(&POOLS, idle_since + SPARE_IDLE, None, || tight, release);
         assert_eq!(live_heap_count(&pools()), 0, "the idle Card spare expires after 30s under pressure");
+    }
+
+    /// A placed buffer whose private data cannot be attached gives its piece
+    /// back at once and the caller falls back; the next placement reuses the
+    /// same address instead of leaking the piece (VODKA d5800d0).
+    #[test]
+    fn private_data_failure_returns_the_piece_and_the_range_is_reused() {
+        // Avoid allocating two device heaps at once with the shadow test.
+        let _card_pool = super::CARD_POOL_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        crate::host::alone_in_process::alone(
+            module_path!(),
+            "private_data_failure_returns_the_piece_and_the_range_is_reused",
+            &[],
+            check_private_data_failure_returns_the_piece,
+        );
+    }
+
+    fn check_private_data_failure_returns_the_piece() {
+        use windows::Win32::Foundation::E_FAIL;
+        use windows::Win32::Graphics::Direct3D::D3D_FEATURE_LEVEL_12_0;
+        use windows::Win32::Graphics::Direct3D12::{
+            D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_GENERIC_READ, D3D12CreateDevice,
+        };
+        let mut device: Option<ID3D12Device> = None;
+        // SAFETY: plain device creation on the default adapter.
+        if unsafe { D3D12CreateDevice(None, D3D_FEATURE_LEVEL_12_0, &mut device) }.is_err() {
+            eprintln!("skipped: no host GPU here");
+            return;
+        }
+        let device = device.expect("a device");
+        let pool = crate::hostmem::Pool::Copies;
+        for (kind, state) in [
+            (Kind::Card, D3D12_RESOURCE_STATE_COMMON),
+            (Kind::Upload, D3D12_RESOURCE_STATE_GENERIC_READ),
+        ] {
+            let [placed, returned, lost, ..] = counts();
+            // A live neighbour keeps a heap with room for the next piece.
+            let neighbour = buffer(&device, kind, pool, STEP, state, D3D12_RESOURCE_FLAG_NONE)
+                .expect("a live neighbour piece");
+            let mut failed_at = 0;
+            let failed = place_buffer_with_attach(
+                &device,
+                kind,
+                pool,
+                STEP,
+                state,
+                D3D12_RESOURCE_FLAG_NONE,
+                |len| take(&device, kind, pool, len),
+                |b, _| {
+                    // SAFETY: a live buffer.
+                    failed_at = unsafe { b.GetGPUVirtualAddress() };
+                    Err(E_FAIL.into())
+                },
+            );
+            assert!(failed.is_none(), "{kind:?}: the caller falls back");
+            assert_eq!(
+                &counts()[..3],
+                &[placed + 2, returned + 1, lost],
+                "{kind:?}: the failed buffer counts placed and given back, not lost"
+            );
+            let retry = buffer(&device, kind, pool, STEP, state, D3D12_RESOURCE_FLAG_NONE)
+                .expect("placed again");
+            // SAFETY: a live buffer.
+            assert_eq!(
+                unsafe { retry.GetGPUVirtualAddress() },
+                failed_at,
+                "{kind:?}: the piece is back in the heap, not lost"
+            );
+            drop(retry);
+            drop(neighbour);
+            assert_eq!(&counts()[..3], &[placed + 3, returned + 3, lost]);
+        }
     }
 
     #[test]
