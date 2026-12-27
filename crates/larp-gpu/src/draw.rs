@@ -12210,6 +12210,29 @@ impl State {
                     let count = counter.as_ref().map(|(s, at)| (&s.buffer, s.offset(*at)));
                     crate::indirect::bound_call(list, (kind, stride, max), (&args.buffer, offset), count)
                 }
+                None if kind == DISPATCH
+                    && max != 0
+                    && crate::indirect::guard_enabled()
+                    && p.stages.first().is_some_and(|s| crate::indirect::guarded(s.shader.hash.as_str())) =>
+                {
+                    // Opt-in (`LARP_GUARD_RT_DISPATCH=1`): route RT lighting
+                    // indirect dispatches through the existing GPU argument
+                    // clamp. From vodka-rdna `0ae437d5ce` (T-564).
+                    crate::barriers::flush_lazy(list);
+                    list.leave_mesh();
+                    let count = counter.as_ref().map(|(s, at)| (&s.buffer, s.offset(*at)));
+                    let clamped =
+                        crate::indirect::bound_guarded(list, (&args.buffer, offset), stride, max, count);
+                    if clamped.is_some() {
+                        static LOGGED: std::sync::Once = std::sync::Once::new();
+                        LOGGED.call_once(|| {
+                            tracing::info!(
+                                "RT lighting dispatch guard recorded (LARP_GUARD_RT_DISPATCH=1)"
+                            );
+                        });
+                    }
+                    clamped
+                }
                 None => None,
             };
             let unclamped = clamped.is_none();

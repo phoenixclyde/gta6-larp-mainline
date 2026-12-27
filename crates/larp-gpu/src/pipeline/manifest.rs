@@ -294,6 +294,8 @@ const RUNTIME_ONLY: &[&str] = &[
     "LARP_GEOMETRY_HEAPS",
     // Only sizes the host's own indirect clamp and command sequence.
     "LARP_INDIRECT_PARTS",
+    // Opt-in diagnostic: route RT lighting indirect dispatches through the host's clamp; no PSO input.
+    "LARP_GUARD_RT_DISPATCH",
     // Diagnostics-only invariant checks, allocation tracking, and capture
     // output controls never alter PSO descriptions or shader translation.
     "LARP_DIAG_CHECKS",
