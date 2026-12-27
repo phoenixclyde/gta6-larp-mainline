@@ -5957,7 +5957,7 @@ fn fail_with_retirement(what: std::fmt::Arguments, retirement: Option<Retirement
             // A copy/upload/view thread can discover the removal before a
             // submitting thread does. Collect DRED here too, or that first
             // failure loses the fault address and command-list breadcrumbs.
-            if dred_on() && !has_dred_report(&text) {
+            if dred_any() && !has_dred_report(&text) {
                 // DRED's breadcrumb nodes name their list by its
                 // `pCommandList`: pass the lists of the flights still in
                 // the line (in line order) so `removal_data` matches each
@@ -8173,14 +8173,23 @@ fn create() -> windows::core::Result<Host> {
         }
         // Device-removed data (the command that faulted, the faulting
         // address), read when the device is removed.
-        if dred_on() {
+        // `LARP_D3D12_DRED=hw` ([`dred_hw`]): the faulting address and the
+        // allocations it lies in, without breadcrumbs.
+        if dred_any() {
             let mut dred: Option<ID3D12DeviceRemovedExtendedDataSettings> = None;
             if D3D12GetDebugInterface(&mut dred).is_ok()
                 && let Some(dred) = dred
             {
-                dred.SetAutoBreadcrumbsEnablement(D3D12_DRED_ENABLEMENT_FORCED_ON);
+                if dred_on() {
+                    dred.SetAutoBreadcrumbsEnablement(D3D12_DRED_ENABLEMENT_FORCED_ON);
+                }
                 dred.SetPageFaultEnablement(D3D12_DRED_ENABLEMENT_FORCED_ON);
-                tracing::info!("device-removed data on (LARP_D3D12_DRED): breadcrumbs and page faults");
+                tracing::info!(
+                    breadcrumbs = dred_on(),
+                    "device-removed data on (LARP_D3D12_DRED{}): {}",
+                    if dred_hw() { "=hw" } else { "" },
+                    if dred_on() { "breadcrumbs and page faults" } else { "page faults only" }
+                );
             } else {
                 tracing::warn!("device-removed data asked (LARP_D3D12_DRED) but this D3D12 gave no settings for it");
             }
@@ -11030,10 +11039,30 @@ mod twin_copy_indices_tests {
 /// build notes every command for it ([`HostList::note_op`]); a build
 /// without, the program of each of the title's draws and dispatches
 /// ([`HostList::note_program`]), so the report of either names the programs
-/// the card stood in.
+/// the card stood in. `LARP_D3D12_DRED=hw` is the lighter mode ([`dred_hw`]),
+/// not this.
 pub(crate) fn dred_on() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| larp_core::switch::on("LARP_D3D12_DRED"))
+    *ON.get_or_init(|| !dred_hw() && larp_core::switch::on("LARP_D3D12_DRED"))
+}
+
+/// `LARP_D3D12_DRED=hw`: the runtime's page-fault data alone (the faulting
+/// address and the named allocations it lies in), without auto-breadcrumbs,
+/// markers or timestamps ([`dred_on`] stays off). Any other value of
+/// `LARP_D3D12_DRED` is the full mode. Modelled on vodka-rdna 4a4dec929f.
+pub(crate) fn dred_hw() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        std::env::var_os("LARP_D3D12_DRED").is_some_and(|v| {
+            v.to_str()
+                .is_some_and(|s| larp_core::switch::unquoted(s).eq_ignore_ascii_case("hw"))
+        })
+    })
+}
+
+/// Either mode of device-removed data ([`dred_on`], [`dred_hw`]).
+pub(crate) fn dred_any() -> bool {
+    dred_on() || dred_hw()
 }
 
 /// Indirect mesh dispatches since the last frame line: the largest group
@@ -11122,7 +11151,7 @@ pub(crate) fn names_on() -> bool {
         // (and never warned on an unknown word) when `dred_on` or Aftermath
         // already named objects.
         let named = larp_core::switch::on("LARP_NAME_OBJECTS");
-        dred_on() || aftermath_wanted() || named
+        dred_any() || aftermath_wanted() || named
     })
 }
 
@@ -25954,7 +25983,7 @@ impl Host {
     fn removal_data(&self, runs: &[&HostList]) -> String {
         let Ok(dred) = self.device.cast::<ID3D12DeviceRemovedExtendedData1>() else {
             // vkd3d-proton has only the settings, as stubs: no data.
-            return if dred_on() { "; no device-removed data from this D3D12".to_owned() } else { String::new() };
+            return if dred_any() { "; no device-removed data from this D3D12".to_owned() } else { String::new() };
         };
         let mut text = String::new();
         let mut fault_va = None;
@@ -26006,10 +26035,17 @@ impl Host {
                 // Without the settings the runtime answers DXGI_ERROR_UNSUPPORTED
                 // (0x887A0004), which reads like the removal's reason: it is not.
                 Err(_) if !dred_on() => {
-                    text.push_str(
-                        "; no breadcrumbs: device-removed data is off (LARP_D3D12_DRED=1 records the command \
-                         each list stopped at and the faulting address)",
-                    );
+                    if dred_hw() {
+                        text.push_str(
+                            "; no breadcrumbs: LARP_D3D12_DRED=hw keeps page faults only \
+                             (LARP_D3D12_DRED=1 also records the command each list stopped at)",
+                        );
+                    } else {
+                        text.push_str(
+                            "; no breadcrumbs: device-removed data is off (LARP_D3D12_DRED=1 records the command \
+                             each list stopped at and the faulting address)",
+                        );
+                    }
                     return text;
                 }
                 Err(e) => {
@@ -42382,6 +42418,11 @@ mod switch_tests {
                 };
                 assert_eq!(super::dred_on(), want(dred), "LARP_D3D12_DRED");
                 assert_eq!(super::names_on(), want(names), "LARP_NAME_OBJECTS");
+                // `hw` is the lighter mode: dred_on (breadcrumbs and markers) off,
+                // names on through dred_any; any other value is not dred_hw.
+                let hw = std::env::var("LARP_D3D12_DRED").as_deref() == Ok("hw");
+                assert_eq!(super::dred_hw(), hw, "dred_hw for {dred:?}");
+                assert_eq!(super::dred_any(), hw || want(dred), "dred_any");
             }
             (Err(_), Err(_)) => {
                 for value in ["0", "off", "false", "no", ""] {
@@ -42392,6 +42433,10 @@ mod switch_tests {
                         panic!("LARP_NAME_OBJECTS={value:?} (LARP_D3D12_DRED=0) not off:\n{said}")
                     });
                 }
+                // `hw`: page faults only; `dred_on` off, names on through `dred_any`.
+                child("hw", "0", "off", "on").unwrap_or_else(|said| {
+                    panic!("LARP_D3D12_DRED=hw (LARP_NAME_OBJECTS=0) not page-faults-only://n{said}")
+                });
                 for value in ["1", "on"] {
                     // Names on through DRED alone (NAME_OBJECTS off).
                     child(value, "0", "on", "on").unwrap_or_else(|said| {
