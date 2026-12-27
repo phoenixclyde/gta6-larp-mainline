@@ -135,6 +135,7 @@ pub fn report_crashes() {
         EXCEPTION_CONTINUE_SEARCH
     }
     crate::console_insn::configure();
+    first_chance_reporter::install();
     // SAFETY: registers handlers that only read the exception they are
     // given; the title's own filter, once it sets one, takes the place of
     // ours and calls `report_unhandled` first.
@@ -144,6 +145,135 @@ pub fn report_crashes() {
     }
     #[cfg(feature = "diagnostics")]
     crate::tls_watch::install();
+}
+
+/// First-chance reports are formatted and printed on a reporter thread, not
+/// in the vectored handler (T-333). The handler runs on the thread that
+/// faulted, which may hold the heap, the loader lock or stderr; the report
+/// formats strings, resolves modules through the loader and prints. The
+/// handler only copies the exception record and context into a free slot and
+/// wakes the reporter, which calls [`report`] on its own copy.
+mod first_chance_reporter {
+    use super::{CONTEXT, EXCEPTION_POINTERS, report};
+    use windows_sys::Win32::System::Diagnostics::Debug::EXCEPTION_RECORD;
+    use std::cell::UnsafeCell;
+    use std::mem::MaybeUninit;
+    use std::sync::OnceLock;
+    use std::sync::atomic::{AtomicU64, AtomicU8, Ordering};
+
+    const SLOTS: usize = 8;
+    const FREE: u8 = 0;
+    const FILLING: u8 = 1;
+    const READY: u8 = 2;
+
+    struct Slot {
+        state: AtomicU8,
+        record: UnsafeCell<MaybeUninit<EXCEPTION_RECORD>>,
+        context: UnsafeCell<MaybeUninit<CONTEXT>>,
+    }
+
+    // SAFETY: one thread at a time touches a slot's payload: a producer
+    // claims it FREE->FILLING and publishes FILLING->READY; the reporter
+    // claims a READY slot READY->FILLING and releases it FILLING->FREE.
+    unsafe impl Sync for Slot {}
+
+    impl Slot {
+        const EMPTY: Slot = Slot {
+            state: AtomicU8::new(FREE),
+            record: UnsafeCell::new(MaybeUninit::uninit()),
+            context: UnsafeCell::new(MaybeUninit::uninit()),
+        };
+    }
+
+    static RING: [Slot; SLOTS] = [const { Slot::EMPTY }; SLOTS];
+    static REPORTER: OnceLock<std::thread::Thread> = OnceLock::new();
+    static DROPPED: AtomicU64 = AtomicU64::new(0);
+
+    /// Starts the reporter thread; called once at install, before the
+    /// handler is registered. If no thread can be started, the handler
+    /// reports inline as it did before.
+    pub(super) fn install() {
+        if REPORTER.get().is_some() {
+            return;
+        }
+        let spawned = std::thread::Builder::new()
+            .name("larp-first-chance".into())
+            .spawn(|| loop {
+                std::thread::park();
+                drain();
+            });
+        if let Ok(handle) = spawned {
+            let _ = REPORTER.set(handle.thread().clone());
+        }
+    }
+
+    /// Queues a first-chance report on the reporter thread; false when no
+    /// reporter runs (the caller reports inline). A full ring drops the
+    /// report and counts it.
+    pub(super) fn defer(record: &EXCEPTION_RECORD, context: &CONTEXT) -> bool {
+        let Some(reporter) = REPORTER.get() else {
+            return false;
+        };
+        for slot in &RING {
+            if slot
+                .state
+                .compare_exchange(FREE, FILLING, Ordering::Acquire, Ordering::Relaxed)
+                .is_err()
+            {
+                continue;
+            }
+            // SAFETY: the slot is ours until READY is stored; `record` and
+            // `context` are the live records of the dispatch being handled.
+            unsafe {
+                *slot.record.get() = MaybeUninit::new(std::ptr::read(record));
+                *slot.context.get() = MaybeUninit::new(std::ptr::read(context));
+            }
+            slot.state.store(READY, Ordering::Release);
+            reporter.unpark();
+            return true;
+        }
+        DROPPED.fetch_add(1, Ordering::Relaxed);
+        true
+    }
+
+    /// Reports and frees every ready slot.
+    fn drain() {
+        for slot in &RING {
+            if slot
+                .state
+                .compare_exchange(READY, FILLING, Ordering::Acquire, Ordering::Relaxed)
+                .is_err()
+            {
+                continue;
+            }
+            // SAFETY: a READY slot holds the copied record and context and
+            // is ours until FILLING->FREE below.
+            let pointers = unsafe {
+                EXCEPTION_POINTERS {
+                    ExceptionRecord: slot.record.get().cast::<EXCEPTION_RECORD>(),
+                    ContextRecord: slot.context.get().cast::<CONTEXT>(),
+                }
+            };
+            // SAFETY: `pointers` names the live copy held by this slot.
+            unsafe { report("first-chance exception", &pointers, false) };
+            slot.state.store(FREE, Ordering::Release);
+        }
+        let dropped = DROPPED.swap(0, Ordering::Relaxed);
+        if dropped != 0 {
+            eprintln!("larp: {dropped} first-chance report(s) not shown (the reporter was busy)");
+        }
+    }
+
+    /// First-chance reports dropped because every slot was taken.
+    pub(super) fn dropped() -> u64 {
+        DROPPED.load(Ordering::Relaxed)
+    }
+
+    /// Slots not yet released by the reporter (tests).
+    #[cfg(test)]
+    pub(super) fn busy() -> usize {
+        RING.iter().filter(|s| s.state.load(Ordering::Acquire) != FREE).count()
+    }
 }
 
 /// What the vectored handler reports as it happens.
@@ -428,8 +558,14 @@ pub(crate) unsafe extern "system" fn handler(info: *mut EXCEPTION_POINTERS) -> i
     let fault = unsafe { &*(*info).ExceptionRecord };
     if FATAL.contains(&fault.ExceptionCode) {
         if first_chance_shown(fault.ExceptionAddress as usize) {
-            // SAFETY: as above.
-            unsafe { report("first-chance exception", info, false) };
+            // SAFETY: both pointers were checked above and come from the
+            // exception being dispatched. The report is formatted off this
+            // thread (T-333); only a copy of the records stays in the ring.
+            let context = unsafe { &*pointers.ContextRecord };
+            if !first_chance_reporter::defer(fault, context) {
+                // SAFETY: as above.
+                unsafe { report("first-chance exception", info, false) };
+            }
         }
         // SAFETY: as above.
         if unsafe { writes_zero(fault) } && stacks_at_kill() {
@@ -2254,5 +2390,30 @@ mod clzero_region_change_tests {
         title_zeroes(r + 64, r + 2 * PAGE);
         assert!(all(r, 64, FILL) && all(r + 64, 2 * PAGE - 64, 0));
         assert_eq!(faults(), []);
+    }
+}
+
+#[cfg(test)]
+mod first_chance_reporter_tests {
+    use super::*;
+
+    #[test]
+    fn a_first_chance_report_is_handed_to_the_reporter_and_drained() {
+        first_chance_reporter::install();
+        let mut record: windows_sys::Win32::System::Diagnostics::Debug::EXCEPTION_RECORD =
+            // SAFETY: EXCEPTION_RECORD is a C record; zero is a valid empty value.
+            unsafe { std::mem::zeroed() };
+        record.ExceptionCode = EXCEPTION_ACCESS_VIOLATION;
+        let context: CONTEXT =
+            // SAFETY: CONTEXT is a C record; zero is a valid empty value.
+            unsafe { std::mem::zeroed() };
+        let dropped = first_chance_reporter::dropped();
+        assert!(first_chance_reporter::defer(&record, &context));
+        let started = std::time::Instant::now();
+        while first_chance_reporter::busy() != 0 {
+            assert!(started.elapsed() < std::time::Duration::from_secs(10), "reporter did not drain");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert_eq!(first_chance_reporter::dropped(), dropped);
     }
 }
