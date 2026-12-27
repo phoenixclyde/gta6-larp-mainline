@@ -5284,16 +5284,41 @@ fn leaves(index: usize, steady: usize, holding: bool) -> bool {
 ///
 /// The host driver compiles on these threads: under Wine, vkd3d-proton's
 /// DXIL to SPIR-V translation recurses deep enough to pass 2 MiB on some of
-/// the title's programs (taken from the Darner fork, `0a7cc751e`).
-/// `LARP_WORKER_STACK_MB=<n>` sets it (`0`: the default); unset, 64 MiB
-/// under Wine, the default elsewhere. Reserved, not committed: it costs
-/// address space, not memory.
+/// the title's programs (taken from the Darner fork, `0a7cc751e`); on native
+/// Windows the translator's structuring recurses over its decision diagram
+/// and went past 2 MiB on one of the title's programs (from lumegx
+/// `044f3f9645`, T-337). `LARP_WORKER_STACK_MB=<n>` sets it (`0`: the
+/// default); unset, 64 MiB under Wine and 8 MiB elsewhere. Reserved, not
+/// committed: it costs address space, not memory.
 pub(super) fn worker_stack() -> Option<usize> {
     let mb = std::env::var("LARP_WORKER_STACK_MB").ok().and_then(|v| v.trim().parse::<usize>().ok());
-    match mb {
+    worker_stack_choice(mb, crate::host::on_wine())
+}
+
+/// [`worker_stack`] from the value asked: `Some(0)` the default, `Some(mb)`
+/// clamped to 1 GiB, unset 64 MiB under Wine and 8 MiB otherwise.
+fn worker_stack_choice(asked: Option<usize>, wine: bool) -> Option<usize> {
+    match asked {
         Some(0) => None,
         Some(mb) => Some(mb.min(1024) << 20),
-        None => crate::host::on_wine().then_some(64 << 20),
+        None if wine => Some(64 << 20),
+        None => Some(8 << 20),
+    }
+}
+
+#[cfg(test)]
+mod worker_stack_tests {
+    use super::worker_stack_choice;
+
+    /// Unset: 64 MiB under Wine, 8 MiB natively (T-337); `0` keeps the
+    /// default; a number is clamped to 1 GiB.
+    #[test]
+    fn the_workers_stack_is_never_the_2_mib_default_unset() {
+        assert_eq!(worker_stack_choice(None, false), Some(8 << 20));
+        assert_eq!(worker_stack_choice(None, true), Some(64 << 20));
+        assert_eq!(worker_stack_choice(Some(0), false), None);
+        assert_eq!(worker_stack_choice(Some(16), false), Some(16 << 20));
+        assert_eq!(worker_stack_choice(Some(4096), true), Some(1024 << 20));
     }
 }
 

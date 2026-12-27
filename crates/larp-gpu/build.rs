@@ -56,6 +56,13 @@ fn main() {
     if std::env::var_os("CARGO_FEATURE_TEST_SHIM").is_some() {
         build.file("d3d12ma/test_shim.cpp");
     }
+    if build.get_compiler().is_like_msvc() {
+        // D3D12MA's allocator builds an std::mutex at run time: a Visual C++ runtime
+        // older than 14.40 (msvcp140.dll) installed on the PC reads a null table at the
+        // first lock and the process ends at start (from lumegx 044f3f9645, T-337).
+        // Microsoft's own switch: a newer runtime takes either form.
+        build.define("_DISABLE_CONSTEXPR_MUTEX_CONSTRUCTOR", None);
+    }
     build.warnings(false).compile("larp_d3d12ma");
 }
 
