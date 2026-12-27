@@ -1633,6 +1633,17 @@ fn xma_priority(
     }
 }
 
+/// Why a requested Pro Audio class did not take: audio can crackle on
+/// CPU-bound systems until the MMCSS service runs again.
+#[cfg(any(windows, test))]
+fn mmcss_failure_hint(requested: bool, registered: bool) -> Option<&'static str> {
+    (requested && !registered).then_some(concat!(
+        "MMCSS registration failed; audio may crackle on CPU-bound systems. ",
+        "On Windows, check the Multimedia Class Scheduler service (Get-Service MMCSS) ",
+        "and repair it if stopped/broken.",
+    ))
+}
+
 #[cfg(windows)]
 mod mmcss {
     use super::{OnceLock, XmaPriority};
@@ -2168,6 +2179,12 @@ fn wake_decoder_impl(slot_index: Option<usize>) {
                     super::placement::apply_thread_denormal_mode();
                     #[cfg(windows)]
                     let _registration = mmcss::decoder(priority);
+                    #[cfg(windows)]
+                    if let Some(hint) =
+                        mmcss_failure_hint(priority == XmaPriority::ProAudio, _registration.is_some())
+                    {
+                        tracing::warn!("XMA decoder thread priority: {hint}");
+                    }
                     while !WORKERS_READY.load(Ordering::Acquire) {
                         std::thread::park();
                     }
@@ -5287,6 +5304,13 @@ mod tests {
             });
             assert_eq!(priority, expected, "{raw:?}, enabled={enabled}");
         }
+    }
+
+    #[test]
+    fn mmcss_failure_hint_only_when_registration_failed() {
+        assert!(mmcss_failure_hint(true, false).is_some_and(|hint| hint.contains("Get-Service MMCSS")));
+        assert!(mmcss_failure_hint(true, true).is_none());
+        assert!(mmcss_failure_hint(false, false).is_none());
     }
 
     #[test]
