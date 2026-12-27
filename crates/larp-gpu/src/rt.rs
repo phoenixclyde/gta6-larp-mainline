@@ -6590,8 +6590,14 @@ fn record_jobs(
                             D3D12_RAYTRACING_ACCELERATION_STRUCTURE_POSTBUILD_INFO_COMPACTED_SIZE,
                     },
                 );
-            if build_log_take() {
-                tracing::info!("rt build: {}", describe_build(desc, need, dest_size));
+            if let Some(n) = build_log_take() {
+                tracing::info!("rt build #{n}: {}", describe_build(desc, need, dest_size));
+                // With device-removed data on, the report names the command
+                // after this marker `rt build #n`, matching the line above.
+                #[cfg(not(feature = "diagnostics"))]
+                l.note_program(|| build_marker(n));
+                #[cfg(feature = "diagnostics")]
+                l.note_op(|| build_marker(n));
             }
             l4.BuildRaytracingAccelerationStructure(desc, info.as_ref().map(std::slice::from_ref));
         }
@@ -7418,16 +7424,32 @@ fn parse_build_log(value: Option<&std::ffi::OsStr>) -> u64 {
     }
 }
 
-/// Whether the next build is one `LARP_RT_BUILD_LOG` logs (counts it).
-fn build_log_take() -> bool {
+/// The number of the next build `LARP_RT_BUILD_LOG` logs (counts it), or
+/// `None` once the log is spent. Numbers start at 1 and run in the order
+/// the builds are logged, the same in the log line and the DRED marker.
+/// Adapted from VODKA `947d674f8a` (GPL-3.0-or-later).
+fn build_log_take() -> Option<u64> {
     static LEFT: OnceLock<AtomicU64> = OnceLock::new();
+    static NEXT: AtomicU64 = AtomicU64::new(1);
     let left = LEFT.get_or_init(|| AtomicU64::new(parse_build_log(std::env::var_os("LARP_RT_BUILD_LOG").as_deref())));
-    take_one(left)
+    take_numbered(left, &NEXT)
 }
 
 /// Counts one build off `left`; false, without a write, once it is zero.
 fn take_one(left: &AtomicU64) -> bool {
     left.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_sub(1)).is_ok()
+}
+
+/// As [`take_one`], numbering each build taken from `next` (no number is
+/// used up once `left` is zero).
+fn take_numbered(left: &AtomicU64, next: &AtomicU64) -> Option<u64> {
+    take_one(left).then(|| next.fetch_add(1, Ordering::Relaxed))
+}
+
+/// The DRED marker text before a logged build: device-removed reports list
+/// it with the command it precedes.
+fn build_marker(n: u64) -> String {
+    format!("rt build #{n}")
 }
 
 /// One line for a structure build as it is recorded: its level, flags, destination,
@@ -10756,6 +10778,19 @@ mod live_parts_tests {
         assert!(!take_one(&left));
         assert!(!take_one(&left));
         assert_eq!(left.load(Ordering::Relaxed), 0);
+    }
+
+    #[test]
+    fn logged_builds_are_numbered_in_order_until_the_log_is_spent() {
+        use super::{build_marker, take_numbered};
+        use std::sync::atomic::{AtomicU64, Ordering};
+        let left = AtomicU64::new(2);
+        let next = AtomicU64::new(1);
+        assert_eq!(take_numbered(&left, &next), Some(1));
+        assert_eq!(take_numbered(&left, &next), Some(2));
+        assert_eq!(take_numbered(&left, &next), None);
+        assert_eq!(next.load(Ordering::Relaxed), 3);
+        assert_eq!(build_marker(2), "rt build #2");
     }
 
     #[test]
