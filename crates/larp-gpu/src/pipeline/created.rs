@@ -527,9 +527,15 @@ fn open_at(path: &Path, whole: u64) -> io::Result<File> {
     // Truncate a torn tail, but not a file that already ends at `whole`: a
     // clean catalog may be mapped while its append runs, and Windows
     // refuses to truncate a mapped file. A clean file is only extended
-    // (which a mapping allows).
-    if file.metadata()?.len() != whole {
-        file.set_len(whole)?;
+    // (which a mapping allows). A file shorter than the writer's offset is
+    // refused rather than stretched with zeros up to a stale offset.
+    match file.metadata()?.len().cmp(&whole) {
+        std::cmp::Ordering::Greater => file.set_len(whole)?, // drop a torn tail
+        // Never extend a short file with zeros up to a stale writer offset.
+        std::cmp::Ordering::Less => return Err(io::ErrorKind::UnexpectedEof.into()),
+        // Ordinary append, including a container file with a live read mapping:
+        // don't request SetEndOfFile to the size the file already has.
+        std::cmp::Ordering::Equal => {}
     }
     file.seek(SeekFrom::Start(whole))?;
     Ok(file)
@@ -1643,6 +1649,20 @@ mod tests {
         assert_eq!(repaired.len(), end as usize);
         assert_eq!(parse(&repaired).1, end);
         assert_eq!(parse(&repaired).0.len(), 2);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_short_catalog_is_not_stretched_with_zeros() {
+        let dir = temp_dir("short");
+        let path = dir.join(FILE);
+        let file = catalog_file(TAG, &[recipe(&[(0, 7)])]);
+        let whole = file.len() as u64;
+        std::fs::write(&path, &file).unwrap();
+        std::fs::write(&path, &file[..file.len() - 1]).unwrap();
+        let err = open_at(&path, whole).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::UnexpectedEof);
+        assert_eq!(std::fs::read(&path).unwrap(), &file[..file.len() - 1], "a short file must be left alone");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
