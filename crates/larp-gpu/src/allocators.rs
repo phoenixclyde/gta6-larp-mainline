@@ -168,6 +168,19 @@ impl<T> Home<T> {
         item
     }
 
+    /// The items returned longest ago, up to the first that is not `idle`.
+    fn take_idle(&self, idle: impl Fn(&T) -> bool, free_count: &AtomicUsize) -> Vec<T> {
+        let mut pool = self.by_kind.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(by_kind) = pool.as_mut() else { return Vec::new() };
+        let mut taken = Vec::new();
+        for q in by_kind.iter_mut() {
+            let n = q.iter().take_while(|item| idle(item)).count();
+            free_count.fetch_sub(n, Relaxed);
+            taken.extend(q.drain(..n));
+        }
+        taken
+    }
+
     /// Closes the pool against racing returns and takes its contents in the same critical section.
     fn drain_all(&self, free_count: &AtomicUsize) -> Vec<T> {
         let Some(mut by_kind) = self.by_kind.lock().unwrap_or_else(|e| e.into_inner()).take() else {
@@ -184,6 +197,28 @@ impl<T> Home<T> {
 
 /// Reset allocators currently held across all threads' [`Home`] pools and in [`shared`].
 static FREE_COUNT: AtomicUsize = AtomicUsize::new(0);
+
+/// The threads' free allocators, for [`let_go_idle`].
+static HOMES: Mutex<Vec<Weak<Home<Arc<Pooled>>>>> = Mutex::new(Vec::new());
+
+/// Frames without a list after which a free allocator is not one of those a
+/// thread takes in turn.
+const IDLE_FRAMES: u64 = 60;
+
+/// The free allocators of every thread that no list was recorded from for
+/// [`IDLE_FRAMES`] frames go: a load's lists leave them, each as large as
+/// what was recorded, and they are taken last. How many went. For the
+/// periodic sweep, with no lock held.
+pub(crate) fn let_go_idle() -> u64 {
+    let homes: Vec<Arc<Home<Arc<Pooled>>>> = {
+        let mut homes = HOMES.lock().unwrap_or_else(|e| e.into_inner());
+        homes.retain(|h| h.strong_count() > 0);
+        homes.iter().filter_map(Weak::upgrade).collect()
+    };
+    let now = crate::queue::presented();
+    let idle = |p: &Arc<Pooled>| now.saturating_sub(lock(p).frame) >= IDLE_FRAMES;
+    homes.iter().map(|home| home.take_idle(idle, &FREE_COUNT).len() as u64).sum()
+}
 
 /// The process's pool of reset allocators that belong to no thread: those a single list was
 /// opened on ([`per_list`]). A list is given back on the thread that lands its submission, so
@@ -615,6 +650,22 @@ mod tests {
     }
 
     #[test]
+    fn only_the_idle_ones_of_a_home_go() {
+        let free_count = AtomicUsize::new(0);
+        let home = Home::new();
+        // The frame each was last used in.
+        for frame in [10u64, 11, 90, 12, 100] {
+            assert!(home.keep(DIRECT, frame, false, &free_count).is_none());
+        }
+        assert!(home.keep(COPY, 5u64, false, &free_count).is_none());
+        let idle = |frame: &u64| 100 - frame >= IDLE_FRAMES;
+        assert_eq!(home.take_idle(idle, &free_count), [10, 11, 5]);
+        assert_eq!(free_count.load(Relaxed), 3);
+        assert!(home.take_idle(idle, &free_count).is_empty());
+        assert_eq!(home.pop(DIRECT, &free_count), Some(100));
+    }
+
+    #[test]
     fn dropping_home_drains_buffered_items_and_invalidates_weak_return() {
         let free_count = AtomicUsize::new(0);
         let home = Arc::new(Home::new());
@@ -763,7 +814,12 @@ fn open_from<T>(
                 match found {
                     Some(p) => Ok(p),
                     None => {
-                        let home = taken.home.get_or_insert_with(|| Arc::new(Home::new())).clone();
+                        let home = taken.home.get_or_insert_with(|| {
+                            let home = Arc::new(Home::new());
+                            HOMES.lock().unwrap_or_else(|e| e.into_inner()).push(Arc::downgrade(&home));
+                            home
+                        });
+                        let home = home.clone();
                         let p = take(kind, true, Some(&home), keep, &make)?;
                         claim(&p, frame);
                         taken.by_kind[kind].push(p.clone());

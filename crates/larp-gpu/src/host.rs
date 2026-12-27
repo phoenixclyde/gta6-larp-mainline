@@ -3140,6 +3140,7 @@ fn sweep() {
     crate::heaps::reclaim_unused_ahead(now);
     crate::rt::reclaim_idle_decode_pages(now);
     crate::shadow::let_go_idle();
+    crate::allocators::let_go_idle();
     crate::ownedslab::trim_idle();
     crate::overlay::reclaim_idle_card_copies(now);
     let shed_target = crate::cardmem::copies_shed_target();
