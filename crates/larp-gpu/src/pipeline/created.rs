@@ -1060,6 +1060,7 @@ fn dispatched_index(bytes: &[u8]) -> HashSet<String> {
     let whole = bytes.iter().rposition(|&b| b == b'\n').map_or(0, |i| i + 1);
     bytes[..whole]
         .split(|&b| b == b'\n')
+        .map(|line| line.strip_prefix(b"\xef\xbb\xbf").unwrap_or(line))
         .filter_map(|line| std::str::from_utf8(line).ok())
         .map(str::trim)
         .filter(|key| is_valid_dispatched_key(key))
@@ -1076,6 +1077,7 @@ fn drawn_index(bytes: &[u8]) -> (HashSet<String>, usize) {
     let whole = if partial { start } else { bytes.len() };
     let keys = bytes[..whole]
         .split(|&b| b == b'\n')
+        .map(|line| line.strip_prefix(b"\xef\xbb\xbf").unwrap_or(line))
         .filter_map(|line| std::str::from_utf8(line).ok())
         .map(str::trim)
         .filter(|line| !line.is_empty())
@@ -1095,6 +1097,7 @@ fn try_read_key_file(dir: &Path, file: &str) -> io::Result<HashSet<String>> {
         Err(error) if error.kind() == io::ErrorKind::NotFound => String::new(),
         Err(error) => return Err(error),
     };
+    let listed = listed.strip_prefix('\u{feff}').unwrap_or(&listed);
     Ok(listed.lines().map(str::trim).filter(|l| !l.is_empty()).map(str::to_owned).collect())
 }
 
@@ -1986,6 +1989,16 @@ mod tests {
         assert!(dispatched_index(b"").is_empty());
         assert!(dispatched_index(b"dd44").is_empty(), "no line ended: torn");
         assert!(dispatched_index(b"not-hex\n\x80\x81\n").is_empty());
+    }
+
+    #[test]
+    fn a_byte_order_mark_does_not_spoil_the_first_key() {
+        assert_eq!(
+            dispatched_index(b"\xef\xbb\xbfaa11\nbb22\n"),
+            HashSet::from(["aa11".to_owned(), "bb22".to_owned()])
+        );
+        let (keys, _) = drawn_index(b"\xef\xbb\xbfaa11\nbb22\n");
+        assert_eq!(keys, HashSet::from(["aa11".to_owned(), "bb22".to_owned()]));
     }
 
     #[test]
