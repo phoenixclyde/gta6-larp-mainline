@@ -1591,6 +1591,16 @@ fn in_execute_read_slow(regions: &[Region], at: usize, end: usize) -> bool {
         && !regions.iter().any(|r| r.base > at && r.base < end && r.len < holder.len)
 }
 
+/// Whether all of `[at, at + len)` lies in one recorded title reservation
+/// (`XMemVirtualAlloc`); a `len` of 0 asks about the byte at `at`.
+pub(crate) fn in_title(at: usize, len: usize) -> bool {
+    let Some(end) = at.checked_add(len.max(1)) else {
+        return false;
+    };
+    let regions = REGIONS.read().unwrap_or_else(|e| e.into_inner());
+    regions.iter().any(|r| r.base <= at && end - r.base <= r.len)
+}
+
 /// The base of the smallest reservation that holds `address`, 0 if none does.
 #[cfg(feature = "diagnostics")]
 pub(crate) fn base_of(address: usize) -> usize {
@@ -2525,7 +2535,23 @@ mod tests {
     }
 
     #[test]
-    fn exec_read_and_graphics_heap_snapshots_match_slow_path() {
+    fn in_title_holds_only_inside_recorded_reservations() {
+        // Addresses no other test reserves.
+        const BASE: usize = 0x5_4b00_0000;
+        const MIB: usize = 1 << 20;
+        assert!(!in_title(BASE, 8));
+        reserved(BASE, MIB, 0x2000, 0x283, 0x404, false);
+        assert!(in_title(BASE, 8));
+        assert!(in_title(BASE + MIB - 8, 8));
+        assert!(in_title(BASE + MIB - 1, 0), "a zero length asks about the byte at at");
+        assert!(!in_title(BASE + MIB - 4, 8), "crosses the end");
+        assert!(!in_title(BASE + MIB, 8));
+        assert!(!in_title(BASE + MIB, 0));
+        assert!(!in_title(usize::MAX - 3, 8), "wrapping range is not inside");
+    }
+
+    #[test]
+    fn in_execute_read_and_graphics_heap_snapshots_match_slow_path() {
         let make_region = |base: usize, len: usize, flags: u64, protect: u32| Region {
             base,
             len,

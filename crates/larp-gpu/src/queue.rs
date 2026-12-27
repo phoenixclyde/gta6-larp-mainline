@@ -1398,6 +1398,51 @@ pub(crate) enum Written {
     Add(usize),
 }
 
+/// Diagnostics probe `LARP_WRITE_DEST_CHECK=1` (C1 audit): checks the target
+/// of every bottom-of-pipe write of a value, clock, mapped word or query
+/// answer against the recorded title reservations and the pager arena.
+/// Report only; read once.
+static DEST_CHECK: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(u8::MAX);
+static DEST_MISSES: AtomicU64 = AtomicU64::new(0);
+
+fn dest_check_on() -> bool {
+    let v = DEST_CHECK.load(Ordering::Relaxed);
+    if v != u8::MAX {
+        return v != 0;
+    }
+    let on = larp_core::switch::exact_on("LARP_WRITE_DEST_CHECK", "1");
+    DEST_CHECK.store(on as u8, Ordering::Relaxed);
+    on
+}
+
+/// Counts (and logs the first 8) a bottom-of-pipe write whose target misses
+/// both the title's recorded reservations and the pager arena. Never skips
+/// the write.
+fn dest_check(at: usize, bytes: usize, value: u64, what: Written) {
+    if !dest_check_on() || crate::regions::in_title(at, bytes) || crate::pager::in_arena(at, bytes) {
+        return;
+    }
+    let n = DEST_MISSES.fetch_add(1, Ordering::Relaxed) + 1;
+    if n <= 8 {
+        let kind = match what {
+            Written::Value(_) => "value",
+            Written::GpuTimestamp => "gpu timestamp",
+            Written::SystemTimestamp => "system timestamp",
+            Written::Mapped(_) => "mapped",
+            Written::Answer(_) => "answer",
+            Written::Own(_) | Written::Add(_) => "own",
+        };
+        tracing::warn!(
+            "write dest check: {kind} write {value:#x} ({bytes} bytes) at {at:#x} misses title reservations and pager arena (owned {}, committed {}, coherent {}, taken {}, pieces {}; {n} so far)",
+            crate::regions::touches_owned(at, bytes),
+            crate::regions::in_committed_heap(at, bytes),
+            crate::regions::in_coherent(at, bytes),
+            crate::regions::in_taken(at, bytes),
+            crate::pieces::holds(at as u64, bytes as u64),
+        );
+    }
+}
+
 impl Written {
     /// Stores the low `bytes` (4 or 8) of the value at `at`.
     pub(crate) fn write(self, at: *mut u8, bytes: usize) {
@@ -1439,6 +1484,7 @@ impl Written {
             Written::Answer(from) => crate::query::landed(from),
             Written::Own(_) | Written::Add(_) => return,
         };
+        dest_check(at as usize, bytes, value, self);
         // SAFETY: the title names writable GPU memory (unified with ours).
         unsafe {
             if bytes == 4 {
@@ -2982,5 +3028,28 @@ mod tests {
         let rel_f: extern "system" fn(This) -> u32 = unsafe { std::mem::transmute(*(*fence).table().add(2)) };
         rel_q(q);
         rel_f(fence);
+    }
+
+    /// The write-destination probe is switched on by its environment
+    /// variable, counts a miss outside every title reservation and pager
+    /// arena, and does not count a hit inside a recorded reservation.
+    #[test]
+    fn write_dest_check_probe_counts_only_targets_outside_title_memory() {
+        crate::host::alone_in_process::alone(
+            module_path!(),
+            "write_dest_check_probe_counts_only_targets_outside_title_memory",
+            &[("LARP_WRITE_DEST_CHECK", "1")],
+            || {
+                assert!(dest_check_on());
+                let before = DEST_MISSES.load(Ordering::Relaxed);
+                dest_check(0x1234_5678, 8, 0xabcd, Written::Value(0xabcd));
+                assert_eq!(DEST_MISSES.load(Ordering::Relaxed), before + 1);
+                const BASE: usize = 0x5_4c00_0000;
+                const MIB: usize = 1 << 20;
+                crate::regions::reserved(BASE, MIB, 0x2000, 0x283, 0x404, false);
+                dest_check(BASE + 0x100, 8, 0xabcd, Written::Value(0xabcd));
+                assert_eq!(DEST_MISSES.load(Ordering::Relaxed), before + 1, "a hit is not counted");
+            },
+        );
     }
 }
