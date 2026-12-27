@@ -210,6 +210,9 @@ const IDLE_FRAMES: u64 = 60;
 /// what was recorded, and they are taken last. How many went. For the
 /// periodic sweep, with no lock held.
 pub(crate) fn let_go_idle() -> u64 {
+    if crate::list::keep_command_memory() {
+        return 0;
+    }
     let homes: Vec<Arc<Home<Arc<Pooled>>>> = {
         let mut homes = HOMES.lock().unwrap_or_else(|e| e.into_inner());
         homes.retain(|h| h.strong_count() > 0);
