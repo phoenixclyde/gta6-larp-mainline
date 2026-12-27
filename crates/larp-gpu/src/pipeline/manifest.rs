@@ -276,6 +276,9 @@ const RUNTIME_ONLY: &[&str] = &[
     "LARP_LOG",
     // Only logging: submission phase breakdown of long frames.
     "LARP_LOG_HITCH_DETAIL",
+    // Ray-tracing build diagnostics: serialise builds, log the next N builds.
+    "LARP_RT_SERIAL_BUILDS",
+    "LARP_RT_BUILD_LOG",
     "LARP_CARD_TIMES",
     // Which views of a table a draw makes with an end (`host` `hit_record_ends`): no shader or PSO.
     "LARP_HIT_RECORD_ENDS",
@@ -611,6 +614,8 @@ const RUNTIME_ONLY: &[&str] = &[
     // Allowing `taa = 0` with an external upscaler (`larp_hle::settings`): a
     // settings-file acceptance rule; no pipeline follows from it.
     "LARP_ALLOW_TAA_OFF",
+    // Frame-generation pacer spin margin (`dlssfg`): timing only, no pipeline.
+    "LARP_FG_SPIN_US",
     // 16x anisotropic filtering (`anisotropic_filtering`): it changes
     // pipelines, but the settings file does the same and `Parts::aniso16`
     // holds the outcome, so the variable's spelling is not hashed again.
@@ -2574,6 +2579,10 @@ mod tests {
         assert!(!affects_blobs(OsStr::new("LARP_WRITE_DEST_CHECK")));
         assert!(RUNTIME_ONLY.contains(&"LARP_ALLOW_TAA_OFF"));
         assert!(!affects_blobs(OsStr::new("LARP_ALLOW_TAA_OFF")));
+        for name in ["LARP_RT_SERIAL_BUILDS", "LARP_RT_BUILD_LOG", "LARP_FG_SPIN_US"] {
+            assert!(RUNTIME_ONLY.contains(&name), "{name}");
+            assert!(!affects_blobs(OsStr::new(name)), "{name}");
+        }
         assert!(RUNTIME_ONLY.contains(&"JAXE_AL2_GUARD"));
         assert!(!affects_blobs(OsStr::new("JAXE_AL2_GUARD")));
         assert!(RUNTIME_ONLY.contains(&"LARP_WORLD_TABLE_GUARD"));
