@@ -608,6 +608,9 @@ const RUNTIME_ONLY: &[&str] = &[
     // title makes while it runs, in descriptor heaps; no pipeline
     // description, root signature or shader follows from it.
     "LARP_SECONDARY_MIP_BIAS",
+    // Allowing `taa = 0` with an external upscaler (`larp_hle::settings`): a
+    // settings-file acceptance rule; no pipeline follows from it.
+    "LARP_ALLOW_TAA_OFF",
     // 16x anisotropic filtering (`anisotropic_filtering`): it changes
     // pipelines, but the settings file does the same and `Parts::aniso16`
     // holds the outcome, so the variable's spelling is not hashed again.
@@ -2569,6 +2572,8 @@ mod tests {
         assert!(!affects_blobs(OsStr::new("LARP_QUERY_OWN_CHECK")));
         assert!(RUNTIME_ONLY.contains(&"LARP_WRITE_DEST_CHECK"));
         assert!(!affects_blobs(OsStr::new("LARP_WRITE_DEST_CHECK")));
+        assert!(RUNTIME_ONLY.contains(&"LARP_ALLOW_TAA_OFF"));
+        assert!(!affects_blobs(OsStr::new("LARP_ALLOW_TAA_OFF")));
         assert!(RUNTIME_ONLY.contains(&"JAXE_AL2_GUARD"));
         assert!(!affects_blobs(OsStr::new("JAXE_AL2_GUARD")));
         assert!(RUNTIME_ONLY.contains(&"LARP_WORLD_TABLE_GUARD"));
