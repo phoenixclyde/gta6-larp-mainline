@@ -606,7 +606,7 @@
 ### 0.3 本轮进度（脚本生成，勿手改）
 
 <!-- PROGRESS:START -->
-Last computed: **2026-12-27 20:29** (by `mainline/scripts/plan_status.py`)
+Last computed: **2026-12-27 20:46** (by `mainline/scripts/plan_status.py`)
 
 - 总事项: 578（有效 572，取消 6）
 - 状态: DONE 163 · DOING 59 · NEXT 0 · TODO 332 · BLOCKED 18 · CANCELLED 6
@@ -779,6 +779,7 @@ Last computed: **2026-12-27 20:29** (by `mainline/scripts/plan_status.py`)
 | R-20261227-45 | 2026-12-27 20:09 | 163/571 | 28.5% (加权 33.6%) | R-112: T-564 DONE (ported opt-in Radeon RT lighting dispatch guard LARP_GUARD_RT_DISPATCH: indirect.rs GUARDED_RT/guard_enabled/guarded/bound_guarded, draw.rs branch, manifest RUNTIME_ONLY, docs row; commit b3a99c5b, guarded_tests 4 PASS + switch_registry 4 PASS + reviewer PASS; Cache NONE); T-573 DONE (existing apply_d16_s8_depth_bias host.rs:557-564); TM5 restarted 20:0x PID 14944 after builds (no error lines); B24 candidates now 78b2dd6b + e9e757a8 + b3a99c5b (all Cache NONE); no car; ledger 577 |
 | R-20261227-46 | 2026-12-27 20:16 | 163/571 | 28.5% (加权 33.6%) | R-113: B24 built from HEAD 37725435 (46,960,640B, sha256 b2aa821d...1975, 2m51s, --help rc0, has GUARD_RT/WORKER_STACK/WINDOW_AT) = B23 cc10d3ce + 3 Cache NONE commits (78b2dd6b T-337, e9e757a8 T-338, b3a99c5b T-564); deployed to Larp-prod, gate baseline updated (B24 B2AA821D, env 15 = baseline14 + TABLE_CLEAR_GUARD=1); pre READY (after stopping wallpaper64) -> B24-1 PID 21820 20:15:40 post PASS (borderless/DISPLAY3/WINDOW_AT/swap chain); watch vrweb2 + fps qpv4q5 75min; TM5 paused for build, will restart after car; ledger 577 |
 | R-20261227-47 | 2026-12-27 20:29 | 163/572 | 28.5% (加权 33.7%) | R-114: B24-1 (PID 21820, exe B2AA821D=HEAD 37725435) world 20:17:04 -> abort/int3 20:27:27 at larp.exe+0x1334de5 (UCRT report_runtime_error) via abort.cpp:61 <- mimalloc options.c:620 mi_error_default EFAULT (MI_SECURE=4 corrupted meta-data) <- Vec alloc <- host.rs:27660 HostList::marker; world 11.1min fps median 33.9 (fps gate OK, world<35); no WARN/ERROR, T-338 guard not triggered; new T-578 P1 DOING (audit _t578_audit.md, archive car_archive_20261227-202741-pid21820-int3); same exe next car B24-2; ledger 578 |
+| R-20261227-48 | 2026-12-27 20:46 | 163/572 | 28.5% (加权 33.7%) | R-115: B24-2 (PID 11612, exe B2AA821D) world 20:31:18 -> AV 0xc0000005 write 0x88bfb01600 20:45:44 (world 14.3min, fps median 32.6); bit35 set on heap ptr (0x88bfb01600-0x800000000=0x80bfb01600 valid band) at draw.rs:10375 selected Vec write via table_lists -> FSR FG path; bit35 family #6, 5th car same day; no more car launches until hardware mitigation; new T-579 P1 DOING (audit _t579_audit.md); ledger 579 |
 <!-- HISTORY:END -->
 
 ### 0.5 总账（唯一台账，按编号）
