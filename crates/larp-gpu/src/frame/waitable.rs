@@ -1,6 +1,7 @@
-//! Optional per-thread Windows deadline timer. Only blocking frame events
-//! reach it. Adapted from vodka v0.9.0 timer ownership and deadline fallback;
-//! no adaptive flip controller or extra spin policy is introduced here.
+//! Optional per-thread Windows deadline timer. The title's blocking frame
+//! events and the frame generation pacer's deadline waits reach it. Adapted
+//! from vodka v0.9.0 timer ownership and deadline fallback; no adaptive flip
+//! controller is introduced here.
 
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::sync::OnceLock;
@@ -8,7 +9,7 @@ use std::time::{Duration, Instant};
 use windows_sys::Win32::Foundation::{WAIT_FAILED, WAIT_OBJECT_0, WAIT_TIMEOUT};
 use windows_sys::Win32::System::Threading::{
     CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, CreateWaitableTimerExW, SYNCHRONIZATION_SYNCHRONIZE,
-    SetWaitableTimer, TIMER_MODIFY_STATE, WaitForSingleObject,
+    SetWaitableTimer, TIMER_MODIFY_STATE, WaitForMultipleObjects, WaitForSingleObject,
 };
 
 /// An OS failure must not leave the frame waiting indefinitely.
@@ -79,6 +80,36 @@ fn arm_and_wait(deadline: Instant) {
         static WARN: std::sync::Once = std::sync::Once::new();
         WARN.call_once(|| tracing::warn!("frame pacing: waitable timer unavailable or failed; using the remaining usual wait (said once)"));
     }
+}
+
+/// Wait on this thread's high-resolution timer for `deadline`, or for `wake`
+/// to be signalled, whichever comes first: true when either ended the wait.
+/// False when the timer is unavailable, cannot be armed or its guard fired:
+/// the caller waits what is left its own way. `wake` is an auto-reset event
+/// the caller owns, live for the call; `wake` is not consumed here beyond
+/// what the wait itself does.
+pub(crate) fn wait_until_or_wake(deadline: Instant, wake: *mut std::ffi::c_void) -> bool {
+    let left = deadline.saturating_duration_since(Instant::now());
+    if left.is_zero() {
+        return true;
+    }
+    let Some((due, timeout)) = timer_request(left) else { return false };
+    TIMER
+        .try_with(|timer| {
+            let Some(timer) = timer else { return false };
+            let handles = [timer.as_raw_handle(), wake];
+            // SAFETY: the timer handle is owned by this thread for the call
+            // and `wake` by the caller; SetWaitableTimer copies the relative
+            // due time, no repeat or APC.
+            unsafe {
+                if SetWaitableTimer(handles[0], &due, 0, None, std::ptr::null(), 0) == 0 {
+                    return false;
+                }
+                let result = WaitForMultipleObjects(2, handles.as_ptr(), 0, timeout);
+                result == WAIT_OBJECT_0 || result == WAIT_OBJECT_0 + 1
+            }
+        })
+        .unwrap_or(false)
 }
 
 fn sleep_to(
@@ -176,6 +207,32 @@ mod tests {
                 eprintln!("{ms} ms pair {pair}: overshoot us p50/p95/max std={old:?} reused={new:?}");
             }
         }
+    }
+
+    #[test]
+    fn wait_until_or_wake_ends_on_the_wake_event_or_the_deadline() {
+        use windows_sys::Win32::Foundation::CloseHandle;
+        use windows_sys::Win32::System::Threading::{CreateEventW, SetEvent};
+        if TIMER.with(|timer| timer.is_none()) {
+            return;
+        }
+        // SAFETY: unnamed auto-reset event owned by this test.
+        let wake = unsafe { CreateEventW(std::ptr::null(), 0, 0, std::ptr::null()) };
+        assert!(!wake.is_null());
+        // A wake signalled before the deadline ends the wait at once.
+        let distant = Instant::now() + Duration::from_secs(5);
+        // SAFETY: live event handle.
+        unsafe { SetEvent(wake) };
+        assert!(wait_until_or_wake(distant, wake));
+        assert!(Instant::now() < distant);
+        // With no wake, the timer ends the wait at the deadline.
+        let due = Instant::now() + Duration::from_millis(5);
+        assert!(wait_until_or_wake(due, wake));
+        assert!(Instant::now() >= due);
+        // A deadline already reached returns without waiting.
+        assert!(wait_until_or_wake(Instant::now(), wake));
+        // SAFETY: the test owns the handle and is done with it.
+        unsafe { CloseHandle(wake) };
     }
 
     #[test]

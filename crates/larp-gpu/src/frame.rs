@@ -24,6 +24,8 @@ use crate::object::{HRESULT, S_FALSE, S_OK, This};
 mod framepace;
 #[cfg(windows)]
 mod waitable;
+#[cfg(windows)]
+pub(crate) use waitable::wait_until_or_wake;
 
 /// What a wait returns when its time is up first.
 const TIMEOUT: HRESULT = S_FALSE;

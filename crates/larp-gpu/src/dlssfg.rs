@@ -97,7 +97,10 @@ use windows::Win32::Graphics::Dxgi::Common::{
     DXGI_SAMPLE_DESC,
 };
 use windows::Win32::Graphics::Dxgi::IDXGISwapChain3;
-use windows::Win32::System::Threading::{CreateEventW, ResetEvent, SetEvent, WaitForMultipleObjects, WaitForSingleObject};
+use windows::Win32::System::Threading::{
+    CreateEventW, GetCurrentThread, ResetEvent, SetEvent, SetThreadPriority, THREAD_PRIORITY_HIGHEST,
+    WaitForMultipleObjects, WaitForSingleObject,
+};
 use windows::core::Interface;
 
 use crate::dlss::{Map, Params, init_result_text, result_text, succeeded};
@@ -3676,6 +3679,32 @@ mod wait_tests {
 /// Told when [`Presenting::waiting`] gains a picture.
 static WAITING: Condvar = Condvar::new();
 
+/// Microseconds [`pacer`] spins out the end of a kept picture's deadline
+/// before it: `LARP_FG_SPIN_US`, clamped to `0..=3000`, 750 when unset or
+/// not a number. Zero leaves a pure timer wait.
+const DEFAULT_FG_SPIN_US: u64 = 750;
+const MAX_FG_SPIN_US: u64 = 3000;
+
+/// Reads `LARP_FG_SPIN_US` from `raw` as [`larp_core::switch::number_in`]
+/// does, keeping [`DEFAULT_FG_SPIN_US`] unset and clamping to
+/// [`MAX_FG_SPIN_US`].
+fn parse_fg_spin_us(raw: Option<&std::ffi::OsStr>) -> u64 {
+    larp_core::switch::number_in::<u64>("LARP_FG_SPIN_US", raw)
+        .map_or(DEFAULT_FG_SPIN_US, |us| us.min(MAX_FG_SPIN_US))
+}
+
+fn fg_spin_margin() -> Duration {
+    static MARGIN: OnceLock<Duration> = OnceLock::new();
+    *MARGIN.get_or_init(|| {
+        let raw = std::env::var_os("LARP_FG_SPIN_US");
+        let us = parse_fg_spin_us(raw.as_deref());
+        if raw.is_some() {
+            tracing::info!(spin_us = us, "frame generation pacer: spin tail configured (LARP_FG_SPIN_US)");
+        }
+        Duration::from_micros(us)
+    })
+}
+
 /// Auto-reset Win32 event handle stored as `usize`, signalled when a new present arrives
 /// so [`pacer`] wakes immediately from fence-event waits too.
 fn pacer_wake_event() -> Option<HANDLE> {
@@ -7079,9 +7108,68 @@ fn anchor_wait_limit(interval: Duration, most: Duration, mid_armed: bool) -> Dur
     }
 }
 
+/// Waits in [`pacer`] for the picture due at `at` with the presenter lock
+/// dropped: an observing pacer looks at the midframe pacer's completions
+/// again within 500 us. Otherwise a high-resolution timer
+/// ([`crate::frame::wait_until_or_wake`]) carries the wait to within the
+/// spin margin (`LARP_FG_SPIN_US`, 750 us) of `at` and that tail is spun out;
+/// a missing timer or wake event, or a failed timer, falls back to the
+/// condition variable for what is left. Returns with the lock held and its
+/// hold interval timed again.
+fn pacer_idle<'a>(
+    presenting: MutexGuard<'a, Option<Presenting>>,
+    hold: crate::framewaits::PresentTimed,
+    at: Instant,
+    observing: bool,
+) -> (MutexGuard<'a, Option<Presenting>>, crate::framewaits::PresentTimed) {
+    let hold_part = || crate::framewaits::present_part(crate::framewaits::PresentPart::PacerLockHold);
+    let left = at.saturating_duration_since(Instant::now());
+    if observing {
+        drop(hold);
+        let next = WAITING
+            .wait_timeout(presenting, left.min(Duration::from_micros(500)))
+            .unwrap_or_else(|e| e.into_inner())
+            .0;
+        return (next, hold_part());
+    }
+    let sleep = left.saturating_sub(fg_spin_margin());
+    if sleep.is_zero() {
+        // Inside the spin margin: spin the remaining time without the lock.
+        drop(hold);
+        drop(presenting);
+        while Instant::now() < at {
+            std::hint::spin_loop();
+        }
+        return (held(&PRESENTING), hold_part());
+    }
+    if let Some(wake) = pacer_wake_event() {
+        drop(hold);
+        drop(presenting);
+        if crate::frame::wait_until_or_wake(Instant::now() + sleep, wake.0) {
+            return (held(&PRESENTING), hold_part());
+        }
+        // Timer unavailable or guard expired: only the remaining time on the
+        // condition variable, never the whole wait again.
+        let guard = held(&PRESENTING);
+        let rest = at.saturating_duration_since(Instant::now());
+        if rest.is_zero() {
+            return (guard, hold_part());
+        }
+        let next = WAITING.wait_timeout(guard, rest).unwrap_or_else(|e| e.into_inner()).0;
+        return (next, hold_part());
+    }
+    drop(hold);
+    let next = WAITING.wait_timeout(presenting, left).unwrap_or_else(|e| e.into_inner()).0;
+    (next, hold_part())
+}
+
 /// The thread that shows the pictures that wait, each at its time.
 fn pacer() {
     crate::host::frame_thread();
+    // SAFETY: only raises this worker's own priority for its timed wake-ups.
+    unsafe {
+        let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
+    }
     let Some(host) = crate::host::host() else { return };
     // SAFETY: per-thread auto-reset event for fence completion waits.
     let fence_event = unsafe { CreateEventW(None, false, false, None) }.ok();
@@ -7238,15 +7326,9 @@ fn pacer() {
             Some(at) => {
                 let now = Instant::now();
                 if at > now {
-                    let wait = if observing {
-                        (at - now).min(Duration::from_micros(500))
-                    } else {
-                        at - now
-                    };
-                    drop(pacer_hold);
-                    let next = WAITING.wait_timeout(presenting, wait).unwrap_or_else(|e| e.into_inner()).0;
-                    pacer_hold = crate::framewaits::present_part(crate::framewaits::PresentPart::PacerLockHold);
-                    next
+                    let (guard, hold) = pacer_idle(presenting, pacer_hold, at, observing);
+                    pacer_hold = hold;
+                    guard
                 } else {
                     if let Some(p) = presenting.as_mut()
                         && let Some((shown, skipped)) = take_due(&mut p.waiting, now)
@@ -7990,6 +8072,18 @@ mod pacer_wait_tests {
         assert_eq!(pacer_wait_ms(Duration::from_millis(1)), Some(1));
         assert_eq!(pacer_wait_ms(Duration::from_micros(15_900)), Some(15));
         assert_eq!(pacer_wait_ms(Duration::from_millis(500)), Some(250));
+    }
+
+    #[test]
+    fn fg_spin_us_defaults_and_clamps() {
+        let p = |s: &str| parse_fg_spin_us(Some(std::ffi::OsStr::new(s)));
+        assert_eq!(parse_fg_spin_us(None), 750);
+        assert_eq!(p(""), 750);
+        assert_eq!(p("bad"), 750);
+        assert_eq!(p("0"), 0);
+        assert_eq!(p(" 1200 "), 1200);
+        assert_eq!(p("3000"), 3000);
+        assert_eq!(p("9999"), 3000);
     }
 
     #[test]
