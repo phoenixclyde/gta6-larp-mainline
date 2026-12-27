@@ -26408,9 +26408,8 @@ impl HostList {
         }
         // SAFETY: our list.
         if let Err(e) = unsafe { self.list.Close() } {
-            fail(format_args!(
-                "a host command list did not close ({e}): a command recorded into it was invalid"
-            ));
+            let why = close_failure(e, &self.recording().notes);
+            fail(format_args!("{why}"));
         }
         // On the thread that recorded it: its counts into the frame line's totals.
         self.draw_counts.flush();
@@ -39815,14 +39814,32 @@ thread_local! {
 /// commands each list of the failed submission noted (with
 /// `LARP_D3D12_DRED`).
 fn last_notes(runs: &[&HostList]) -> String {
-    let mut text = String::new();
-    for (i, r) in runs.iter().enumerate() {
-        let notes = &r.recording().notes;
-        for (n, _) in notes.iter().rev().take(6).rev() {
-            text.push_str(&format!("; list {i} of {}, of its {}: {n}", runs.len(), notes.len()));
-        }
-    }
-    text
+    runs.iter()
+        .enumerate()
+        .map(|(i, r)| list_notes(i, runs.len(), &r.recording().notes))
+        .collect()
+}
+
+/// The last commands list `i` of `lists` noted (the six most recent).
+fn list_notes(i: usize, lists: usize, notes: &[Note]) -> String {
+    notes
+        .iter()
+        .rev()
+        .take(6)
+        .rev()
+        .map(|(n, _)| format!("; list {i} of {lists}, of its {}: {n}", notes.len()))
+        .collect()
+}
+
+/// Why a list could not be closed: `Close` refused its recording. Says the
+/// last commands it noted. Without device-removed data none are kept, and
+/// the text ends after the reason. Adapted from VODKA `c3945f6a9c`
+/// (GPL-3.0-or-later).
+fn close_failure(e: windows::core::Error, notes: &[Note]) -> String {
+    format!(
+        "a host command list did not close ({e}): a command recorded into it was invalid{}",
+        list_notes(0, 1, notes)
+    )
 }
 
 /// The address a device-removed page fault really was at, when the
@@ -41859,6 +41876,30 @@ mod lazy_touch_and_submit_tests {
         assert!(!narrow_rt_order_from(Some(OsStr::new("off"))));
         assert!(!narrow_rt_order_from(Some(OsStr::new("false"))));
         assert!(!narrow_rt_order_from(Some(OsStr::new("no"))));
+    }
+
+    #[test]
+    fn a_list_that_does_not_close_names_its_last_commands() {
+        let invalid = windows::core::HRESULT(0x8007_0057_u32 as i32);
+        let e = || windows::core::Error::from_hresult(invalid);
+        let bare = close_failure(e(), &[]);
+        assert!(bare.starts_with("a host command list did not close ("), "{bare}");
+        assert!(bare.contains("0x80070057"), "{bare}");
+        assert!(bare.ends_with("a command recorded into it was invalid"), "{bare}");
+
+        let notes: Vec<Note> = vec![("draw a".to_owned(), None), ("copy b".to_owned(), None)];
+        let noted = format!("{bare}; list 0 of 1, of its 2: draw a; list 0 of 1, of its 2: copy b");
+        assert_eq!(close_failure(e(), &notes), noted);
+        assert_eq!(
+            list_notes(1, 3, &notes),
+            "; list 1 of 3, of its 2: draw a; list 1 of 3, of its 2: copy b"
+        );
+        // More than six kept: only the six most recent are named.
+        let many: Vec<Note> = (0..8).map(|i| (format!("c{i}"), None)).collect();
+        let said = list_notes(0, 1, &many);
+        assert!(said.contains("of its 8: c2"), "{said}");
+        assert!(!said.contains("c0"), "{said}");
+        assert!(said.contains("c7"), "{said}");
     }
 
     /// A bare note is the unknown one and names nothing; a note of resources
