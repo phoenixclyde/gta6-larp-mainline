@@ -58,6 +58,14 @@ pub(crate) struct Answers {
 }
 
 impl Answers {
+    fn new(words: Box<[[AtomicU64; 2]]>) -> Self {
+        let answers = Answers { words };
+        let len = own_range(answers.words.len());
+        if len != 0 && own_check_mode() != 0 {
+            own_register(answers.words.as_ptr() as usize, len);
+        }
+        answers
+    }
     pub(crate) fn answer(&self, index: u32) -> usize {
         std::ptr::from_ref(&self.words[index as usize][0]) as usize
     }
@@ -65,6 +73,84 @@ impl Answers {
     fn pending(&self, index: u32) -> &AtomicU64 {
         &self.words[index as usize][1]
     }
+}
+
+impl Drop for Answers {
+    fn drop(&mut self) {
+        let len = own_range(self.words.len());
+        if len != 0 && own_check_mode() != 0 {
+            own_unregister(self.words.as_ptr() as usize, len);
+        }
+    }
+}
+
+/// Diagnostics probe `LARP_QUERY_OWN_CHECK` (C1 audit): `0` off, `1` report a
+/// bottom-of-pipe write into the layer's own memory that misses every live
+/// [`Answers`] block, `2` also skip that write. Read once.
+static OWN_CHECK: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(u32::MAX);
+static OWN_MISSES: AtomicU64 = AtomicU64::new(0);
+static OWN_RANGES: std::sync::RwLock<Vec<(usize, usize)>> = std::sync::RwLock::new(Vec::new());
+
+fn own_check_mode() -> u32 {
+    let mode = OWN_CHECK.load(Ordering::Relaxed);
+    if mode != u32::MAX {
+        return mode;
+    }
+    let parsed = match larp_core::switch::number::<u32>("LARP_QUERY_OWN_CHECK") {
+        Some(mode @ 0..=2) => mode,
+        Some(other) => {
+            tracing::warn!("query own check: LARP_QUERY_OWN_CHECK={other} is not 0, 1 or 2; off");
+            0
+        }
+        None => 0,
+    };
+    OWN_CHECK.store(parsed, Ordering::Relaxed);
+    parsed
+}
+
+fn own_range(count: usize) -> usize {
+    count * std::mem::size_of::<[AtomicU64; 2]>()
+}
+
+fn own_register(base: usize, len: usize) {
+    OWN_RANGES.write().unwrap_or_else(|e| e.into_inner()).push((base, len));
+}
+
+fn own_unregister(base: usize, len: usize) {
+    let mut ranges = OWN_RANGES.write().unwrap_or_else(|e| e.into_inner());
+    if let Some(i) = ranges.iter().position(|&(b, l)| b == base && l == len) {
+        ranges.swap_remove(i);
+    }
+}
+
+/// Whether `at` is the start of an aligned qword inside a live [`Answers`]
+/// block.
+fn own_check_hit(at: usize) -> bool {
+    if at % 8 != 0 {
+        return false;
+    }
+    let ranges = OWN_RANGES.read().unwrap_or_else(|e| e.into_inner());
+    ranges.iter().any(|&(base, len)| len >= 8 && at >= base && at - base <= len - 8)
+}
+
+/// Called before a [`crate::queue::Written::Own`] or
+/// [`crate::queue::Written::Add`] store into the layer's own memory: checks
+/// the target against the live [`Answers`] blocks. Returns whether the store
+/// must be skipped (mode 2 and a miss). The read lock is not held across the
+/// store; the probe can still miss a block freed between this check and it.
+pub(crate) fn own_check(at: usize, adding: bool, from: usize) -> bool {
+    let mode = own_check_mode();
+    if mode == 0 || own_check_hit(at) {
+        return false;
+    }
+    let n = OWN_MISSES.fetch_add(1, Ordering::Relaxed) + 1;
+    if n <= 8 {
+        tracing::warn!(
+            "query own check: {} write to {at:#x} misses every live answers block (from {from:#x}; {n} so far)",
+            if adding { "add" } else { "own" },
+        );
+    }
+    mode >= 2
 }
 
 #[repr(C)]
@@ -112,7 +198,7 @@ pub(crate) extern "system" fn create(
     let heap = Box::new(Heap {
         object: Object::new(&FUNCTIONS),
         desc,
-        answers: Arc::new(Answers { words }),
+        answers: Arc::new(Answers::new(words)),
     });
     object::hand_out(QUERY_HEAP, heap, iid, &HEAP_IIDS, out)
 }
@@ -1095,5 +1181,80 @@ mod resolved_range_tests {
                 count as usize * std::mem::size_of::<usize>(),
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod own_check_tests {
+    use super::*;
+    use crate::host::alone_in_process::alone;
+
+    /// Mode 1: live Answers blocks are registered and dropped from the probe
+    /// table; writes inside an aligned qword hit, others (outside, past the
+    /// end, misaligned) miss; mode 1 never skips a write.
+    #[test]
+    fn own_check_probe_tracks_live_answers_blocks() {
+        alone(
+            module_path!(),
+            "own_check_probe_tracks_live_answers_blocks",
+            &[("LARP_QUERY_OWN_CHECK", "1")],
+            || {
+                assert_eq!(own_check_mode(), 1);
+                let answers = Answers::new(
+                    (0..2)
+                        .map(|_| [AtomicU64::new(OLD), AtomicU64::new(0)])
+                        .collect::<Vec<_>>()
+                        .into_boxed_slice(),
+                );
+                let base = answers.answer(0);
+                assert!(own_check_hit(base));
+                assert!(own_check_hit(base + 8));
+                assert!(own_check_hit(base + 24));
+                assert!(!own_check_hit(base + 32), "past the block");
+                assert!(!own_check_hit(base + 4), "misaligned");
+                assert!(!own_check(base, false, 0), "a hit is written");
+                assert!(!own_check(base + 0x10000, true, 0x2000), "mode 1 only reports");
+                drop(answers);
+                assert!(!own_check_hit(base), "drop unregisters the block");
+            },
+        );
+    }
+
+    /// Mode 2: a write into the layer's own memory that misses every live
+    /// Answers block is skipped; a hit still writes.
+    #[test]
+    fn own_check_probe_mode_two_skips_writes_that_miss() {
+        alone(
+            module_path!(),
+            "own_check_probe_mode_two_skips_writes_that_miss",
+            &[("LARP_QUERY_OWN_CHECK", "2")],
+            || {
+                assert_eq!(own_check_mode(), 2);
+                let answers = Answers::new(
+                    (0..1)
+                        .map(|_| [AtomicU64::new(OLD), AtomicU64::new(0)])
+                        .collect::<Vec<_>>()
+                        .into_boxed_slice(),
+                );
+                let base = answers.answer(0);
+                assert!(!own_check(base, false, 0), "a live word is written");
+                assert!(own_check(base + 0x1000, true, 0x2000), "a miss is skipped");
+            },
+        );
+    }
+
+    /// Any value other than 0, 1 or 2 is treated as off, not as mode 2.
+    #[test]
+    fn own_check_probe_treats_out_of_range_mode_as_off() {
+        alone(
+            module_path!(),
+            "own_check_probe_treats_out_of_range_mode_as_off",
+            &[("LARP_QUERY_OWN_CHECK", "4294967295")],
+            || {
+                assert_eq!(own_check_mode(), 0);
+                assert!(!own_check(0x1000, false, 0), "off writes");
+                assert!(!own_check_hit(0x1000));
+            },
+        );
     }
 }

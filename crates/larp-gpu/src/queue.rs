@@ -1409,12 +1409,18 @@ impl Written {
         };
         match self {
             Written::Own(v) => {
+                if crate::query::own_check(at as usize, false, 0) {
+                    return;
+                }
                 own().store(v, std::sync::atomic::Ordering::Relaxed);
                 return;
             }
             Written::Add(from) => {
                 // SAFETY: a qword of a mapping the list keeps.
                 let n = unsafe { std::ptr::read_volatile(from as *const u64) };
+                if crate::query::own_check(at as usize, true, from) {
+                    return;
+                }
                 own().fetch_add(n, std::sync::atomic::Ordering::Relaxed);
                 return;
             }

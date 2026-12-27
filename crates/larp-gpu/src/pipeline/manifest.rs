@@ -462,6 +462,9 @@ const RUNTIME_ONLY: &[&str] = &[
     // Whether every first-chance exception report is printed in full
     // (`larp_loader::crash`): logging only, never a pipeline input.
     "LARP_EXCEPTION_LOG_ALL",
+    // Query own-memory probe (`query`): reporting or skipping a layer write,
+    // never a pipeline input.
+    "LARP_QUERY_OWN_CHECK",
     "LARP_TITLE_WATCHDOG",
     // The world table clear's, record peer's and type-2 sort's diagnostic
     // VEH and skip switches (#2568, record peer, T-319): title CPU code
@@ -2557,6 +2560,8 @@ mod tests {
         assert!(!affects_blobs(OsStr::new("LARP_DEFER_LISTS")));
         assert!(RUNTIME_ONLY.contains(&"LARP_EXCEPTION_LOG_ALL"));
         assert!(!affects_blobs(OsStr::new("LARP_EXCEPTION_LOG_ALL")));
+        assert!(RUNTIME_ONLY.contains(&"LARP_QUERY_OWN_CHECK"));
+        assert!(!affects_blobs(OsStr::new("LARP_QUERY_OWN_CHECK")));
         assert!(RUNTIME_ONLY.contains(&"JAXE_AL2_GUARD"));
         assert!(!affects_blobs(OsStr::new("JAXE_AL2_GUARD")));
         assert!(RUNTIME_ONLY.contains(&"LARP_WORLD_TABLE_GUARD"));
