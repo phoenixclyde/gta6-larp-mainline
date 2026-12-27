@@ -281,8 +281,11 @@ const RUNTIME_ONLY: &[&str] = &[
     // Only logging: submission phase breakdown of long frames.
     "LARP_LOG_HITCH_DETAIL",
     // Ray-tracing build diagnostics: serialise builds, log the next N builds.
+    // A CPU patch of the title's letterbox height: no shader or pipeline changes.
+    "LARP_NO_LETTERBOX",
     "LARP_RT_SERIAL_BUILDS",
     "LARP_RT_BUILD_LOG",
+    "LARP_RT_HOLD_FRAMES",
     "LARP_CARD_TIMES",
     // Which views of a table a draw makes with an end (`host` `hit_record_ends`): no shader or PSO.
     "LARP_HIT_RECORD_ENDS",
@@ -2624,7 +2627,7 @@ mod tests {
         assert!(!affects_blobs(OsStr::new("LARP_WRITE_DEST_CHECK")));
         assert!(RUNTIME_ONLY.contains(&"LARP_ALLOW_TAA_OFF"));
         assert!(!affects_blobs(OsStr::new("LARP_ALLOW_TAA_OFF")));
-        for name in ["LARP_RT_SERIAL_BUILDS", "LARP_RT_BUILD_LOG", "LARP_FG_SPIN_US", "LARP_RESIDENCY_IDLE_LOW", "LARP_DUALSENSE", "LARP_DLSS_INT8_DIR", "LARP_DSTORAGE_FILE_READS"] {
+        for name in ["LARP_RT_SERIAL_BUILDS", "LARP_RT_BUILD_LOG", "LARP_RT_HOLD_FRAMES", "LARP_NO_LETTERBOX", "LARP_FG_SPIN_US", "LARP_RESIDENCY_IDLE_LOW", "LARP_DUALSENSE", "LARP_DLSS_INT8_DIR", "LARP_DSTORAGE_FILE_READS"] {
             assert!(RUNTIME_ONLY.contains(&name), "{name}");
             assert!(!affects_blobs(OsStr::new(name)), "{name}");
         }

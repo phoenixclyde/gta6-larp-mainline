@@ -257,6 +257,54 @@ fn made() -> Option<&'static Ready> {
     READY.get().and_then(Option::as_ref)
 }
 
+/// Frames without a dispatch that traces after which [`held`] holds the next ones back again.
+const HOLD_GAP: u64 = 30;
+
+/// The number of frames to hold the first tracing dispatches back for: `LARP_RT_HOLD_FRAMES`
+/// when it parses, else 60 on an AMD host and 0 elsewhere.
+fn hold_frames(asked: Option<&str>, amd: bool) -> u64 {
+    asked
+        .and_then(|v| v.trim().parse().ok())
+        .unwrap_or(if amd { 60 } else { 0 })
+}
+
+/// Whether the dispatches that trace are held back now (dropped, as before [`Ready`]): for
+/// `LARP_RT_HOLD_FRAMES` frames (60 on an AMD host, else 0) from the first one that traces,
+/// and again from the first after [`HOLD_GAP`] frames with none (a loading screen).
+///
+/// port-gellhorn (gellhorn-050 387dc775, RESEARCH.md section 13): on an RX 7600 the device
+/// hung (DXGI_ERROR_DEVICE_HUNG) at the first frames that traced on entering the world, with
+/// every program tracing an empty top level or nothing built as well, so it is the first
+/// tracing frames meeting the world's loading, not what is traced. Held back, 8 of 8 boots
+/// kept the device, and the lighting was the same once they ran.
+fn held() -> bool {
+    static FRAMES: OnceLock<u64> = OnceLock::new();
+    let frames = *FRAMES.get_or_init(|| {
+        let asked = std::env::var("LARP_RT_HOLD_FRAMES").ok();
+        let amd = crate::host::host_if_initialized().is_some_and(|h| h.is_amd());
+        let n = hold_frames(asked.as_deref(), amd);
+        if n > 0 {
+            tracing::info!(
+                frames = n,
+                "host ray tracing: the first frames that trace after a stretch without are held back \
+                 (LARP_RT_HOLD_FRAMES)"
+            );
+        }
+        n
+    });
+    if frames == 0 {
+        return false;
+    }
+    static START: AtomicU64 = AtomicU64::new(0);
+    static LAST: AtomicU64 = AtomicU64::new(u64::MAX);
+    let now = crate::frame::current();
+    let last = LAST.swap(now, Ordering::Relaxed);
+    if last == u64::MAX || now > last.saturating_add(HOLD_GAP) {
+        START.store(now, Ordering::Relaxed);
+    }
+    now < START.load(Ordering::Relaxed).saturating_add(frames)
+}
+
 fn make_ready() -> Option<Ready> {
     let _zone = larp_tracy::zone!("ray tracing: set-up");
     let host = host()?;
@@ -1905,6 +1953,10 @@ pub(crate) fn structure(list: &HostList, title: Option<u64>, hash: &str, view: u
     #[cfg(not(feature = "diagnostics"))]
     let _ = view;
     let ready = made();
+    if ready.is_some() && held() {
+        count(hash, P_DROPPED);
+        return None;
+    }
     let Some(ready) = ready else {
         count(hash, P_DROPPED);
         static ONCE: std::sync::Once = std::sync::Once::new();
@@ -2826,7 +2878,7 @@ impl Drop for Remake {
 /// (an in-place rebuild changes what a top level holds). False before [`Ready`] is made: the
 /// dispatch is dropped (counted for `hash`).
 pub(crate) fn heap_structures(list: &HostList, hash: &str) -> bool {
-    if made().is_none() {
+    if made().is_none() || held() {
         count(hash, P_DROPPED);
         return false;
     }
@@ -10746,6 +10798,17 @@ mod live_parts_tests {
             assert!(!batch_needs_barrier_with(mode, false, &mut plain, &mut plain_dest, (0x8000, 0x8100), (0x1000, 0x1100)));
             assert!(!batch_needs_barrier_with(mode, false, &mut plain, &mut plain_dest, (0x8100, 0x8200), (0x1100, 0x1200)));
         }
+    }
+
+    #[test]
+    fn rt_hold_frames_defaults_by_host_and_obeys_its_switch() {
+        use super::hold_frames;
+        assert_eq!(hold_frames(None, true), 60);
+        assert_eq!(hold_frames(None, false), 0);
+        assert_eq!(hold_frames(Some("0"), true), 0);
+        assert_eq!(hold_frames(Some(" 12 "), false), 12);
+        assert_eq!(hold_frames(Some("junk"), true), 60);
+        assert_eq!(hold_frames(Some(""), false), 0);
     }
 
     #[test]
