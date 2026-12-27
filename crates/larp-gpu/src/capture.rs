@@ -19,6 +19,20 @@ pub(crate) fn folder() -> Option<&'static PathBuf> {
         .as_ref()
 }
 
+/// Where the next presented frame goes ([`shoot`]).
+static SHOT: std::sync::Mutex<Option<PathBuf>> = std::sync::Mutex::new(None);
+
+/// Saves the next presented frame as `path` (PNG, full size), the layer's
+/// panel left out. Returns at once: the thread that asks may be the one
+/// that presents.
+pub fn shoot(path: PathBuf) {
+    *SHOT.lock().unwrap_or_else(|e| e.into_inner()) = Some(path);
+}
+
+pub(crate) fn take_shot() -> Option<PathBuf> {
+    SHOT.lock().unwrap_or_else(|e| e.into_inner()).take()
+}
+
 /// Whether frames are captured (`LARP_CAPTURE` names a folder): without
 /// it the capture key has nothing to do, so input leaves the key alone.
 pub fn on() -> bool {
@@ -801,27 +815,32 @@ fn save_as_with<'a>(
     let path = folder.join(format!("{name}.png"));
     let write = Box::new(move || {
         let _permit = permit;
-        let mut png = b"\x89PNG\r\n\x1a\n".to_vec();
-        let mut header = Vec::new();
-        header.extend(w.to_be_bytes());
-        header.extend(h.to_be_bytes());
-        header.extend([8, 2, 0, 0, 0]); // 8-bit RGB
-        chunk(&mut png, b"IHDR", &header);
-        let mut compressed = vec![0u8; zlib_rs::compress_bound(raw.len())];
-        let (idat, rc) = zlib_rs::compress_slice(&mut compressed, &raw, zlib_rs::DeflateConfig::new(3));
-        debug_assert_eq!(rc, zlib_rs::ReturnCode::Ok);
-        chunk(&mut png, b"IDAT", idat);
-        chunk(&mut png, b"IEND", &[]);
-        match std::fs::write(&path, png) {
-            Ok(()) => tracing::trace!(path = %path.display(), "capture: picture saved"),
-            Err(e) => tracing::warn!(error = %e, path = %path.display(), "capture: picture not saved"),
-        }
+        write_png(&path, w, h, &raw);
     });
     if let Err(e) = spawn(write) {
         tracing::warn!(error = %e, "capture: picture not saved; no thread for it");
         return false;
     }
     true
+}
+
+/// Writes `raw` scanlines (`w`x`h`, 8-bit RGB) as a PNG at `path`.
+fn write_png(path: &std::path::Path, w: u32, h: u32, raw: &[u8]) {
+    let mut png = b"\x89PNG\r\n\x1a\n".to_vec();
+    let mut header = Vec::new();
+    header.extend(w.to_be_bytes());
+    header.extend(h.to_be_bytes());
+    header.extend([8, 2, 0, 0, 0]); // 8-bit RGB
+    chunk(&mut png, b"IHDR", &header);
+    let mut compressed = vec![0u8; zlib_rs::compress_bound(raw.len())];
+    let (idat, rc) = zlib_rs::compress_slice(&mut compressed, raw, zlib_rs::DeflateConfig::new(3));
+    debug_assert_eq!(rc, zlib_rs::ReturnCode::Ok);
+    chunk(&mut png, b"IDAT", idat);
+    chunk(&mut png, b"IEND", &[]);
+    match std::fs::write(path, png) {
+        Ok(()) => tracing::trace!(path = %path.display(), "capture: picture saved"),
+        Err(e) => tracing::warn!(error = %e, path = %path.display(), "capture: picture not saved"),
+    }
 }
 
 fn chunk(png: &mut Vec<u8>, kind: &[u8; 4], data: &[u8]) {
@@ -929,9 +948,23 @@ fn read_back_of(
     }
 }
 
-/// Saves a frame read back by [`read_back`] as an 8-bit sRGB PNG, converting supported back-buffer formats.
+/// Saves `rows` as a full-size PNG at `path` (a screenshot's own file), on
+/// a thread of its own; the layer's panel is out of `rows`.
+fn save_shot(path: PathBuf, width: u32, height: u32, pitch: usize, encoding: PixelEncoding, rows: &[u8]) {
+    let Some((w, h, raw)) = png_rows_encoded(width, height, pitch, encoding, rows, true) else {
+        tracing::warn!(path = %path.display(), "capture: screenshot not saved; picture rows unusable");
+        return;
+    };
+    let write = Box::new(move || write_png(&path, w, h, &raw));
+    if let Err(e) = std::thread::Builder::new().name("capture".into()).spawn(write) {
+        tracing::warn!(error = %e, "capture: screenshot not saved; no thread for it");
+    }
+}
+
+/// Saves a frame read back by [`read_back`] as an 8-bit sRGB PNG, converting supported back-buffer formats, as `shot` ([`take_shot`]) if that asked for it.
 pub(crate) fn save_read_back(
     frame: u64,
+    shot: Option<PathBuf>,
     buffer: &ID3D12Resource,
     footprint: &D3D12_PLACED_SUBRESOURCE_FOOTPRINT,
 ) {
@@ -951,33 +984,33 @@ pub(crate) fn save_read_back(
         }
         let len = f.RowPitch as usize * f.Height as usize;
         let rows = std::slice::from_raw_parts(data.cast::<u8>(), len);
-        let Some(folder) = folder() else {
-            buffer.Unmap(0, None);
-            return;
-        };
-        save_as_with(
-            folder,
-            &format!("frame-{frame}"),
-            CaptureFrame {
-                width: f.Width,
-                height: f.Height,
-                pitch: f.RowPitch as usize,
-                bgra: false,
-                rows,
-            },
-            CapturePolicy {
-                full: full_size(),
-                max_full_raw_bytes: MAX_FULL_RAW_BYTES,
-                budget: &WRITER_BUDGET,
-            },
-            |w, h, p, _, r, full| png_rows_encoded(w, h, p, encoding, r, full),
-            |write| {
-                std::thread::Builder::new()
-                    .name("capture".into())
-                    .spawn(write)
-                    .map(|_| ())
-            },
-        );
+        if let Some(path) = shot {
+            save_shot(path, f.Width, f.Height, f.RowPitch as usize, encoding, rows);
+        } else if let Some(folder) = folder() {
+            save_as_with(
+                folder,
+                &format!("frame-{frame}"),
+                CaptureFrame {
+                    width: f.Width,
+                    height: f.Height,
+                    pitch: f.RowPitch as usize,
+                    bgra: false,
+                    rows,
+                },
+                CapturePolicy {
+                    full: full_size(),
+                    max_full_raw_bytes: MAX_FULL_RAW_BYTES,
+                    budget: &WRITER_BUDGET,
+                },
+                |w, h, p, _, r, full| png_rows_encoded(w, h, p, encoding, r, full),
+                |write| {
+                    std::thread::Builder::new()
+                        .name("capture".into())
+                        .spawn(write)
+                        .map(|_| ())
+                },
+            );
+        }
         buffer.Unmap(0, None);
     }
 }
