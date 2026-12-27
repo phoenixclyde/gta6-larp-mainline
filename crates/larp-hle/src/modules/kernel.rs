@@ -358,6 +358,28 @@ pub extern "C" fn exit(code: i32) -> ! {
     host::exit(code)
 }
 
+/// The CRT's `_exit`, which ends the process without the title's `atexit`
+/// handlers (or the hooks above). Logged like [`exit`] so a run that ends
+/// through it is not a silent exit with a bare code: a title that ended this
+/// way with code 3 left nothing in the log or crash record. A nonzero code
+/// is an error-level line, which never waits for a frame report to flush.
+pub extern "C" fn _exit(code: i32) -> ! {
+    if code == 0 {
+        tracing::info!(code, from = %host::callers(), "title: _exit");
+    } else {
+        tracing::error!(code, from = %host::callers(), "title: _exit");
+    }
+    // The title ending itself is a clean end, whatever its code, as in `exit`.
+    if !host::unhandled_reported()
+        && std::panic::catch_unwind(super::lifecycle::run_orderly_shutdown_hooks).is_err()
+    {
+        tracing::warn!("title _exit: an orderly-shutdown step panicked; the title still exits");
+    }
+    super::gameinput::shutdown();
+    crate::playtime::checkpoint();
+    host::exit(code)
+}
+
 /// The CRT's `abort` (also reached from `terminate`): logged like [`exit`].
 pub extern "C" fn abort() -> ! {
     tracing::error!(from = %host::callers(), "title: aborts");
@@ -456,6 +478,25 @@ pub extern "system" fn TerminateProcess(process: *mut c_void, code: u32) -> i32 
         super::gameinput::shutdown_on_crash();
     }
     host::terminate_process(process, code)
+}
+
+/// Windows' `ExitProcess`, the other way a title ends at once. Logged like
+/// [`exit`] so that an unlogged exit code cannot hide a title's own end.
+pub extern "system" fn ExitProcess(code: u32) -> ! {
+    if code == 0 {
+        tracing::info!(code, from = %host::callers(), "title: ExitProcess");
+    } else {
+        tracing::error!(code, from = %host::callers(), "title: ExitProcess");
+    }
+    // The title ending itself is a clean end, whatever its code, as in `exit`.
+    if !host::unhandled_reported()
+        && std::panic::catch_unwind(super::lifecycle::run_orderly_shutdown_hooks).is_err()
+    {
+        tracing::warn!("title ExitProcess: an orderly-shutdown step panicked; the title still exits");
+    }
+    super::gameinput::shutdown();
+    crate::playtime::checkpoint();
+    host::exit_process(code)
 }
 
 /// The pseudo handle of one of our modules: its address, never a real image.
@@ -957,10 +998,12 @@ pub(crate) fn module() -> HleModule {
             hle_export!(OutputDebugStringA),
             hle_export!(OutputDebugStringW),
             hle_export!(exit),
+            hle_export!(_exit),
             hle_export!(abort),
             hle_export!(terminate),
             hle_export!(_invalid_parameter_noinfo_noreturn),
             hle_export!(TerminateProcess),
+            hle_export!(ExitProcess),
             hle_export!(SetUnhandledExceptionFilter),
             hle_export!(SetThreadPriority),
             hle_export!(SetProcessPriorityBoost),
@@ -987,7 +1030,7 @@ mod host {
         GetModuleHandleW, GetProcAddress, LoadLibraryExW,
     };
     use windows_sys::Win32::System::Threading::{
-        SetProcessPriorityBoost, SetThreadPriority, TerminateProcess,
+        ExitProcess, SetProcessPriorityBoost, SetThreadPriority, TerminateProcess,
     };
 
     unsafe extern "C" {
@@ -1069,6 +1112,11 @@ mod host {
         unsafe { crt_abort() }
     }
 
+    pub(super) fn exit_process(code: u32) -> ! {
+        // SAFETY: ExitProcess ends this process; no preconditions.
+        unsafe { ExitProcess(code) }
+    }
+
     pub(super) fn terminate_process(process: *mut c_void, code: u32) -> i32 {
         // SAFETY: see above.
         unsafe { TerminateProcess(process, code) }
@@ -1133,6 +1181,35 @@ mod host {
 mod tests {
     use super::*;
     use windows_sys::Win32::Foundation::GetLastError;
+
+    #[test]
+    fn the_ways_a_title_ends_are_all_hooked_and_logged() {
+        // game_scarlett_master.exe imports `exit`/`abort` from
+        // api-ms-win-crt-runtime and `TerminateProcess` from
+        // api-ms-win-core-processthreads; `_exit` was the one CRT end left
+        // to the host, where a code ends the process with nothing logged.
+        let kernel = module();
+        for name in [
+            "exit",
+            "_exit",
+            "abort",
+            "terminate",
+            "_invalid_parameter_noinfo_noreturn",
+            "TerminateProcess",
+            "ExitProcess",
+        ] {
+            assert!(
+                kernel.exports.iter().any(|e| e.name == name),
+                "{name} is exported by the kernel module"
+            );
+        }
+        assert!(kernel.serves("api-ms-win-core-processthreads-l1-1-0.dll"));
+        assert!(kernel.serves("api-ms-win-crt-runtime-l1-1-0.dll"));
+        assert!(registry::lookup("api-ms-win-crt-runtime-l1-1-0.dll", "_exit").is_some());
+        assert!(
+            registry::lookup("api-ms-win-core-processthreads-l1-1-0.dll", "ExitProcess").is_some()
+        );
+    }
 
     #[test]
     fn the_title_is_given_the_locale_asked_for() {
