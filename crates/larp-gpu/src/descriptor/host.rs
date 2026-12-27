@@ -1223,12 +1223,6 @@ impl HostHeap {
         tracing::debug!(count, sampler, "host descriptor heap: made");
         // SAFETY: a live shader-visible heap.
         let gpu = unsafe { heap.GetGPUDescriptorHandleForHeapStart().ptr };
-        GPU_RANGES.lock().unwrap_or_else(|e| e.into_inner()).push((
-            gpu,
-            u64::from(size) * u64::from(step),
-            u64::from(step),
-            sampler,
-        ));
         let table = |what: &'static str| {
             (!sampler)
                 .then(|| {
@@ -1323,9 +1317,17 @@ impl HostHeap {
         // starts null instead (for sampler heaps, leave the linear fallback
         // slots in `count..size` intact).
         let started = std::time::Instant::now();
-        if let Err(e) = h.fill_null(kind, null_fill_count(sampler, count, size)) {
-            tracing::warn!(error = %e, "host descriptor heap: its slots not made null");
-        }
+        h.fill_null(kind, null_fill_count(sampler, count, size))
+            .inspect_err(|e| tracing::warn!(error = %e, "host descriptor heap: its slots not made null"))
+            .ok()?;
+        // A failed null-fill allocation must be retried like a failed visible
+        // heap. Register only complete heaps, including the staging region.
+        GPU_RANGES.lock().unwrap_or_else(|e| e.into_inner()).push((
+            gpu,
+            u64::from(size) * u64::from(step),
+            u64::from(step),
+            sampler,
+        ));
         tracing::debug!(ms = started.elapsed().as_millis(), "host descriptor heap: its slots made null");
         if !sampler {
             let shifts = h.shifts.as_ref().map(|s| s.1.clone());
