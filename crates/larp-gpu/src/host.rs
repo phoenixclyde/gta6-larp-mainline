@@ -28,6 +28,7 @@ use crate::hostmem::Pool;
 use crate::pipeline::{WindowsIdentity, set_windows_identity};
 use crate::texevents::TextureLock;
 
+mod hitch_detail;
 pub(crate) mod sendprep;
 
 /// Intel's PCI vendor id, as a DXGI adapter's `VendorId`.
@@ -4517,6 +4518,10 @@ thread_local! {
     // thread's total so waits between groups never count against either.
     static RELAY_WAIT_TIME: std::cell::Cell<std::time::Duration> =
         const { std::cell::Cell::new(std::time::Duration::ZERO) };
+}
+
+fn relay_waited() -> std::time::Duration {
+    RELAY_WAIT_TIME.with(|t| t.get())
 }
 
 // UINT64_MAX is the device-removal sentinel, never a usable fence
@@ -19801,6 +19806,9 @@ fn relay_wait(why: usize, done: impl Fn(&Line) -> bool) {
     LATE_STATS[12].fetch_add(us, Ordering::Relaxed);
     LATE_WAITED[why.min(WHY_RESULTS)].fetch_add(us, Ordering::Relaxed);
     SUBMISSION_US[1].fetch_add(us, Ordering::Relaxed);
+    if let Some(t) = hitch_detail::enabled() {
+        t.relay(why, us);
+    }
 }
 
 /// What the thread that lands flights fetches card copies' pieces with
@@ -24858,7 +24866,12 @@ impl Host {
         crate::copystat::submission_begins();
         #[cfg(feature = "diagnostics")]
         let waiting = std::time::Instant::now();
+        let detail = hitch_detail::enabled();
+        let locked_from = detail.map(|_| std::time::Instant::now());
         let submitted = lock_submitted(&self.submitted);
+        if let (Some(t), Some(from)) = (detail, locked_from) {
+            t.locked(from.elapsed());
+        }
         #[cfg(feature = "diagnostics")]
         let prep = prep.acquired(waiting, std::time::Instant::now());
         LockedSubmission { submitted, prep }
@@ -24942,6 +24955,8 @@ impl Host {
         // Register while still excluding early feed. Preparation and host
         // calls own the counters, with no submitted mutex held. Lock order
         // at commit is submitted then LINE, never LINE then submitted.
+        let detail = hitch_detail::enabled();
+        let started = detail.map(|_| (std::time::Instant::now(), relay_waited()));
         let active = enter_submit_guard();
         let mut reservation = submission.submitted.reserve();
         let mut submitted = &mut reservation.values;
@@ -24985,6 +25000,7 @@ impl Host {
         } else {
             PLANNED.with(|p| p.borrow_mut().clear());
         }
+        let setup_done = detail.map(|_| (std::time::Instant::now(), relay_waited()));
         crate::submitzones::to(crate::submitzones::Place::Blocked);
         if !late {
             self.settle(&mut submitted, WHY_SYNC);
@@ -25001,6 +25017,7 @@ impl Host {
                 self.settle(&mut submitted, why);
             }
         }
+        let refreshed = detail.map(|_| (std::time::Instant::now(), relay_waited()));
         crate::submitzones::to(crate::submitzones::Place::Begin);
         // Behind the waits for flights ahead of it, which are not this
         // frame's work. The first queue call emits the marker after its turn wait.
@@ -25532,6 +25549,9 @@ impl Host {
         }
         let feed_summary = (range_aware && feed_candidate && !touch_unknown && late).then_some(feed);
         let prepared = std::time::Instant::now();
+        if let (Some(t), Some(started), Some(setup_done), Some(refreshed)) = (detail, started, setup_done, refreshed) {
+            t.preparation(started, setup_done, refreshed, (prepared, relay_waited()));
+        }
         SUBMISSION_US[0].fetch_add(prep.preparing_us(prepared), Ordering::Relaxed);
         if late {
             crate::submitzones::to(crate::submitzones::Place::Execute);
@@ -25557,6 +25577,9 @@ impl Host {
                 self.behind_frame_generation(queue, runs);
                 self.send_groups(&mut submitted, queue, &lists, first, &ends, &scopes)
             });
+            if let Some(t) = detail {
+                t.sent(prepared.elapsed());
+            }
             crate::submitzones::to(crate::submitzones::Place::After);
             let (marks, fence) = match signalled {
                 Ok(sent) => sent,
@@ -25758,6 +25781,9 @@ impl Host {
         FINISHED.store(this_submission, Ordering::SeqCst);
         let gpu = prepared.elapsed();
         SUBMISSION_US[1].fetch_add(gpu.as_micros() as u64, Ordering::Relaxed);
+        if let Some(t) = detail {
+            t.synchronous(gpu.as_micros() as u64);
+        }
         #[cfg(feature = "diagnostics")]
         crate::copystat::card_waited(gpu.as_micros() as u64, || {
             let pipelines: std::collections::BTreeSet<String> = runs
@@ -31586,6 +31612,25 @@ impl Meter {
             self.intervals.push(us);
             crate::laps::note(us, now);
             crate::watch::note_frame_us(u64::from(us));
+            if us > crate::laps::STUTTER_US
+                && let Some(t) = hitch_detail::enabled()
+            {
+                let sample = t.take();
+                let [lock, setup, refresh, send, queue] = sample.phases;
+                tracing::warn!(
+                    frame_ms = format_args!("{:.1}", f64::from(us) / 1e3),
+                    submit_lock_ms = format_args!("{lock:.2}"),
+                    prep_setup_ms = format_args!("{setup:.2}"),
+                    prep_refresh_ms = format_args!("{refresh:.2}"),
+                    prep_send_ms = format_args!("{send:.2}"),
+                    async_submit_ms = format_args!("{queue:.2}"),
+                    sync_submit_ms = format_args!("{:.2}", sample.synchronous_ms),
+                    relay_wait_ms = format_args!("{:.2}", sample.relay_ms),
+                    top_relay_reason = sample.largest_reason,
+                    top_relay_ms = format_args!("{:.2}", sample.largest_ms),
+                    "submission detail for long frame"
+                );
+            }
         }
         #[cfg(feature = "diagnostics")]
         tracing::trace!(target: "larp_gpu::frame", token = crate::frame::current(), "present: counted");
