@@ -694,7 +694,15 @@ const RUNTIME_ONLY: &[&str] = &[
     "LARP_DS_TRIGGER_STRENGTH",
     "LARP_DS_LIGHTBAR",
     "LARP_DS_HAPTICS",
+    // Pad mode selection (`gameinput`): no pipeline description follows from
+    // it, so changing it keeps the warm manifest. Adapted from VODKA
+    // `d00d4e7b46` (GPL-3.0-or-later).
+    "LARP_DUALSENSE",
     "LARP_HAPTICS_GAIN_DB",
+    // SDK folder name upstream reads for DLSS INT8 weights; no reader in
+    // this tree yet, listed so a launch script that sets it keeps the warm
+    // manifest. Adapted from VODKA `d00d4e7b46` (GPL-3.0-or-later).
+    "LARP_DLSS_INT8_DIR",
     // The model DLSS asks of NGX (`dlss`), another start option of the menu:
     // it reaches NGX's own feature only, no pipeline of the title.
     "LARP_DLSS_PRESET",
@@ -1926,6 +1934,9 @@ mod tests {
             ("LARP_INDIRECT_PARTS", "4"),
             ("LARP_INDIRECT_PARTS", "6"),
             ("LARP_DSP_REVERB", "0"),
+            ("LARP_DUALSENSE", "1"),
+            ("LARP_DUALSENSE", "0"),
+            ("LARP_DLSS_INT8_DIR", "C:/dlss-int8"),
             ("LARP_SUBRENDER_WORKERS", "6"),
             ("LARP_DSTORAGE_WORKERS", "4"),
             ("LARP_DSTORAGE_BARRIER_PRIO", "1"),
@@ -2611,7 +2622,7 @@ mod tests {
         assert!(!affects_blobs(OsStr::new("LARP_WRITE_DEST_CHECK")));
         assert!(RUNTIME_ONLY.contains(&"LARP_ALLOW_TAA_OFF"));
         assert!(!affects_blobs(OsStr::new("LARP_ALLOW_TAA_OFF")));
-        for name in ["LARP_RT_SERIAL_BUILDS", "LARP_RT_BUILD_LOG", "LARP_FG_SPIN_US", "LARP_RESIDENCY_IDLE_LOW"] {
+        for name in ["LARP_RT_SERIAL_BUILDS", "LARP_RT_BUILD_LOG", "LARP_FG_SPIN_US", "LARP_RESIDENCY_IDLE_LOW", "LARP_DUALSENSE", "LARP_DLSS_INT8_DIR"] {
             assert!(RUNTIME_ONLY.contains(&name), "{name}");
             assert!(!affects_blobs(OsStr::new(name)), "{name}");
         }
