@@ -278,9 +278,9 @@ fn say(rva: usize, times: u64) {
     } else {
         "a script read through a null address and goes on with 0"
     };
-    tracing::warn!(
+    larp_core::deferred_log::log(format_args!(
         "empty reads: {what}, where the title would end at title+{rva:#x} ({times} so far, said at each doubling). If something in the mission does not go on, load the last save"
-    );
+    ));
 }
 
 impl Image {

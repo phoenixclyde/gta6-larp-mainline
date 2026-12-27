@@ -16,6 +16,7 @@
 pub mod agility;
 pub mod commit;
 pub mod config;
+pub mod deferred_log;
 pub mod i18n;
 pub mod logging;
 pub mod out;

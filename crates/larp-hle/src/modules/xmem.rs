@@ -1068,13 +1068,11 @@ pub fn alias_pool_pages(count: usize) {
         }
         let n = ALIAS_POOL_TOUCHED.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
         if n <= 8 || n.is_power_of_two() {
-            tracing::warn!(
-                n,
-                at = format_args!("{at:#x}"),
-                code = format_args!("{:#x}", r.ExceptionAddress as usize),
-                write = r.ExceptionInformation[0] == 1,
-                "alias pool: the title accessed its memory, the page committed"
-            );
+            larp_core::deferred_log::log(format_args!(
+                "alias pool: the title accessed its memory, the page committed (n={n}, at={at:#x}, code={:#x}, write={})",
+                r.ExceptionAddress as usize,
+                r.ExceptionInformation[0] == 1
+            ));
         }
         EXCEPTION_CONTINUE_EXECUTION
     }

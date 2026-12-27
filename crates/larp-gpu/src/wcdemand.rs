@@ -458,19 +458,17 @@ fn install() {
                 Err(std::sync::TryLockError::WouldBlock) => false,
             };
             if of_refused {
-                tracing::warn!(
-                    at = format_args!("{at:#x}"),
-                    code = format_args!("{:#x}", r.ExceptionAddress as usize),
-                    write = what == 1,
-                    "write-combined heap: a page of an uncommitted live allocation was committed on fault"
-                );
+                larp_core::deferred_log::log(format_args!(
+                    "write-combined heap: a page of an uncommitted live allocation was committed on fault (at={at:#x}, code={:#x}, write={})",
+                    r.ExceptionAddress as usize,
+                    what == 1
+                ));
             } else {
-                tracing::warn!(
-                    at = format_args!("{at:#x}"),
-                    code = format_args!("{:#x}", r.ExceptionAddress as usize),
-                    write = what == 1,
-                    "write-combined heap: an access outside a live allocation, its page committed"
-                );
+                larp_core::deferred_log::log(format_args!(
+                    "write-combined heap: an access outside a live allocation, its page committed (at={at:#x}, code={:#x}, write={})",
+                    r.ExceptionAddress as usize,
+                    what == 1
+                ));
             }
         }
         EXCEPTION_CONTINUE_EXECUTION

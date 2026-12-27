@@ -135,6 +135,7 @@ pub fn report_crashes() {
         EXCEPTION_CONTINUE_SEARCH
     }
     crate::console_insn::configure();
+    larp_core::deferred_log::install();
     first_chance_reporter::install();
     // SAFETY: registers handlers that only read the exception they are
     // given; the title's own filter, once it sets one, takes the place of

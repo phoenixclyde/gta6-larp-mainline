@@ -953,10 +953,9 @@ unsafe fn patch_wait(at: u64, op: Op) {
     }
     if WAIT_SITES.full() {
         if SITES_FULL.fetch_add(1, Relaxed) == 0 {
-            tracing::warn!(
-                at = format_args!("{at:#x}"),
-                "console instructions: all {SITES} wait sites are taken; waits at other sites are emulated at every execution"
-            );
+            larp_core::deferred_log::log(format_args!(
+                "console instructions: all {SITES} wait sites are taken; waits at other sites are emulated at every execution (at {at:#x})"
+            ));
         }
         return;
     }
