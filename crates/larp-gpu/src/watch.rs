@@ -1736,6 +1736,24 @@ fn spans() -> std::sync::MutexGuard<'static, Spans> {
     SPANS.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+/// [`spans`] for [`install_gap`]'s handler: `None` when another thread holds
+/// the lock past `limit` (the handler must not wait for ever, T-332).
+fn spans_in_handler_within(limit: std::time::Duration) -> Option<std::sync::MutexGuard<'static, Spans>> {
+    let started = std::time::Instant::now();
+    loop {
+        match SPANS.try_lock() {
+            Ok(s) => return Some(s),
+            Err(std::sync::TryLockError::Poisoned(e)) => return Some(e.into_inner()),
+            Err(std::sync::TryLockError::WouldBlock) => {
+                if started.elapsed() >= limit {
+                    return None;
+                }
+                std::thread::yield_now();
+            }
+        }
+    }
+}
+
 // Reads in place without the spans' lock (vodka#3431).
 const OWN_SLOTS: usize = 64;
 /// Reads a thread that found every slot taken makes before it scans again.
@@ -2086,7 +2104,20 @@ fn install_gap() {
         }
         let reading = READING.with(|r| r.get());
         let holds_guards = GUARDS_HOLDER.load(std::sync::atomic::Ordering::Acquire) == thread_tag();
-        let mut s = spans();
+        let mut s = match spans_in_handler_within(HANDLER_WAIT) {
+            Some(s) => s,
+            None => {
+                // Another thread held the spans past HANDLER_WAIT: the change
+                // list cannot be read here. Let the fault go on unless the
+                // page itself shows readable (or writable); like on_write
+                // after its wait (T-332).
+                return if accessible(at, what == WRITE) {
+                    EXCEPTION_CONTINUE_EXECUTION
+                } else {
+                    EXCEPTION_CONTINUE_SEARCH
+                };
+            }
+        };
         if gap_waits(&s.changes, at, reading, holds_guards) {
             let deadline = std::time::Instant::now() + HANDLER_WAIT;
             while gap_waits(&s.changes, at, reading, holds_guards) {
@@ -2823,6 +2854,31 @@ mod tests {
                 assert!(timed_out);
                 assert!(started.elapsed() >= std::time::Duration::from_millis(10));
                 assert_eq!(s.waiting, 0);
+            },
+        );
+    }
+
+    /// Another thread holding the spans past the handler's wait bound makes
+    /// the gap handler give up instead of waiting forever (T-332 residual).
+    #[test]
+    fn the_gap_handler_gives_up_on_spans_after_its_wait() {
+        crate::host::alone_in_process::alone(
+            module_path!(),
+            "the_gap_handler_gives_up_on_spans_after_its_wait",
+            &[],
+            || {
+                let (held_tx, held_rx) = std::sync::mpsc::channel();
+                let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+                let holder = std::thread::spawn(move || {
+                    let _held = spans();
+                    held_tx.send(()).unwrap();
+                    release_rx.recv().unwrap();
+                });
+                held_rx.recv().unwrap();
+                assert!(spans_in_handler_within(std::time::Duration::from_millis(10)).is_none());
+                release_tx.send(()).unwrap();
+                holder.join().unwrap();
+                assert!(spans_in_handler_within(std::time::Duration::from_millis(10)).is_some());
             },
         );
     }
