@@ -178,8 +178,9 @@ fn screenshots_folder() -> Option<std::path::PathBuf> {
 /// The next presented frame, saved in [`screenshots_folder`].
 // shortcut: the title is told yes before the file is written, and cannot
 // read the picture back (the screenshot streams are `missing`); needed if
-// the log names one of those slots. 8-bit frames only: with HDR on, the
-// layer warns and saves nothing.
+// the log names one of those slots. This tree's capture converts 10-bit HDR
+// frames to 8-bit sRGB too, so screenshots under HDR are saved; the result
+// still reports SDR (formats = 1).
 extern "system" fn take_screenshot(_: This, _user: *const c_void, result: *mut c_void) -> HRESULT {
     if result.is_null() {
         return super::xasync::E_INVALIDARG;
