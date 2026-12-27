@@ -180,11 +180,21 @@ impl QueueAccounting {
     }
 
     fn try_acquire_work(self: &Arc<Self>) -> Option<WorkGuard> {
+        #[cfg(test)]
+        let _wait = pool_bench_probe::lock_start();
         let mut term = lock(&self.term);
+        #[cfg(test)]
+        let _hold = pool_bench_probe::lock_acquired(_wait, pool_bench_probe::Kind::QueueAcquire);
         if term.terminated {
+            #[cfg(test)]
+            pool_bench_probe::end_hold(_hold);
+            drop(term);
             return None;
         }
         term.outstanding += 1;
+        #[cfg(test)]
+        pool_bench_probe::end_hold(_hold);
+        drop(term);
         Some(WorkGuard(Arc::clone(self)))
     }
 
@@ -235,22 +245,37 @@ struct WorkGuard(Arc<QueueAccounting>);
 impl Drop for WorkGuard {
     fn drop(&mut self) {
         let dispatch = {
+            #[cfg(test)]
+            let _wait = pool_bench_probe::lock_start();
+            #[cfg(test)]
+            let mut _hold = None;
             let mut term = lock(&self.0.term);
+            #[cfg(test)]
+            {
+                _hold = pool_bench_probe::lock_acquired(_wait, pool_bench_probe::Kind::QueueDrop);
+            }
             term.outstanding -= 1;
             // Both termination wait predicates are registered only after
             // XTaskQueueTerminate sets this flag under this same mutex. An
             // open queue needs neither a condvar wake nor callback dispatch.
             if !term.terminated {
+                #[cfg(test)]
+                pool_bench_probe::end_hold(_hold.take());
+                drop(term);
                 return;
             }
             // Reentrant termination may wait for a positive threshold, so
             // keep the wake on every decrement after termination begins.
             self.0.term_cv.notify_all();
-            if term.outstanding == 0 {
+            let out = if term.outstanding == 0 {
                 self.0.take_ready_termination_callbacks(&mut term)
             } else {
                 None
-            }
+            };
+            #[cfg(test)]
+            pool_bench_probe::end_hold(_hold.take());
+            drop(term);
+            out
         };
         if let Some((callbacks, guard)) = dispatch {
             QueueAccounting::spawn_termination_callbacks(callbacks, guard);
@@ -505,11 +530,21 @@ struct PoolState {
     workers: usize,
     // Includes threads started but not yet inside work().
     available: usize,
+    #[cfg(test)]
+    unentered: usize,
+    #[cfg(test)]
+    executing: usize,
+    #[cfg(test)]
+    peak_workers: usize,
+    #[cfg(test)]
+    peak_busy: usize,
 }
 
 struct Pool {
     state: Mutex<PoolState>,
     ready: Condvar,
+    #[cfg(test)]
+    idle_cv: Condvar,
 }
 
 static POOL: Pool = Pool::new();
@@ -521,8 +556,18 @@ impl Pool {
                 queue: VecDeque::new(),
                 workers: 0,
                 available: 0,
+                #[cfg(test)]
+                unentered: 0,
+                #[cfg(test)]
+                executing: 0,
+                #[cfg(test)]
+                peak_workers: 0,
+                #[cfg(test)]
+                peak_busy: 0,
             }),
             ready: Condvar::new(),
+            #[cfg(test)]
+            idle_cv: Condvar::new(),
         }
     }
 
@@ -537,11 +582,27 @@ impl Pool {
             .map(drop)
     }
 
-    fn start_worker(state: &mut PoolState, spawn: impl FnOnce() -> std::io::Result<()>) {
-        match spawn() {
+    fn start_worker(
+        state: &mut PoolState,
+        spawn: impl FnOnce() -> std::io::Result<()>,
+        #[cfg(test)] source: pool_bench_probe::SpawnSource,
+    ) {
+        #[cfg(test)]
+        let spawn_start = pool_bench_probe::lock_start();
+        let spawned = spawn();
+        #[cfg(test)]
+        if let Some(start) = spawn_start {
+            pool_bench_probe::record_spawn(source, start.elapsed().as_nanos().min(u128::from(u64::MAX)) as u64);
+        }
+        match spawned {
             Ok(()) => {
                 state.workers += 1;
                 state.available += 1;
+                #[cfg(test)]
+                {
+                    state.unentered += 1;
+                    state.peak_workers = state.peak_workers.max(state.workers);
+                }
             }
             Err(err) => {
                 static WARN: std::sync::Once = std::sync::Once::new();
@@ -555,7 +616,12 @@ impl Pool {
     fn ensure_worker(&'static self) -> Result<(), HRESULT> {
         let mut state = lock(&self.state);
         if state.workers == 0 {
-            Self::start_worker(&mut state, || self.spawn());
+            Self::start_worker(
+                &mut state,
+                || self.spawn(),
+                #[cfg(test)]
+                pool_bench_probe::SpawnSource::Other,
+            );
         }
         (state.workers != 0).then_some(()).ok_or(E_OUTOFMEMORY)
     }
@@ -569,8 +635,15 @@ impl Pool {
         work: PoolWork,
         spawn: impl FnOnce() -> std::io::Result<()>,
     ) -> Result<(), PoolWork> {
+        #[cfg(test)]
+        let _wait = pool_bench_probe::lock_start();
         let mut state = lock(&self.state);
+        #[cfg(test)]
+        let _hold = pool_bench_probe::lock_acquired(_wait, pool_bench_probe::Kind::PoolPush);
         if matches!(&work, PoolWork::Task(task) if task.is_canceled()) {
+            drop(state);
+            #[cfg(test)]
+            pool_bench_probe::end_hold(_hold);
             return Err(work);
         }
         // Publish the first worker and the work together. No producer can
@@ -578,13 +651,23 @@ impl Pool {
         // When all workers are busy, a callback may be waiting for this work.
         let can_grow = state.workers < MAX_WORKERS || state.available == 0;
         if state.queue.len() >= state.available && can_grow {
-            Self::start_worker(&mut state, spawn);
+            Self::start_worker(
+                &mut state,
+                spawn,
+                #[cfg(test)]
+                pool_bench_probe::SpawnSource::Push,
+            );
             if state.workers == 0 {
+                drop(state);
+                #[cfg(test)]
+                pool_bench_probe::end_hold(_hold);
                 return Err(work);
             }
         }
         state.queue.push_back(work);
         drop(state);
+        #[cfg(test)]
+        pool_bench_probe::end_hold(_hold);
         self.ready.notify_one();
         Ok(())
     }
@@ -652,8 +735,17 @@ impl Pool {
 
     fn worker_unwound(state: &mut PoolState, spawn: impl FnOnce() -> std::io::Result<()>) {
         state.workers -= 1;
+        #[cfg(test)]
+        {
+            state.executing = state.executing.saturating_sub(1);
+        }
         if state.available == 0 && !state.queue.is_empty() {
-            Self::start_worker(state, spawn);
+            Self::start_worker(
+                state,
+                spawn,
+                #[cfg(test)]
+                pool_bench_probe::SpawnSource::Other,
+            );
         }
     }
 
@@ -664,36 +756,102 @@ impl Pool {
                 if std::thread::panicking() {
                     let mut state = lock(&self.0.state);
                     Pool::worker_unwound(&mut state, || self.0.spawn());
+                    #[cfg(test)]
+                    if state.queue.is_empty()
+                        && state.executing == 0
+                        && state.unentered == 0
+                        && state.available == state.workers
+                    {
+                        self.0.idle_cv.notify_all();
+                    }
                 }
             }
         }
+        #[cfg(test)]
+        let initial_wait = pool_bench_probe::lock_start();
         let mut state = lock(&self.state);
+        #[cfg(test)]
+        let mut pop_hold = pool_bench_probe::lock_acquired(initial_wait, pool_bench_probe::Kind::PoolPop);
+        #[cfg(test)]
+        {
+            state.unentered = state.unentered.saturating_sub(1);
+        }
         loop {
             while state.queue.is_empty() {
+                // Exclude idle wait_timeout sleep from mutex hold time.
+                #[cfg(test)]
+                {
+                    pool_bench_probe::end_hold(pop_hold.take());
+                    if state.executing == 0
+                        && state.unentered == 0
+                        && state.available == state.workers
+                    {
+                        self.idle_cv.notify_all();
+                    }
+                }
                 let (guard, timeout) = self
                     .ready
                     .wait_timeout(state, IDLE_TIMEOUT)
                     .unwrap_or_else(|e| e.into_inner());
                 state = guard;
+                #[cfg(test)]
+                {
+                    pop_hold = pool_bench_probe::hold_start(pool_bench_probe::Kind::PoolPop);
+                }
                 if timeout.timed_out() && state.workers > 1 && state.queue.is_empty() {
                     state.workers -= 1;
                     state.available -= 1;
+                    #[cfg(test)]
+                    {
+                        pool_bench_probe::end_hold(pop_hold.take());
+                        if state.executing == 0
+                            && state.unentered == 0
+                            && state.available == state.workers
+                        {
+                            self.idle_cv.notify_all();
+                        }
+                    }
+                    drop(state);
                     return;
                 }
             }
             state.available -= 1;
             let item = state.queue.pop_front().expect("queue checked under lock");
+            #[cfg(test)]
+            {
+                state.executing += 1;
+                state.peak_busy = state.peak_busy.max(state.executing);
+            }
             // The last available worker may block on an already queued callback.
             // Allow overflow here too, without waiting for another submission.
             if state.available == 0 && !state.queue.is_empty() {
-                Self::start_worker(&mut state, || self.spawn());
+                Self::start_worker(
+                    &mut state,
+                    || self.spawn(),
+                    #[cfg(test)]
+                    pool_bench_probe::SpawnSource::Pop,
+                );
             }
+            #[cfg(test)]
+            pool_bench_probe::end_hold(pop_hold.take());
             drop(state);
             let busy = Busy(self);
             Self::run(item);
             drop(busy);
+            #[cfg(test)]
+            pool_bench_probe::maybe_run_before_release_hook();
+            #[cfg(test)]
+            let rel_wait = pool_bench_probe::lock_start();
             state = lock(&self.state);
+            #[cfg(test)]
+            let rel_hold = pool_bench_probe::lock_acquired(rel_wait, pool_bench_probe::Kind::PoolRelease);
             state.available += 1;
+            #[cfg(test)]
+            {
+                state.executing = state.executing.saturating_sub(1);
+                pool_bench_probe::end_hold(rel_hold);
+                pop_hold = pool_bench_probe::hold_start(pool_bench_probe::Kind::PoolPop);
+            }
         }
     }
 }
@@ -2416,6 +2574,10 @@ mod tests {
         let mut state = PoolState {
             workers: 2,
             available: 0,
+            unentered: 0,
+            executing: 0,
+            peak_workers: 2,
+            peak_busy: 0,
             queue: VecDeque::from([PoolWork::Monitors {
                 queue: Queue::new([Port::new(Mode::Manual), Port::new(Mode::Manual)]),
                 port: WORK,
@@ -4349,6 +4511,10 @@ mod tests {
             );
             let hr = XTaskQueueTerminate(ctx.other_q, true, std::ptr::null_mut(), None);
             *lock(&ctx.other_term_hr) = Some(hr);
+            // The delayed task runs on another worker, so the fourth event can
+            // come before this result: the test waits for both.
+            let _events = lock(&ctx.events);
+            ctx.done.notify_all();
         }
 
         extern "system" fn inner_immediate_cb(ctx: *mut c_void, canceled: bool) {
@@ -4405,7 +4571,9 @@ mod tests {
         let guard = lock(&ctx.events);
         let (guard, _) = ctx
             .done
-            .wait_timeout_while(guard, Duration::from_secs(30), |e| e.len() < 4)
+            .wait_timeout_while(guard, Duration::from_secs(30), |e| {
+                e.len() < 4 || lock(&ctx.other_term_hr).is_none()
+            })
             .unwrap_or_else(|e| e.into_inner());
         let events = guard.clone();
         drop(guard);
@@ -5120,3 +5288,273 @@ mod monitor_delivery_bench {
     }
 
 }
+
+#[cfg(test)]
+mod pool_bench_probe {
+    use std::cell::RefCell;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{Arc, Mutex};
+    use std::time::{Duration, Instant};
+
+    #[derive(Clone, Copy)]
+    pub(super) enum Kind {
+        PoolPush,
+        PoolPop,
+        PoolRelease,
+        QueueAcquire,
+        QueueDrop,
+    }
+
+    #[derive(Clone, Copy)]
+    pub(super) enum SpawnSource {
+        Push,
+        Pop,
+        Other,
+    }
+
+    #[derive(Default)]
+    pub(super) struct CounterPair {
+        inner: Mutex<(u64, u64)>,
+    }
+
+    impl CounterPair {
+        pub(super) fn add(&self, ns: u64) {
+            let mut pair = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            pair.0 += 1;
+            pair.1 += ns;
+        }
+
+        pub(super) fn add_with_pause(&self, ns: u64, pause: impl FnOnce()) {
+            let mut pair = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            pair.0 += 1;
+            pause();
+            pair.1 += ns;
+        }
+
+        pub(super) fn take(&self) -> (u64, u64) {
+            let mut pair = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            std::mem::take(&mut *pair)
+        }
+    }
+
+    #[derive(Default)]
+    struct LockSlot {
+        wait: CounterPair,
+        hold: CounterPair,
+    }
+
+    impl LockSlot {
+        fn add_wait(&self, ns: u64) {
+            self.wait.add(ns);
+        }
+
+        fn add_hold(&self, ns: u64) {
+            self.hold.add(ns);
+        }
+
+        fn take(&self) -> ((u64, u64), (u64, u64)) {
+            (self.wait.take(), self.hold.take())
+        }
+    }
+
+    #[derive(Default)]
+    struct ThreadStats {
+        pool_push: LockSlot,
+        pool_pop: LockSlot,
+        pool_release: LockSlot,
+        queue_acquire: LockSlot,
+        queue_drop: LockSlot,
+        spawn_push: CounterPair,
+        spawn_pop: CounterPair,
+        spawn_other: CounterPair,
+    }
+
+    impl ThreadStats {
+        fn slot(&self, kind: Kind) -> &LockSlot {
+            match kind {
+                Kind::PoolPush => &self.pool_push,
+                Kind::PoolPop => &self.pool_pop,
+                Kind::PoolRelease => &self.pool_release,
+                Kind::QueueAcquire => &self.queue_acquire,
+                Kind::QueueDrop => &self.queue_drop,
+            }
+        }
+    }
+
+    #[derive(Clone, Copy, Default)]
+    pub(super) struct LockTotals {
+        pub wait_count: u64,
+        pub wait_ns: u64,
+        pub hold_count: u64,
+        pub hold_ns: u64,
+    }
+
+    impl LockTotals {
+        fn add(&mut self, ((wc, w), (hc, h)): ((u64, u64), (u64, u64))) {
+            self.wait_count += wc;
+            self.wait_ns += w;
+            self.hold_count += hc;
+            self.hold_ns += h;
+        }
+    }
+
+    #[derive(Clone, Copy, Default)]
+    pub(super) struct RoundTotals {
+        pub pool_push: LockTotals,
+        pub pool_pop: LockTotals,
+        pub pool_release: LockTotals,
+        pub queue_acquire: LockTotals,
+        pub queue_drop: LockTotals,
+        pub spawn_push_count: u64,
+        pub spawn_push_ns: u64,
+        pub spawn_pop_count: u64,
+        pub spawn_pop_ns: u64,
+        pub spawn_other_count: u64,
+        pub spawn_other_ns: u64,
+        pub peak_workers: usize,
+        pub peak_busy: usize,
+    }
+
+    pub(super) struct Hold {
+        kind: Kind,
+        started: Instant,
+    }
+
+    static TRACE_ON: AtomicBool = AtomicBool::new(false);
+    static REGISTRY: Mutex<Vec<Arc<ThreadStats>>> = Mutex::new(Vec::new());
+
+    thread_local! {
+        static LOCAL: Arc<ThreadStats> = {
+            let stats = Arc::new(ThreadStats::default());
+            let mut reg = REGISTRY.lock().unwrap_or_else(|e| e.into_inner());
+            reg.push(Arc::clone(&stats));
+            stats
+        };
+        static RELEASE_HOOK: RefCell<Option<Box<dyn FnOnce()>>> = const { RefCell::new(None) };
+    }
+
+    fn with_local(f: impl FnOnce(&ThreadStats)) {
+        LOCAL.with(|s| f(s));
+    }
+
+    fn elapsed_u64(started: Instant) -> u64 {
+        started.elapsed().as_nanos().min(u128::from(u64::MAX)) as u64
+    }
+
+    pub(super) fn set_thread_before_release_hook(hook: Box<dyn FnOnce()>) {
+        RELEASE_HOOK.with(|slot| {
+            *slot.borrow_mut() = Some(hook);
+        });
+    }
+
+    pub(super) fn maybe_run_before_release_hook() {
+        let hook = RELEASE_HOOK.with(|slot| slot.borrow_mut().take());
+        if let Some(hook) = hook {
+            hook();
+        }
+    }
+
+    pub(super) fn set_enabled(on: bool) {
+        TRACE_ON.store(on, Ordering::Relaxed);
+    }
+
+    pub(super) fn lock_start() -> Option<Instant> {
+        TRACE_ON.load(Ordering::Relaxed).then(Instant::now)
+    }
+
+    pub(super) fn lock_acquired(started: Option<Instant>, kind: Kind) -> Option<Hold> {
+        let started = started?;
+        let now = Instant::now();
+        let wait_ns = now.saturating_duration_since(started).as_nanos().min(u128::from(u64::MAX)) as u64;
+        with_local(|s| s.slot(kind).add_wait(wait_ns));
+        Some(Hold { kind, started: now })
+    }
+
+    pub(super) fn hold_start(kind: Kind) -> Option<Hold> {
+        TRACE_ON
+            .load(Ordering::Relaxed)
+            .then(|| Hold { kind, started: Instant::now() })
+    }
+
+    pub(super) fn end_hold(hold: Option<Hold>) {
+        let Some(hold) = hold else { return };
+        let hold_ns = elapsed_u64(hold.started);
+        with_local(|s| s.slot(hold.kind).add_hold(hold_ns));
+    }
+
+    pub(super) fn record_spawn(source: SpawnSource, ns: u64) {
+        if !TRACE_ON.load(Ordering::Relaxed) {
+            return;
+        }
+        with_local(|s| match source {
+            SpawnSource::Push => s.spawn_push.add(ns),
+            SpawnSource::Pop => s.spawn_pop.add(ns),
+            SpawnSource::Other => s.spawn_other.add(ns),
+        });
+    }
+
+    /// Wait until every worker has finished post-callback `PoolRelease` and
+    /// `PoolPop` accounting and every spawned worker has entered `work()`.
+    pub(super) fn wait_pool_idle(pool: &super::Pool) {
+        let limit = Instant::now() + Duration::from_secs(60);
+        let mut state = super::lock(&pool.state);
+        while !(state.queue.is_empty()
+            && state.executing == 0
+            && state.unentered == 0
+            && state.available == state.workers)
+        {
+            let remaining = limit.saturating_duration_since(Instant::now());
+            assert!(
+                !remaining.is_zero(),
+                "pool did not settle idle: queue={} executing={} unentered={} available={} workers={}",
+                state.queue.len(),
+                state.executing,
+                state.unentered,
+                state.available,
+                state.workers
+            );
+            let (guard, _) = pool
+                .idle_cv
+                .wait_timeout(state, remaining)
+                .unwrap_or_else(|e| e.into_inner());
+            state = guard;
+        }
+    }
+
+    pub(super) fn begin_round(pool: &super::Pool) {
+        let _ = take_totals(pool);
+        let mut state = super::lock(&pool.state);
+        state.peak_workers = state.workers;
+        state.peak_busy = state.executing;
+    }
+
+    pub(super) fn take_totals(pool: &super::Pool) -> RoundTotals {
+        let mut out = RoundTotals::default();
+        let reg = REGISTRY.lock().unwrap_or_else(|e| e.into_inner());
+        for t in reg.iter() {
+            out.pool_push.add(t.pool_push.take());
+            out.pool_pop.add(t.pool_pop.take());
+            out.pool_release.add(t.pool_release.take());
+            out.queue_acquire.add(t.queue_acquire.take());
+            out.queue_drop.add(t.queue_drop.take());
+            let (c, ns) = t.spawn_push.take();
+            out.spawn_push_count += c;
+            out.spawn_push_ns += ns;
+            let (c, ns) = t.spawn_pop.take();
+            out.spawn_pop_count += c;
+            out.spawn_pop_ns += ns;
+            let (c, ns) = t.spawn_other.take();
+            out.spawn_other_count += c;
+            out.spawn_other_ns += ns;
+        }
+        drop(reg);
+        let state = super::lock(&pool.state);
+        out.peak_workers = state.peak_workers;
+        out.peak_busy = state.peak_busy;
+        out
+    }
+}
+
+#[cfg(test)]
+#[path = "xtaskqueue_pool_bench.rs"]
+mod pool_contention_bench;

@@ -144,6 +144,43 @@ class HostmemAccountTests(unittest.TestCase):
         self.assertEqual(sparse["status"], "incomplete")
         self.assertEqual(sparse["invalid_records"], 0)
 
+    def test_invalid_future_record_does_not_drop_later_valid_samples(self):
+        bad_variants = (
+            ("invalid_schema", record(100, raw='{"schema":"wrong"}')),
+            ("truncated", record(100)[:-1]),
+            ("oversize", record(100)[:1] + ["  " + "9" * fr._HOSTMEM_MAX_RECORD]),
+        )
+        for kind, bad in bad_variants:
+            with self.subTest(kind=kind):
+                lines = (record(0, payload(0)) + record(20, payload(1)) + bad
+                         + record(40, payload(2)) + record(60, payload(3)) + record(80, payload(4)))
+                result = collect(lines)
+                self.assertEqual(result["status"], "incomplete")
+                self.assertEqual(result["invalid_records"], 1)
+                self.assertEqual(result["selected_sample_count"], 5)
+                self.assertEqual([x["utc"] for x in result["samples"]],
+                                 [stamp(t) for t in (0, 20, 40, 60, 80)])
+                self.assertEqual([x["account"] for x in result["samples"]],
+                                 [payload(i) for i in range(5)])
+
+    def test_invalid_record_does_not_drop_valid_sample_in_same_second(self):
+        bad_variants = (
+            ("invalid_schema", record(30, raw='{"schema":"wrong"}')),
+            ("truncated", record(30)[:-1]),
+            ("oversize", record(30)[:1] + ["  " + "9" * fr._HOSTMEM_MAX_RECORD]),
+        )
+        for kind, bad in bad_variants:
+            with self.subTest(kind=kind):
+                lines = record(0, payload(0)) + bad + record(30, payload(1)) + record(60, payload(2))
+                result = collect(lines)
+                self.assertEqual(result["status"], "incomplete")
+                self.assertEqual(result["invalid_records"], 1)
+                self.assertEqual(result["selected_sample_count"], 3)
+                self.assertEqual([x["utc"] for x in result["samples"]],
+                                 [stamp(t) for t in (0, 30, 60)])
+                self.assertEqual([x["account"] for x in result["samples"]],
+                                 [payload(0), payload(1), payload(2)])
+
     def test_seventh_digit_boundary_and_unbound_marker(self):
         result = collect(record(0) + record(30), end=30, start_tick=1, end_tick=1)
         self.assertEqual([x["utc"] for x in result["samples"]], [stamp(30)])

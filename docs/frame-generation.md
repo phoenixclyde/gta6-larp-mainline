@@ -1,6 +1,6 @@
 # Frame generation: what larp does itself, and the OptiScaler + MFG Unlocker setup
 
-larp generates frames itself (F10 → **Frame generation** and **Frame generator**). This page says what works on which card, and how to add **OptiScaler** and **MFG Unlocker** yourself for 2x–6x on RTX 20/30 cards.
+larp generates frames itself (F10 → **Frame generation** and **Frame generation method**). This page says what works on which card, and how to add **OptiScaler** and **MFG Unlocker** yourself for 2x–6x on RTX 20/30 cards.
 
 The OptiScaler + MFG Unlocker method for larp was worked out and tested by **maraciuca** and **ProcyonVan** (Fluxer thread *Frame Generation Method | MFG Unlocker & Optiscaler*, pack: [chelugrasu/larpcity_mfg](https://github.com/chelugrasu/larpcity_mfg)). Thank you both.
 
@@ -11,7 +11,7 @@ From v1.4-rc.2 the Windows NVIDIA package includes NVIDIA Streamline in `Larp\bi
 | Card | Frame generator | Multiplier |
 |---|---|---|
 | RTX 50 | DLSS | 2x–6x |
-| RTX 40 | DLSS | 2x; 3x–6x with F10 → Frames → **MFG Unlocker** on (under *Compatibility mods*) (built in, no extra file; needs DLSS-G 310.1 or newer) |
+| RTX 40 | DLSS | 2x; 3x–6x with F10 → Frames → **Multi frame generation unlock** on (under *Compatibility mods*) (built in, no extra file; needs DLSS-G 310.1 or newer) |
 | RTX 20/30, GTX | FSR, or MVFG | FSR 2x; MVFG up to 6x |
 | AMD, Intel | FSR, or MVFG | FSR 2x; MVFG up to 6x |
 
@@ -57,13 +57,13 @@ Start at 2x. Leave `[DLSS] RenderPresetOverride` at `auto` (see *Known issues*).
 
 ### In the game
 
-1. F10: **Upscaler** DLSS, **Frame generator** DLSS, **Frame generation** 2x, Reflex on.
+1. F10: **Upscaler** DLSS, **Frame generation method** DLSS, **Frame generation** 2x, Reflex on.
 2. Load a save. On the main menu and loading screens no frames are generated.
 3. Insert opens OptiScaler's menu (the unlocker's panel is in it). The multiplier is OptiScaler's and the unlocker's to set: `InterpolationCount`, their menu, or with the unlocker's "follow" mode larp's F10 multiplier.
 
 From v1.4-rc.1 on, larp finds the two tools by their version resource at start and does the rest itself:
 
-- MFG Unlocker in `bin\` (as `winmm.dll`), `bin\mfg\` or `Larp\mfg\` is used without turning on **MFG Unlocker** in F10, and F10 then offers up to 6x.
+- MFG Unlocker in `bin\` (as `winmm.dll`), `bin\mfg\` or `Larp\mfg\` is used without turning on **Multi frame generation unlock** in F10, and F10 then offers up to 6x.
 - With OptiScaler answering for DLSS-G (`FGInput=dlssg` or `nukems`, `Enabled=true`), the Streamline backend is picked. `play.log` says `frame generation: Streamline backend picked for OptiScaler`, and names any Streamline file that is missing.
 - The F10 frame generation status says whose frames they are.
 

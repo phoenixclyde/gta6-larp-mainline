@@ -1,16 +1,21 @@
-//! The small performance panel, painted: the frame thread only records frame times ([`frame`]); a
-//! shared overlay worker paints the latest sample (GDI, Windows' own fonts) into a picture the
-//! overlay blends over the output. The drawing is the author's own, ported from his panels for
-//! VIctory and Darner (`painted/*`).
+//! The small and the medium performance panel, painted: the frame thread only records frame times
+//! ([`frame`]); a shared overlay worker paints the latest sample (GDI, Windows' own fonts) into a
+//! picture the overlay blends over the output. The drawing of the small one is the author's own,
+//! ported from his panels for VIctory and Darner (`painted/*`); the medium one, a card
+//! (`painted/panel.rs`), is drawn on the same canvas.
 
 mod canvas;
+mod figures;
 mod paint;
+mod panel;
+mod shapes;
 mod small;
 
 use std::collections::VecDeque;
 use std::sync::Mutex;
 use std::time::Instant;
 
+use figures::{Figures, Past};
 use paint::Snapshot;
 
 /// What the 1 % low is of.
@@ -26,8 +31,11 @@ struct Recorder {
     start: Instant,
     /// The last minute's counted frames: when each ended (ms since `start`) and its time.
     minute: VecDeque<(f64, f32)>,
-    /// The presents' count and the time at the last paint, and the title's frames since.
+    /// The presents' count and the time at the small panel's last paint, and the title's frames
+    /// since.
     counts: (super::perf::PresentCount, f64, u32),
+    /// The medium panel's, while it is the one that shows.
+    past: Option<Past>,
     last_paint: Option<Instant>,
     /// When the last frame was noted.
     last_frame: Option<Instant>,
@@ -39,6 +47,7 @@ impl Recorder {
             start: Instant::now(),
             minute: VecDeque::with_capacity(super::perf::MINUTE_SAMPLES),
             counts: (presents, 0.0, 0),
+            past: None,
             last_paint: None,
             last_frame: None,
         }
@@ -47,12 +56,13 @@ impl Recorder {
 
 static RECORDER: Mutex<Option<Recorder>> = Mutex::new(None);
 
-/// One of the title's frames reached the host's present, while the small panel shows.
+/// One of the title's frames reached the host's present, while a painted panel shows.
 pub(super) fn frame(presents: super::perf::PresentCount) {
     let mut held = RECORDER.lock().unwrap_or_else(|e| e.into_inner());
     // The size is read again under the lock that hiding the panel takes: a present that read it
     // before F9 turned the panel off must not make a record anew.
-    if super::perf::size() != super::perf::Size::Small {
+    let size = super::perf::size();
+    if !painted(size) {
         return;
     }
     let r = held.get_or_insert_with(|| Recorder::new(presents));
@@ -70,22 +80,43 @@ pub(super) fn frame(presents: super::perf::PresentCount) {
             r.minute.pop_front();
         }
     }
+    if size == super::perf::Size::Medium {
+        match &mut r.past {
+            Some(past) => past.frame(),
+            none => *none = Some(Past::new(now, presents)),
+        }
+    }
     // (Not at the first frames: a rate over a few milliseconds is not one.)
-    if !super::perf::refresh_due(r.last_paint, at) || now - r.counts.1 < MIN_RATE_MS {
+    let looked = r.past.as_ref().map_or(r.counts.1, Past::looked);
+    if !super::perf::refresh_due(r.last_paint, at) || now - looked < MIN_RATE_MS {
         return;
     }
     r.last_paint = Some(at);
-    let snapshot = r.snapshot(now, presents);
-    super::put_content(super::Place::Corner, super::Content::Small(Small(snapshot)));
+    let content = match &mut r.past {
+        Some(past) => super::Content::Medium(Medium(past.figures(now, presents, &r.minute))),
+        None => super::Content::Small(Small(r.snapshot(now, presents))),
+    };
+    super::put_content(super::Place::Corner, content);
 }
 
-/// F9 or the menu changed the panel's size to `size`: the record goes with the panel.
+/// Whether the panel of this size is one of those painted here.
+fn painted(size: super::perf::Size) -> bool {
+    matches!(size, super::perf::Size::Small | super::perf::Size::Medium)
+}
+
+/// F9 or the menu changed the panel's size to `size`: the record goes with the panel, and stays
+/// from one painted panel to the other.
 pub(super) fn sized(size: super::perf::Size) {
+    super::steps::reset();
     // The sampler lock precedes RECORDER, then the visibility lock. Drop the
     // old panel on every mode change, even before the first new sample.
     let mut held = RECORDER.lock().unwrap_or_else(|e| e.into_inner());
-    if size != super::perf::Size::Small {
+    if !painted(size) {
         *held = None;
+    }
+    if let Some(r) = held.as_mut() {
+        // The next panel's own from the next frame on, and painted without waiting for its turn.
+        (r.past, r.last_paint) = (None, None);
     }
     super::hide_corner();
 }
@@ -129,6 +160,20 @@ impl Small {
             0.9 * super::panels::opacity(),
             super::panels::background(),
         );
+        (canvas.w, canvas.h, canvas.into_pixels())
+    }
+}
+
+/// The medium panel's figures, and its painting on the worker.
+pub(super) struct Medium(Figures);
+
+impl Medium {
+    pub(super) fn paint(&self, height: u32, scale: f32) -> (u32, u32, Vec<[u8; 4]>) {
+        // (The card's memory is asked for here: the query is the system's, not for the frame
+        // thread.)
+        let memory = crate::host::host().and_then(|h| h.video_memory_groups()).map(|[own, _]| (own[1], own[0]));
+        let mut canvas = panel::paint(&self.0, memory, &panel::Look::chosen(), height, scale);
+        shade_straight(&mut canvas.px, canvas.w, 0.0, [[0.0; 3]; 4]);
         (canvas.w, canvas.h, canvas.into_pixels())
     }
 }
@@ -410,6 +455,7 @@ mod tests {
             start: Instant::now(),
             minute: (0..frames).map(|i| (i as f64, 10.0)).collect(),
             counts: (super::super::perf::PresentCount::Layer(0), 0.0, 0),
+            past: None,
             last_paint: None,
             last_frame: None,
         }

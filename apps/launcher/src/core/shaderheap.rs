@@ -11,7 +11,7 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 /// Loading the driver's profiles takes a second or so.
-const LONGEST: Duration = Duration::from_secs(20);
+pub(crate) const LONGEST: Duration = Duration::from_secs(20);
 
 /// The driver's profile that applies to larp.exe.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -95,8 +95,30 @@ pub fn command(exe: &Path, mb: u32) -> String {
     format!("& '{path}' nv-profile --mb {mb}")
 }
 
-/// Asks the driver through `exe`, without a window.
-pub fn read(exe: &Path) -> Result<ShaderHeap, String> {
+/// How much of the shaders it made for games the driver keeps on the drive.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CacheLimit {
+    /// Nothing is set, so it is the driver's own limit.
+    Driver,
+    /// MiB; 0 is switched off.
+    Mb(u32),
+    Unlimited,
+}
+
+/// Asks the driver through `exe`, without a window: the shader heap, and the limit of the
+/// driver's shader cache when it is said.
+pub fn read(exe: &Path) -> (Result<ShaderHeap, String>, Option<CacheLimit>) {
+    match ask(exe) {
+        Err(why) => (Err(why), None),
+        Ok((out, err)) => (
+            parse(&out, &err).ok_or_else(|| "The NVIDIA driver gave larp.exe no answer.".to_owned()),
+            cache_limit(&out),
+        ),
+    }
+}
+
+/// What `larp.exe nv-profile` printed, and what it printed as errors.
+fn ask(exe: &Path) -> Result<(String, String), String> {
     let mut cmd = Command::new(exe);
     cmd.arg("nv-profile")
         .stdin(Stdio::null())
@@ -121,8 +143,7 @@ pub fn read(exe: &Path) -> Result<ShaderHeap, String> {
         std::thread::sleep(Duration::from_millis(50));
     }
     let text = |pipe: JoinHandle<String>| pipe.join().unwrap_or_default();
-    parse(&text(out), &text(err))
-        .ok_or_else(|| "The NVIDIA driver gave larp.exe no answer.".to_owned())
+    Ok((text(out), text(err)))
 }
 
 /// Reads `pipe` to its end on a thread of its own: a full one would hold larp.exe back.
@@ -162,6 +183,34 @@ fn parse(out: &str, err: &str) -> Option<ShaderHeap> {
         _ => Profile::Larp,
     };
     Some(ShaderHeap { mb, profile })
+}
+
+/// The limit of the driver's shader cache for larp.exe: its own profile's, or else the
+/// one for all programs (`report_heap` and `report_global_dxcache` in
+/// `apps/larp/src/nvprofile.rs`).
+fn cache_limit(out: &str) -> Option<CacheLimit> {
+    let read = |text: &str| {
+        if text.starts_with("not set") {
+            Some(CacheLimit::Driver)
+        } else if text.starts_with("Unlimited") {
+            Some(CacheLimit::Unlimited)
+        } else if text.starts_with("Disabled") {
+            Some(CacheLimit::Mb(0))
+        } else {
+            text.split_once(" MiB (0x")?.0.parse().ok().map(CacheLimit::Mb)
+        }
+    };
+    let own = out
+        .lines()
+        .find_map(|l| l.split_once(", dxcache cap "))
+        .map(|(_, text)| read(text));
+    match own {
+        Some(Some(CacheLimit::Driver)) | None => out
+            .lines()
+            .find_map(|l| l.strip_prefix("global NVIDIA shader disk cache: cap "))
+            .and_then(read),
+        Some(own) => own,
+    }
 }
 
 #[cfg(test)]
@@ -217,6 +266,33 @@ mod tests {
         );
         assert_eq!(parse(GLOBAL, ""), None);
         assert_eq!(parse("", "Error: nvapi64.dll was not found"), None);
+    }
+
+    /// The lines are those of `report_heap` and `report_global_dxcache`.
+    #[test]
+    fn the_limit_of_the_shader_cache_is_larps_own_or_the_one_for_all() {
+        let global = |cap: &str| format!("global NVIDIA shader disk cache: cap {cap}\r\n");
+        let own = |cap: &str| {
+            format!(
+                "larp.exe: profile \"Larp (shader heap)\", matched application \"larp.exe\" (lookup \"larp.exe\"), shader heap 1024 MiB (0x40000000), dxcache dir not set (driver default), dxcache cap {cap}\r\n"
+            )
+        };
+        let inherits = own("not set (inherits global/driver default)");
+        for (text, want) in [
+            (format!("{GLOBAL}{inherits}"), Some(CacheLimit::Driver)),
+            (global("5120 MiB (0x00001400)") + &inherits, Some(CacheLimit::Mb(5120))),
+            (global("Unlimited (0xFFFFFFFF), dir \"C:\\Cache\"") + &inherits, Some(CacheLimit::Unlimited)),
+            (global("Disabled (0 MiB)") + &inherits, Some(CacheLimit::Mb(0))),
+            // LARP's own profile goes before the one for all programs.
+            (global("5120 MiB (0x00001400)") + &own("16384 MiB (0x00004000)"), Some(CacheLimit::Mb(16_384))),
+            (global("5120 MiB (0x00001400)") + "larp.exe: in no profile", Some(CacheLimit::Mb(5120))),
+            // Neither said, or not in words known here.
+            ("global NVIDIA shader disk cache: could not be read (0x5)\r\n".to_owned() + &inherits, None),
+            (global("5120 MiB (0x00001400)") + &own("some new words"), None),
+            (String::new(), None),
+        ] {
+            assert_eq!(cache_limit(&text), want, "{text}");
+        }
     }
 
     #[test]

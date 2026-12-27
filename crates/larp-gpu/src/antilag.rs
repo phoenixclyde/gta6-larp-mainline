@@ -401,7 +401,10 @@ pub fn tick_start() {
     let Some(api) = api(run) else {
         return;
     };
+    // (The driver holds the tick back in it.)
+    let waited = crate::overlay::waits::wait();
     let hr = update_tick(wanted, run, &GIVEN, &ASKED, &REFUSAL, |data| api.update(data));
+    drop(waited);
     if hr != S_OK {
         static SAID: std::sync::Once = std::sync::Once::new();
         SAID.call_once(|| tracing::warn!(?hr, run, "Anti-Lag 2: the driver refused a tick's update (said once)"));

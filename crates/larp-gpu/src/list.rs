@@ -228,6 +228,87 @@ fn give_back_cancelled(
     }
 }
 
+/// The places of `list` in the order of lists (`crate::descriptor::stage`; 0:
+/// none), with `written`, that of the calls written down for it.
+fn places(list: &List, written: u64) -> smallvec::SmallVec<[u64; 4]> {
+    let mut places = smallvec::smallvec![written, list.state.with(|state| state.order_place())];
+    places.extend(list.earlier.iter().map(|part| &part.host).chain(&list.host).map(crate::host::HostList::order_place));
+    places
+}
+
+/// The title closed the list, and all its calls are made on `this`, a list of
+/// ours: from now on its places may be given up (`crate::descriptor::stage`).
+/// Not where others go by what any part of it was recorded to do
+/// ([`crate::host::HostList::rely`]): none of its places is given up then, so
+/// the list runs if the title submits it, however late. Whether it has a place
+/// that may be given up.
+///
+/// Said here and no earlier: no place of an open list calls are made on is
+/// given up, and one whose calls are only written down takes a new place before
+/// the first of them is made (`thin`).
+pub(super) fn all_made(this: This, written: u64) -> bool {
+    if this.is_null() {
+        return false;
+    }
+    // SAFETY: one of our lists, closed: nothing records into it.
+    let list = unsafe { &*this.cast::<List>() };
+    let kept = list.earlier.iter().map(|part| &part.host).chain(&list.host).any(crate::host::HostList::relied_on);
+    let places = places(list, written);
+    crate::descriptor::stage::closed(&places, kept);
+    !kept && places.iter().any(|&serial| serial != 0)
+}
+
+/// Whether `this`, a list of ours whose submission begins, may run as it was
+/// recorded: none of its places was given up. From here on none is.
+#[must_use]
+pub(super) fn may_run(this: This, written: u64) -> bool {
+    // SAFETY: one of our lists, closed and submitted: nothing records into it.
+    this.is_null() || crate::descriptor::stage::sent(&places(unsafe { &*this.cast::<List>() }, written))
+}
+
+/// A submission of `lists` begins, recorded by the title's calls directly:
+/// those given up are left out of it.
+pub(crate) fn going(lists: &[This]) {
+    for &this in lists {
+        if !may_run(this, 0) {
+            leave_out(this);
+        }
+    }
+}
+
+/// `this` is submitted after it was given up, and its calls are not known any
+/// more. What it was recorded to do names memory that may be freed, so it is
+/// not run. The values it stores are stored and its waits for earlier work are
+/// made, as of a list submitted again, so nothing waits for it for ever.
+///
+/// Nothing the layer keeps says that it ran: a list that builds or copies ray
+/// tracing structures, stores a compacted size or runs an upscaler does not
+/// come here, as it is never given up ([`all_made`]). Later lists use what such
+/// a list leaves behind from its recording on. What the title itself expects
+/// of the list is missing all the same: what it drew, copied and computed, and
+/// the layouts its barriers leave textures in. So a list whose calls are
+/// written down is made again instead (`thin`), and only one recorded directly,
+/// or with a call made past the stream, is left out.
+pub(super) fn leave_out(this: This) {
+    static SAID: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    if SAID.fetch_add(1, std::sync::atomic::Ordering::Relaxed) < 8 {
+        tracing::warn!(
+            "lists: one the title kept closed until freed memory no longer waited for it is submitted after all; what it \
+             draws is left out this once, the values it stores are stored"
+        );
+    }
+    crate::dlssfg::discard_recording(this);
+    // SAFETY: the submission owns this closed list.
+    let list = unsafe { &mut *this.cast_mut().cast::<List>() };
+    list.state.get_mut().clear_for_recycle();
+    let mut evicted = crate::host::RecycledBindBuffers::default();
+    for host in list.earlier.iter().map(|part| &part.host).chain(&list.host) {
+        host.keep_writes_only(&mut evicted);
+    }
+    list.taken.store(true, std::sync::atomic::Ordering::Relaxed);
+    drop(evicted);
+}
+
 /// The parts of a recording that was cut and never submitted go.
 fn drop_parts(parts: &mut Vec<Part>) {
     if !parts.is_empty() && keep_command_memory() {
@@ -528,6 +609,9 @@ pub(crate) fn with_state_for_upscaler(this: This, f: impl FnOnce(&crate::host::H
         maybe_cut(thin::for_external(this), UPSCALER_UNITS);
     }
     with_work(this, |list, state| {
+        // An upscaler's feature is made on the list that first runs it and
+        // serves every later dispatch from then on: this list is not given up.
+        list.rely();
         f(list, state);
         crate::barriers::mark_dirty(list, crate::barriers::DIRTY_ALL);
     });
@@ -660,6 +744,9 @@ pub(crate) fn with_recording(this: This, units: u32, f: impl FnOnce(&crate::host
     // SAFETY: one of our lists, by its table.
     let list = unsafe { &*this.cast::<List>() };
     let host = host_list(this)?;
+    // Before anything of it is published: a structure stands in the map as built
+    // from its recording on, and later lists trace it. This list is not given up.
+    host.rely();
     host.leave_mesh();
     // Builds and copies of structures record barriers and work of their own:
     // behind what the title's barriers queued (`LARP_LAZY_BARRIERS`).
@@ -2122,6 +2209,12 @@ extern "system" fn close(this: This) -> HRESULT {
         close_part(host, unsafe { &(*this.cast::<List>()).state });
     }
     S_OK
+}
+/// [`close`] by the title of a list that records its calls directly.
+extern "system" fn title_close(this: This) -> HRESULT {
+    let closed = close(this);
+    all_made(this, 0);
+    closed
 }
 extern "system" fn reset(this: This, allocator: This, pipeline: This) -> HRESULT {
     if allocator.is_null() {
@@ -5566,7 +5659,7 @@ const METHODS: [(usize, *const ()); 55] = [
     (2, list_release as *const ()),
     (7, object::parent_device as *const ()),      // 0x38
     (8, list_type as *const ()),                  // 0x40
-    (9, close as *const ()),                      // 0x48
+    (9, title_close as *const ()),                // 0x48
     (10, reset as *const ()),                     // 0x50
     (12, state::draw as *const ()),               // 0x60 instanced
     (13, state::draw_indexed as *const ()),       // 0x68 indexed
@@ -6000,6 +6093,45 @@ mod pix_table_tests {
             false
         })
         .unwrap();
+        log.assert_no_failures();
+    }
+
+    /// Later lists go by what a ray tracing build, a structure's copy or an
+    /// upscaler leaves behind from its recording on: the list says so before any
+    /// of it is recorded (`crate::host::HostList::rely`), and is not given up
+    /// once it is closed.
+    #[test]
+    fn rt_work_marks_its_list_as_one_others_go_by() {
+        let (host, log) = mock_host_list();
+        let mut list = test_list(host);
+        let this: This = std::ptr::from_mut::<List>(&mut *list).cast();
+        assert!(!host_list(this).unwrap().relied_on());
+        let mut said = false;
+        with_recording(this, 1, |host| {
+            said = host.relied_on();
+            false
+        })
+        .unwrap();
+        assert!(said, "before anything of it is recorded");
+        assert!(host_list(this).unwrap().relied_on());
+        // Until the list is cleared for its next recording.
+        host_list(this).unwrap().release();
+        assert!(!host_list(this).unwrap().relied_on());
+        log.assert_no_failures();
+    }
+
+    /// An upscaler's feature is made on the list that first runs it, and every
+    /// later dispatch uses it: that list is one others go by as well.
+    #[test]
+    fn an_upscaler_marks_its_list_as_one_others_go_by() {
+        let (host, log) = mock_host_list();
+        let mut list = test_list(host);
+        let this: This = std::ptr::from_mut::<List>(&mut *list).cast();
+        assert!(!host_list(this).unwrap().relied_on());
+        let mut said = false;
+        with_state_for_upscaler(this, |host, _| said = host.relied_on());
+        assert!(said, "before anything of it is recorded");
+        assert!(host_list(this).unwrap().relied_on());
         log.assert_no_failures();
     }
 

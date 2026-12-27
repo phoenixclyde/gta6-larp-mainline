@@ -21,12 +21,15 @@ pub(crate) struct Canvas {
 }
 
 /// A text's face: Segoe UI, or Windows' own Bahnschrift, semibold and a little narrow (Segoe UI
-/// where Windows has not got it).
+/// where Windows has not got it); and the card's, Segoe UI's two heavy cuts, which Windows keeps
+/// under two names (`Plain` where it has not got them, as under Wine).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub(crate) enum Face {
     #[default]
     Plain,
     Names,
+    Semibold,
+    Bold,
 }
 
 impl Face {
@@ -35,7 +38,25 @@ impl Face {
         match self {
             Face::Plain => "Verdana",
             Face::Names => "Bahnschrift SemiBold Condensed",
+            Face::Semibold => "Segoe UI Semibold",
+            Face::Bold => "Segoe UI",
         }
+    }
+}
+
+/// How a text of the card is set ([`Canvas::line`]).
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Style {
+    pub face: Face,
+    pub size: f32,
+    pub color: [u8; 3],
+    /// How dark a rim it has, 0 to 1: for a text with little or no ground under it.
+    pub rim: f32,
+}
+
+impl Style {
+    fn weight(self) -> i32 {
+        if self.face == Face::Bold { 700 } else { 600 }
     }
 }
 
@@ -50,6 +71,17 @@ struct TextStyle {
 #[derive(Clone, Copy, PartialEq)]
 pub(crate) enum Align {
     Left,
+    Right,
+}
+
+/// A text drawn: its size with a little room, where its letters stand (from the top), how far it
+/// reaches, and its coverage, one byte a pixel.
+struct Drawn {
+    w: u32,
+    h: u32,
+    base: f32,
+    reach: f32,
+    mask: Vec<u8>,
 }
 
 impl Canvas {
@@ -93,7 +125,7 @@ impl Canvas {
     }
 
     /// `color` at `alpha` over what is there, at one pixel.
-    fn put(&mut self, x: i32, y: i32, [r, g, b]: [u8; 3], alpha: f32) {
+    pub(super) fn put(&mut self, x: i32, y: i32, [r, g, b]: [u8; 3], alpha: f32) {
         if x < 0 || y < 0 || x >= self.w as i32 || y >= self.h as i32 || alpha <= 0.0 {
             return;
         }
@@ -140,9 +172,10 @@ impl Canvas {
         }) else {
             return 0.0;
         };
-        let (w, h, mask) = (found.0, found.1, &found.2);
+        let (w, h, mask) = (found.w, found.h, &found.mask);
         let x0 = match align {
             Align::Left => x,
+            Align::Right => x - found.reach,
         }
         .round() as i32;
         // (Bahnschrift's letters sit higher in their cell: the same middle as Segoe UI's.)
@@ -183,6 +216,65 @@ impl Canvas {
         }
         w as f32
     }
+
+    /// `text` standing on the line `base`, from `x` on or ending there, in no more than `room`
+    /// pixels: a text too long for it (a translated label, a fallback font's wider letters) is
+    /// set smaller. Returns how far it reaches.
+    pub fn line(&mut self, (x, base): (f32, f32), room: f32, style: Style, align: Align, text: &str) -> f32 {
+        let Some(found) = drawn(style, text).and_then(|own| {
+            if own.reach <= room {
+                return Some(own);
+            }
+            // (Whole pixels, rounded down: rounded up it would be too long again.)
+            let size = (style.size.round() * room.max(0.0) / own.reach).floor().max(1.0);
+            drawn(Style { size, ..style }, text)
+        }) else {
+            return 0.0;
+        };
+        let x0 = match align {
+            Align::Left => x,
+            Align::Right => x - found.reach,
+        }
+        .round() as i32;
+        let y0 = (base - found.base).round() as i32;
+        let off = (style.size / 14.0).round().max(1.0) as i32;
+        let rim = [(off, off), (off, -off), (-off, off), (-off, -off)].map(|(dx, dy)| (dx, dy, [0u8; 3], 0.5 * style.rim));
+        for (dx, dy, color, alpha) in rim.into_iter().chain([(0, 0, style.color, 1.0)]) {
+            if alpha <= 0.0 {
+                continue;
+            }
+            for (i, &m) in found.mask.iter().enumerate().filter(|(_, m)| **m > 0) {
+                let (xx, yy) = (i as i32 % found.w as i32, i as i32 / found.w as i32);
+                self.put(x0 + xx + dx, y0 + yy + dy, color, alpha * f32::from(m) / 255.0);
+            }
+        }
+        found.reach
+    }
+}
+
+/// This thread's GDI as one without Segoe UI (Wine's).
+#[cfg(test)]
+pub(super) fn without_segoe() {
+    GDI.with(|g| {
+        let mut g = g.borrow_mut();
+        let found = &mut g.get_or_insert_with(Gdi::new).found;
+        found.extend([(Face::Semibold, false), (Face::Bold, false)]);
+    });
+}
+
+/// How far `text` reaches in `style`.
+pub(super) fn reach(style: Style, text: &str) -> f32 {
+    drawn(style, text).map_or(0.0, |found| found.reach)
+}
+
+/// `text` in `style`, by this thread's GDI.
+fn drawn(style: Style, text: &str) -> Option<std::rc::Rc<Drawn>> {
+    GDI.with(|g| {
+        let mut g = g.borrow_mut();
+        let g = g.get_or_insert_with(Gdi::new);
+        g.choose(style.face);
+        g.cached(style.size, style.weight(), text)
+    })
 }
 
 /// Whether this thread's GDI draws `face` in one of Bahnschrift's.
@@ -225,7 +317,7 @@ struct Gdi {
     /// Texts drawn before (labels repeat every picture; numbers often do).
     cache: std::collections::HashMap<
         TextStyle,
-        std::collections::HashMap<String, std::rc::Rc<(u32, u32, Vec<u8>)>>,
+        std::collections::HashMap<String, std::rc::Rc<Drawn>>,
     >,
     cache_len: usize,
 }
@@ -374,7 +466,7 @@ impl Gdi {
         size: f32,
         weight: i32,
         text: &str,
-    ) -> Option<std::rc::Rc<(u32, u32, Vec<u8>)>> {
+    ) -> Option<std::rc::Rc<Drawn>> {
         let style = TextStyle {
             face: self.face,
             size: (size * 4.0).round() as u32,
@@ -397,8 +489,8 @@ impl Gdi {
         Some(made)
     }
 
-    /// The text's coverage, one byte a pixel: (width, height, mask).
-    fn draw(&mut self, size: f32, weight: i32, text: &str) -> Option<(u32, u32, Vec<u8>)> {
+    /// The text's coverage.
+    fn draw(&mut self, size: f32, weight: i32, text: &str) -> Option<Drawn> {
         use windows_sys::Win32::Graphics::Gdi::*;
         if self.dc.is_null() || self.bits.is_null() || text.is_empty() {
             return None;
@@ -407,11 +499,14 @@ impl Gdi {
         self.font(size.round() * times as f32, weight);
         let wide: Vec<u16> = text.encode_utf16().collect();
         let mut sz = windows_sys::Win32::Foundation::SIZE::default();
-        // SAFETY: our DC, its DIB's memory (bw x bh x 4 bytes), the string and its length.
+        // SAFETY: our DC, its DIB's memory (bw x bh x 4 bytes), the string and its length, and a
+        // structure the metrics are written to.
         unsafe {
             GetTextExtentPoint32W(self.dc, wide.as_ptr(), wide.len() as i32, &mut sz);
+            let mut metrics: TEXTMETRICW = std::mem::zeroed();
+            GetTextMetricsW(self.dc, &mut metrics);
             let places =
-                (self.face == Face::Plain && tabular(weight, &wide)).then(|| self.places(&wide));
+                (self.face != Face::Names && tabular(weight, &wide)).then(|| self.places(&wide));
             if let Some((_, total)) = &places {
                 sz.cx = *total as i32;
             }
@@ -451,7 +546,13 @@ impl Gdi {
                 .iter()
                 .map(|&v| ((v as f32 / whole).powf(0.8) * 255.0).round() as u8)
                 .collect();
-            Some((w, h, mask))
+            Some(Drawn {
+                w,
+                h,
+                base: metrics.tmAscent as f32 / times as f32,
+                reach: sz.cx as f32 / times as f32,
+                mask,
+            })
         }
     }
 }

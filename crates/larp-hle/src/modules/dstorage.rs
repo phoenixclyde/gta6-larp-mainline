@@ -38,6 +38,7 @@ mod destinations;
 mod file_io;
 mod io_tally;
 mod packed_reuse;
+mod past_cache;
 mod poll_wait;
 mod ready;
 mod stats;
@@ -307,7 +308,10 @@ struct File {
     file: std::fs::File,
     /// Independent worker handles on a drive known not to seek.
     /// No pool (and no pool lock) on seeking or unknown drives.
-    readers: Option<file_io::ReaderPool<std::fs::File>>,
+    readers: Option<file_io::ReaderPool<Reader>>,
+    /// The workers' handles read past Windows' file cache ([`past_cache`]).
+    /// Cleared for good once the host refuses such a handle or a read of it.
+    past_cache: AtomicBool,
     /// What the decoded-result store knows it by (`None`: its size and
     /// time could not be read; nothing of it is stored).
     id: Option<store::FileId>,
@@ -315,14 +319,26 @@ struct File {
     len: std::sync::OnceLock<u64>,
 }
 
+/// A worker's own handle on a file.
+struct Reader {
+    file: std::fs::File,
+    /// Opened past Windows' file cache: read with [`past_cache::read`] only.
+    past_cache: bool,
+}
+
 impl File {
     /// `seeks`: whether the drive under `file` pays for seeks (`None`: the
     /// host can't tell). Reads go side by side only where it's known not to.
     fn new(file: std::fs::File, seeks: Option<bool>, id: Option<store::FileId>) -> Self {
+        Self::with(file, seeks, id, past_cache::on())
+    }
+
+    fn with(file: std::fs::File, seeks: Option<bool>, id: Option<store::FileId>, past_cache: bool) -> Self {
         let len = file_io::cached_length(id.as_ref().map(store::FileId::size));
         File {
             file,
             readers: file_io::ReaderPool::for_drive(seeks),
+            past_cache: AtomicBool::new(past_cache),
             id,
             len,
         }
@@ -339,22 +355,67 @@ impl File {
 
     /// A handle of its own for one read: a returned one, else `file`
     /// reopened (`None` if the host refuses; read through `file` then).
-    fn reader(&self) -> Option<std::fs::File> {
-        self.readers.as_ref()?.take(|| {
-            use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
-            use windows_sys::Win32::Storage::FileSystem::{FILE_SHARE_READ, ReOpenFile};
-            const GENERIC_READ: u32 = 0x8000_0000;
-            // SAFETY: `file` is an open handle; the new one is ours alone.
-            let handle = unsafe { ReOpenFile(self.file.as_raw_handle(), GENERIC_READ, FILE_SHARE_READ, 0) };
-            if handle.is_null() || handle == INVALID_HANDLE_VALUE {
-                return Err(std::io::Error::last_os_error());
-            }
-            // SAFETY: a handle we just opened and nobody else owns.
-            Ok(unsafe { std::fs::File::from_raw_handle(handle) })
-        }, |error| tracing::debug!(%error, "dstorage: reopening a file failed"))
+    fn reader(&self) -> Option<Reader> {
+        use windows_sys::Win32::Storage::FileSystem::FILE_SHARE_READ;
+        self.reader_with(|flags| file_io::reopen(&self.file, FILE_SHARE_READ, flags))
     }
 
-    fn return_reader(&self, reader: std::fs::File) {
+    /// [`File::reader`], `reopen` for `file` with the `FILE_FLAG_*` given.
+    fn reader_with(&self, reopen: impl Fn(u32) -> std::io::Result<std::fs::File>) -> Option<Reader> {
+        let pool = self.readers.as_ref()?;
+        loop {
+            let reader = pool.take(|| self.open_reader(&reopen), |error| {
+                let for_good = past_cache::refused(&error);
+                tracing::debug!(%error, for_good, "dstorage: reopening a file failed");
+                for_good
+            })?;
+            // Left in the pool from before a read past the cache was refused:
+            // closed. `open_reader` makes no more of them then.
+            if !reader.past_cache || self.past_cache.load(Ordering::Relaxed) {
+                return Some(reader);
+            }
+        }
+    }
+
+    /// `file` reopened: past the cache, where that is wanted and the host
+    /// does it, else through it. A host short of resources for a moment is
+    /// asked again for the next reader.
+    fn open_reader(&self, reopen: impl Fn(u32) -> std::io::Result<std::fs::File>) -> std::io::Result<Reader> {
+        use windows_sys::Win32::Storage::FileSystem::FILE_FLAG_NO_BUFFERING;
+        if self.past_cache.load(Ordering::Relaxed) {
+            match reopen(FILE_FLAG_NO_BUFFERING) {
+                Ok(file) => return Ok(Reader { file, past_cache: true }),
+                Err(error) if past_cache::refused(&error) => self.stop_past_cache(&error),
+                Err(_) => {}
+            }
+        }
+        reopen(0).map(|file| Reader { file, past_cache: false })
+    }
+
+    /// The host does not read this file past its cache.
+    fn stop_past_cache(&self, error: &std::io::Error) {
+        if self.past_cache.swap(false, Ordering::Relaxed) {
+            tracing::info!(
+                %error,
+                file = ?self.id.as_ref().map(|id| file_name(id.path())),
+                "dstorage: a file could not be read past Windows' file cache; it is read through it from now on"
+            );
+        }
+    }
+
+    /// Whether a read of `len` bytes at `offset` that failed with `error` says
+    /// that the host does not read this file past its cache.
+    fn refuses_past_cache(&self, error: &std::io::Error, offset: u64, len: usize) -> bool {
+        past_cache::refused_read(error, offset, len, || self.len())
+    }
+
+    /// Kept for another read, unless it is of the other kind than the reads
+    /// want now: one opened through the cache in a bad moment is closed, so
+    /// that the next is opened past it.
+    fn return_reader(&self, reader: Reader) {
+        if reader.past_cache != self.past_cache.load(Ordering::Relaxed) {
+            return;
+        }
         // Only reader() can return an independent handle; the pool's
         // presence is immutable for this open even after a reopen failure.
         self.readers.as_ref().expect("a reopened reader has a pool").put(reader);
@@ -2029,50 +2090,20 @@ fn keep_first_inflate_error(
 /// cache; `None` for a memory source and on any failure.
 #[cold]
 fn read_uncached(request: &Request, size: usize) -> Option<Vec<u8>> {
-    use windows_sys::Win32::Storage::FileSystem::{FILE_FLAG_NO_BUFFERING, FILE_SHARE_READ, ReOpenFile};
-    const GENERIC_READ: u32 = 0x8000_0000;
-    /// Such a read starts, ends and lands on whole sectors, of 4 KiB at most.
-    const SECTOR: usize = 4096;
-    #[derive(Clone, Copy)]
-    #[repr(align(4096))]
-    struct Sector(#[allow(dead_code)] [u8; SECTOR]);
-
+    use windows_sys::Win32::Storage::FileSystem::{FILE_FLAG_NO_BUFFERING, FILE_SHARE_READ};
     if request.options & MEMORY_SOURCE != 0 || size == 0 {
         return None;
     }
     // SAFETY: a file object we created; the title keeps it open.
     let state = &unsafe { &*request.source.cast::<Instance<File>>() }.state;
-    // SAFETY: a live handle of ours, opened again with the same access.
-    let handle =
-        unsafe { ReOpenFile(state.file.as_raw_handle(), GENERIC_READ, FILE_SHARE_READ, FILE_FLAG_NO_BUFFERING) };
-    if handle.is_null() || handle as isize == -1 {
-        return None;
-    }
-    // SAFETY: a handle just opened that nothing else owns.
-    let file = unsafe { std::fs::File::from_raw_handle(handle) };
-    let skip = (request.offset % SECTOR as u64) as usize;
-    let start = request.offset - skip as u64;
-    let wanted = skip.checked_add(size)?;
-    let mut sectors: Vec<Sector> = Vec::new();
-    sectors.try_reserve_exact(wanted.div_ceil(SECTOR)).ok()?;
-    sectors.resize(wanted.div_ceil(SECTOR), Sector([0; SECTOR]));
-    // SAFETY: initialized arrays of bytes, one after another, with no padding.
-    let bytes = unsafe { std::slice::from_raw_parts_mut(sectors.as_mut_ptr().cast::<u8>(), sectors.len() * SECTOR) };
-    io_tally::measure_optional(io_tally::Kind::AssetUncachedRetry, |tally| {
-        let mut done = 0;
-        while done < wanted {
-            let n = tally.read(&mut bytes[done..], |buf| file.seek_read(buf, start + done as u64)).ok()?;
-            done += n;
-            // The file's last sector comes short; nothing can be read after it.
-            if n == 0 || (n % SECTOR != 0 && done < wanted) {
-                return None;
-            }
-        }
-        Some(())
-    })?;
+    let file = file_io::reopen(&state.file, FILE_SHARE_READ, FILE_FLAG_NO_BUFFERING).ok()?;
     let mut read = Vec::new();
     read.try_reserve_exact(size).ok()?;
-    read.extend_from_slice(&bytes[skip..wanted]);
+    read.resize(size, 0);
+    io_tally::measure(io_tally::Kind::AssetUncachedRetry, |tally| {
+        past_cache::read(&file, &mut read, request.offset, tally)
+    })
+    .ok()?;
     Some(read)
 }
 
@@ -2341,8 +2372,26 @@ fn read_from(request: &Request, out: &mut [u8]) -> Result<(), HRESULT> {
     // SAFETY: a file object we created; `QueuedRequest` holds a reference on
     // it until the request finishes.
     let state = &unsafe { &*request.source.cast::<Instance<File>>() }.state;
-    let reader = state.reader();
-    let file = reader.as_ref().unwrap_or(&state.file);
+    let mut reader = state.reader();
+    if let Some(past) = reader.take_if(|reader| reader.past_cache) {
+        let read = io_tally::measure(io_tally::Kind::AssetPastCache, |tally| {
+            past_cache::read(&past.file, out, request.offset, tally)
+        });
+        match read {
+            Ok(()) => {
+                state.return_reader(past);
+                return Ok(());
+            }
+            Err(error) if state.refuses_past_cache(&error, request.offset, out.len()) => {
+                state.stop_past_cache(&error);
+                reader = state.reader();
+            }
+            Err(_) => state.return_reader(past),
+        }
+        // The whole range again, through the cache: that read has the retries,
+        // and its error is the request's.
+    }
+    let file = reader.as_ref().map_or(&state.file, |reader| &reader.file);
     let read = io_tally::measure(io_tally::Kind::Asset, |tally| {
         read_whole(
             out,
@@ -2529,13 +2578,14 @@ mod queue_tests {
         std::fs::write(&path, &bytes).unwrap();
         let state = File::new(std::fs::File::open(&path).unwrap(), Some(false), None);
         let (mut a, mut b) = (state.reader().unwrap(), state.reader().unwrap());
-        let handles = [state.file.as_raw_handle(), a.as_raw_handle(), b.as_raw_handle()];
+        let handles = [state.file.as_raw_handle(), a.file.as_raw_handle(), b.file.as_raw_handle()];
         assert!(handles[0] != handles[1] && handles[0] != handles[2] && handles[1] != handles[2]);
         // Each its own file object (a duplicated handle would share one, and
-        // its reads would still wait for each other): positions are apart.
+        // its reads would still wait for each other): positions are apart. A
+        // handle past the cache takes only the start of a sector.
         use std::io::Seek;
-        a.seek(std::io::SeekFrom::Start(9)).unwrap();
-        assert_eq!(b.stream_position().unwrap(), 0);
+        a.file.seek(std::io::SeekFrom::Start(4096)).unwrap();
+        assert_eq!(b.file.stream_position().unwrap(), 0);
         state.return_reader(a);
         state.return_reader(b);
 
@@ -2622,6 +2672,129 @@ mod queue_tests {
         // SAFETY: created above and not shared.
         assert!(unsafe { &*file.cast::<Instance<File>>() }.state.readers.as_ref().unwrap().idle_len() == 0);
         release::<File>(file.cast());
+        std::fs::remove_file(&path).unwrap();
+    }
+
+    /// Where RAM is short, the handles beside each other read past the file
+    /// cache, with the same bytes and the same end; one whose read is refused
+    /// is closed, and the file is read through the cache from then on.
+    #[test]
+    fn a_file_read_past_the_cache_goes_back_to_it_when_a_read_is_refused() {
+        let path = std::env::temp_dir().join(format!("larp-dstorage-past-{}", std::process::id()));
+        let bytes: Vec<u8> = (0..10_000u32).map(|i| (i ^ (i >> 8)) as u8).collect();
+        std::fs::write(&path, &bytes).unwrap();
+        let open = || std::fs::File::open(&path).unwrap();
+        // A drive that seeks or is not known, and a PC with enough RAM.
+        for (seeks, past_cache) in [(Some(true), true), (None, true), (Some(false), false)] {
+            let state = File::with(open(), seeks, None, past_cache);
+            assert!(state.reader().is_none_or(|reader| !reader.past_cache), "{seeks:?} {past_cache}");
+        }
+
+        let file = Instance::create(Object::new("dstorage file", &FILE_VTABLE), File::with(open(), Some(false), None, true));
+        // SAFETY: created above and not shared.
+        let state = &unsafe { &*file.cast::<Instance<File>>() }.state;
+        let kept = || state.readers.as_ref().unwrap().idle_len();
+        let request = |offset, size| Request {
+            options: 0, destination: std::ptr::null_mut(), _page_offset: 0, destination_size: size,
+            source: file.cast_const(), offset, source_size: size, intermediate_size: 0, tag: 0,
+            name: std::ptr::null(),
+        };
+        let check = |offset: u64, size: u32| {
+            let mut out = vec![0u8; size as usize];
+            assert_eq!(read_from(&request(offset, size), &mut out), Ok(()), "{size} bytes at {offset}");
+            assert_eq!(out, bytes[offset as usize..][..size as usize], "{size} bytes at {offset}");
+        };
+        let reader = state.reader().unwrap();
+        assert!(reader.past_cache);
+        // It is such a handle: it takes whole sectors only. (Wine takes the
+        // flag and still reads any range.)
+        assert!(larp_core::wine::on_wine() || reader.file.seek_read(&mut [0; 100], 1).is_err());
+        state.return_reader(reader);
+        for (offset, size) in [(0, 1), (1, 4096), (4095, 2), (9_999, 1), (0, 10_000)] {
+            check(offset, size);
+        }
+        // Past the end is the request's fault, not the file's.
+        assert_eq!(read_from(&request(9_990, 11), &mut [0; 11]), Err(END_OF_FILE));
+        assert!(state.past_cache.load(Ordering::Relaxed));
+        assert_eq!(kept(), 1);
+
+        // A handle that refuses every read, beside two good ones that wait.
+        let (good, other) = (state.reader().unwrap(), state.reader().unwrap());
+        state.return_reader(good);
+        state.return_reader(other);
+        let refuses = std::fs::File::create(path.with_extension("other")).unwrap();
+        state.return_reader(Reader { file: refuses, past_cache: true });
+        check(4_000, 200);
+        assert!(!state.past_cache.load(Ordering::Relaxed));
+        let reader = state.reader().unwrap();
+        assert!(!reader.past_cache, "the good ones past the cache are closed too");
+        assert_eq!(kept(), 0);
+        state.return_reader(reader);
+        check(0, 10_000);
+        assert_eq!(kept(), 1);
+        release::<File>(file.cast());
+        std::fs::remove_file(&path).unwrap();
+        std::fs::remove_file(path.with_extension("other")).unwrap();
+    }
+
+    /// A moment without resources is no refusal, and neither is a range past
+    /// the file's end.
+    #[test]
+    fn only_a_refusal_ends_the_reads_past_the_cache() {
+        let path = std::env::temp_dir().join(format!("larp-dstorage-refusal-{}", std::process::id()));
+        std::fs::write(&path, [0; 100]).unwrap();
+        let state = File::with(std::fs::File::open(&path).unwrap(), Some(false), None, true);
+        let os = std::io::Error::from_raw_os_error;
+        let short = || std::io::Error::from(std::io::ErrorKind::UnexpectedEof);
+        // ERROR_INVALID_PARAMETER, ERROR_NOT_SUPPORTED, a file shorter than its length.
+        for error in [os(87), os(50), short()] {
+            assert!(state.refuses_past_cache(&error, 0, 100), "{error}");
+        }
+        for code in [1450, 8, 1455] {
+            assert!(!state.refuses_past_cache(&os(code), 0, 100), "{code}");
+        }
+        assert!(!state.refuses_past_cache(&short(), 1, 100));
+        assert!(!state.refuses_past_cache(&short(), u64::MAX, 100));
+        drop(state);
+        std::fs::remove_file(&path).unwrap();
+    }
+
+    /// Handles that can't be opened for a moment are asked for again with the
+    /// next read; a refusal of those past the cache is for good.
+    #[test]
+    fn a_handle_past_the_cache_is_asked_for_again_unless_it_was_refused() {
+        use windows_sys::Win32::Storage::FileSystem::FILE_SHARE_READ;
+        let path = std::env::temp_dir().join(format!("larp-dstorage-reopen-{}", std::process::id()));
+        std::fs::write(&path, [0; 100]).unwrap();
+        let state = File::with(std::fs::File::open(&path).unwrap(), Some(false), None, true);
+        let kept = || state.readers.as_ref().unwrap().idle_len();
+        let disabled = || state.readers.as_ref().unwrap().reopen_disabled();
+        let os = std::io::Error::from_raw_os_error;
+        let file = &state.file;
+        let cached = |error: i32| {
+            move |flags: u32| if flags == 0 { file_io::reopen(file, FILE_SHARE_READ, 0) } else { Err(os(error)) }
+        };
+        for code in [1450, 8, 14, 1451, 1452, 1453, 1455] {
+            let reader = state.reader_with(cached(code)).expect("through the cache for now");
+            assert!(!reader.past_cache, "{code}");
+            state.return_reader(reader);
+            assert_eq!(kept(), 0, "{code}: not kept for the reads to come");
+            // Neither kind of handle.
+            assert!(state.reader_with(|_| Err(os(code))).is_none(), "{code}");
+            assert!(!disabled(), "{code}");
+            let reader = state.reader().unwrap();
+            assert!(reader.past_cache, "{code}: it works again");
+        }
+        // ERROR_INVALID_PARAMETER.
+        let reader = state.reader_with(cached(87)).unwrap();
+        assert!(!reader.past_cache && !state.past_cache.load(Ordering::Relaxed));
+        state.return_reader(reader);
+        assert_eq!(kept(), 1);
+        let (one, other) = (state.reader_with(|_| panic!("one is kept")).unwrap(), state.reader().unwrap());
+        assert!(!one.past_cache && !other.past_cache, "it is not asked for again");
+        // ERROR_SHARING_VIOLATION: no handle beside the first at all.
+        assert!(state.reader_with(|_| Err(os(32))).is_none() && disabled());
+        drop((one, other, state));
         std::fs::remove_file(&path).unwrap();
     }
 

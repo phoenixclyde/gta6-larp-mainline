@@ -133,12 +133,9 @@ fn scan_but(
                 left_out = (left_out.0 + 1, left_out.1 + size);
                 continue;
             }
-            let examined = metadata.and_then(|metadata| {
-                if metadata.len() > most {
-                    return None;
-                }
+            let examined = metadata.and_then(|_| {
                 let file = std::fs::File::open(entry.path()).ok()?;
-                probe.read(file, metadata.len(), most).ok()
+                probe.read_file(file, most).ok()
             });
             let Some(input) = examined else {
                 incomplete = incomplete.saturating_add(1);

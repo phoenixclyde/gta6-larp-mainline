@@ -85,7 +85,7 @@ pub fn last(home: &Path, profile: &str) -> Option<Last> {
 }
 
 /// 16 hexadecimal digits that no other PC and no other moment gives.
-fn unique(salt: &str) -> String {
+pub(super) fn unique(salt: &str) -> String {
     use std::hash::{BuildHasher, Hasher};
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)

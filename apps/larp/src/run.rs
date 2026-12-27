@@ -332,6 +332,7 @@ pub fn run(
         crate::hooks::record_set_guard(&hash, image.base(), image.info().size_of_image as usize);
     }
     crate::hooks::frame_batch_take(&hash, image.base());
+    larp_loader::entry_type::install(&hash, image.base());
     if crate::hooks::world_table_guard_enabled(std::env::var_os("LARP_WORLD_TABLE_GUARD").as_deref()) {
         let skip = crate::hooks::table_clear_guard_enabled(std::env::var_os("LARP_TABLE_CLEAR_GUARD").as_deref());
         crate::hooks::world_table_clear(&hash, image.base(), image.info().size_of_image as usize, skip);
@@ -1375,6 +1376,7 @@ pub(crate) fn menu_choices_from_settings(
         ("perf_overlay", "LARP_PERF_OVERLAY", |v| match v {
             "mini" => Some("mini"),
             "1" | "medium" => Some("medium"),
+            "full" => Some("full"),
             _ => None,
         }),
         ("advisor", "LARP_NO_ADVISOR", |v| (v == "0").then_some("1")),

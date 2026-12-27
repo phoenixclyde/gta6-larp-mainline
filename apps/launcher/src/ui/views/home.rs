@@ -50,6 +50,7 @@ pub fn home(ui: &mut Ui, app: &mut App, art: &mut Art, p: &Palette) {
             });
         }
 
+        super::pc_checks::note(ui, app, p);
         if app.game.is_none() {
             ui.label(
                 RichText::new(

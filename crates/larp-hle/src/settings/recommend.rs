@@ -486,7 +486,7 @@ mod tests {
             left.push(changes(&p, &current_in_files(&settings)).iter().map(|c| c.line.key).collect::<Vec<_>>());
         }
         let _ = std::fs::remove_dir_all(&dir);
-        assert_eq!(left, [vec!["console", "resolution", "texture_detail", "stream_budget"], vec![]]);
+        assert_eq!(left, [vec!["console", "resolution", "texture_detail", "texture_level_bias", "stream_budget"], vec![]]);
     }
 
     /// `larp recommend --apply`: the changes reach the two files, the other
@@ -508,8 +508,9 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         assert_eq!(n, 4, "{list:?}");
         assert!(text.contains("motion_blur = off"), "{text}");
-        assert!(text.contains("upscaler_mode = balanced ; mine"), "{text}");
+        assert!(text.contains("upscaler_mode = performance ; mine"), "{text}");
         assert!(text.contains("texture_detail = 1 level down"), "{text}");
+        assert!(text.contains("texture_level_bias = 0"), "{text}");
         assert!(menu.contains("console = series-s") && menu.contains("style = new"), "{menu}");
         assert!(!menu.contains("stream_budget"), "{menu}");
         assert!(menu.contains("recommend_prompt = done"), "{menu}");

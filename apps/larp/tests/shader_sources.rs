@@ -756,6 +756,15 @@ fn shadow_replacements_keep_wave32_on_both_host_profiles() {
                 let expected = root.join(folder).join(format!("{hash}.pixel.dxil"));
                 assert_eq!(path, Some(expected.as_path()));
                 assert!(host.dxil == std::fs::read(expected).unwrap(), "{hash} profile {lanes}");
+                // Both add the host's zero to their rows, from a dword only NVIDIA's translation
+                // has: the root constants reach it on every card.
+                let zero: Vec<u32> = host
+                    .user_data
+                    .iter()
+                    .filter(|u| u.root == RootType::Other(emit::USER_ZERO))
+                    .map(|u| u.index)
+                    .collect();
+                assert_eq!((zero, host.user_data_dwords()), (vec![17], 20), "{hash} profile {lanes}");
                 if asked_fast {
                     let exact = dir.join(folder).join(format!("{hash}.pixel.dxil"));
                     assert!(
@@ -864,6 +873,72 @@ fn guarded_replacements_match_the_sources() {
     for hash in &found {
         assert!(larp_gpu::shader_replace::needs_committed_guard(hash), "{hash}");
     }
+}
+
+/// The user-data dword `source` takes a part of a row from: 17 for `ud[2u + baseRow]` with
+/// `uint baseRow = ud[4].y;`, 10 for `ud[2 + ud[2].z]`. None where the source names every row.
+fn row_word(source: &str) -> Option<u32> {
+    let code: String = source
+        .lines()
+        .map(|line| line.split("//").next().unwrap_or_default())
+        .flat_map(|line| line.chars().filter(|c| !c.is_whitespace()))
+        .collect();
+    let row = |from: usize| {
+        let (mut depth, start) = (1, from + "ud[".len());
+        let end = code[start..].find(|c: char| {
+            depth += i32::from(c == '[') - i32::from(c == ']');
+            depth == 0
+        });
+        &code[start..start + end.expect("a closed row")]
+    };
+    let number = |text: &str| text.trim_end_matches('u').parse::<u32>().ok();
+    let mut words = std::collections::BTreeSet::new();
+    for (at, _) in code.match_indices("ud[") {
+        let index = row(at);
+        if number(index).is_some() || code[..at].ends_with(|c: char| c.is_alphanumeric() || c == '_') {
+            continue;
+        }
+        let added = index.split_once('+').unwrap_or_else(|| panic!("a row this check cannot read: ud[{index}]")).1;
+        let made = match code.split_once(&format!("uint{added}=")) {
+            Some((_, value)) => value.split(';').next().unwrap(),
+            None => added,
+        };
+        let word = made.strip_prefix("ud[").and_then(|m| m.split_once("].")).and_then(|(row, lane)| {
+            Some(4 * number(row)? + u32::try_from("xyzw".find(lane).filter(|_| lane.len() == 1)?).ok()?)
+        });
+        words.insert(word.unwrap_or_else(|| panic!("a row this check cannot read: ud[{index}], {made}")));
+    }
+    assert!(words.len() < 2, "rows made from more than one word: {words:?}");
+    words.pop_first()
+}
+
+/// The graphics replacements that add the host's zero to their user-data rows and
+/// `larp_gpu::shader_replace::zero_words` name the same dwords: one the list lacks would read past
+/// its root constants on every card but NVIDIA's.
+#[test]
+fn replacements_that_add_the_zero_to_their_rows_match_the_sources() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../shaders/replace");
+    let mut found = Vec::new();
+    for path in shader_sources::source_files(&root).unwrap() {
+        let name = path.file_name().unwrap().to_str().unwrap();
+        // A compute program's rows add nothing on any card.
+        let Some((hash, "pixel.hlsl" | "vertex.hlsl" | "mesh.hlsl")) = name.split_once('.') else { continue };
+        if let Some(word) = row_word(&std::fs::read_to_string(&path).unwrap()) {
+            found.push((hash.to_owned(), word));
+        }
+    }
+    found.sort();
+    let listed: Vec<(String, u32)> =
+        larp_gpu::shader_replace::zero_words().iter().map(|&(hash, word)| (hash.to_owned(), word)).collect();
+    assert!(!found.is_empty(), "no source adds the zero to its rows");
+    assert_eq!(listed, found);
+}
+
+#[test]
+fn a_row_with_a_word_added_is_told_from_a_named_one() {
+    assert_eq!(row_word("cbuffer U : register(b0) { uint4 ud[5]; }\nuint a = ud[2u].x; // ud[3 + b]\n"), None);
+    assert_eq!(row_word("uint baseRow = ud[4].y;\nuint4 a = ud[2u + baseRow];\nuint b = ud[3u + baseRow].z;"), Some(17));
+    assert_eq!(row_word("uint2 roots = ud[2 + ud[2].z].xy;"), Some(10));
 }
 
 #[test]

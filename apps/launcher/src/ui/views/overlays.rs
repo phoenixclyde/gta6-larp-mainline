@@ -161,7 +161,7 @@ pub fn save_sync(ctx: &egui::Context, app: &mut App, p: &Palette) {
 
 /// The content of a dialog, scrolled where the window is too small for it: with large
 /// text every answer must still be in reach.
-fn in_window(ctx: &egui::Context, ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
+pub(super) fn in_window(ctx: &egui::Context, ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
     let room = (ctx.content_rect().height() - 96.0).max(80.0);
     // Without the lower limit the area stays as small as the dialog's first frame.
     egui::ScrollArea::vertical()
@@ -171,7 +171,7 @@ fn in_window(ctx: &egui::Context, ui: &mut egui::Ui, add: impl FnOnce(&mut egui:
 }
 
 /// Whether an answer was chosen. One that Tab reaches is scrolled into view.
-fn in_reach(answer: egui::Response) -> bool {
+pub(super) fn in_reach(answer: egui::Response) -> bool {
     if answer.gained_focus() {
         answer.scroll_to_me(None);
     }

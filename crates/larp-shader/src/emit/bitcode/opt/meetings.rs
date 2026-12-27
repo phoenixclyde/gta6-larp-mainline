@@ -83,7 +83,7 @@ impl Module {
     }
 
     /// The mode of a `dx.op.barrier` call; a mode that is no constant counts as every bit.
-    fn barrier_mode(&self, id: u32, barrier: u32) -> Option<u32> {
+    pub(super) fn barrier_mode(&self, id: u32, barrier: u32) -> Option<u32> {
         match &self.insts[id as usize].op {
             Op::Call(f, args) if *f == barrier => {
                 Some(args.get(1).and_then(|&mode| self.int_k(mode)).map_or(u32::MAX, |(_, mode)| mode as u32))

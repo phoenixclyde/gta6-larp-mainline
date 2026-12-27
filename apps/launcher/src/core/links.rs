@@ -87,23 +87,54 @@ pub fn open_url(url: &str, failed: Failed) -> Result<(), String> {
     start(opener(), &[url.as_ref()], url, opened, failed)
 }
 
-/// The one Windows Settings URI exposed by the launcher; never accept an arbitrary scheme.
+/// The pages of Windows' settings that the launcher opens; never an arbitrary scheme.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WindowsPage {
+    /// System, About: from there to "Advanced system settings".
+    About,
+    Power,
+    /// System, Storage.
+    Storage,
+    /// Windows Update.
+    Update,
+}
+
+impl WindowsPage {
+    pub fn uri(self) -> &'static str {
+        match self {
+            WindowsPage::About => "ms-settings:about",
+            WindowsPage::Power => POWER_SETTINGS_URI,
+            WindowsPage::Storage => "ms-settings:storagesense",
+            WindowsPage::Update => "ms-settings:windowsupdate",
+        }
+    }
+    /// What it is called on a button and in a message.
+    pub fn label(self) -> &'static str {
+        match self {
+            WindowsPage::About => "Windows About page",
+            WindowsPage::Power => "Windows Power Settings",
+            WindowsPage::Storage => "Windows Storage Settings",
+            WindowsPage::Update => "Windows Update",
+        }
+    }
+}
+
 pub const POWER_SETTINGS_URI: &str = "ms-settings:powersleep";
 
 #[cfg(windows)]
-pub fn open_power_settings(failed: Failed) -> Result<(), String> {
+pub fn open_windows_page(page: WindowsPage, failed: Failed) -> Result<(), String> {
     start(
         opener(),
-        &[OsStr::new(POWER_SETTINGS_URI)],
-        "Windows Power Settings",
+        &[OsStr::new(page.uri())],
+        page.label(),
         opened,
         failed,
     )
 }
 
 #[cfg(not(windows))]
-pub fn open_power_settings(_failed: Failed) -> Result<(), String> {
-    Err("Windows Power Settings are only available on Windows".to_owned())
+pub fn open_windows_page(page: WindowsPage, _failed: Failed) -> Result<(), String> {
+    Err(format!("{} is only available on Windows", page.label()))
 }
 
 pub fn open_folder(dir: &Path, failed: Failed) -> Result<(), String> {

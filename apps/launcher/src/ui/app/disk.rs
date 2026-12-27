@@ -12,7 +12,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 pub enum Done {
     /// The count that was asked for with this number.
     Counted(u64, Usage),
-    Cleared(Result<u64, String>),
+    Cleared(Result<Option<u64>, String>),
 }
 
 #[derive(Default)]
@@ -88,7 +88,7 @@ impl App {
         }
     }
 
-    pub(super) fn clear_leftovers(&mut self) {
+    pub(super) fn clear_leftovers(&mut self, approved: Leftovers) {
         // The cache can be shared with a Larp folder used before.
         let programs: Vec<PathBuf> = std::iter::once(self.larp_root())
             .chain(self.cfg.earlier_roots.iter().map(PathBuf::from))
@@ -121,7 +121,7 @@ impl App {
                 true => Err(GAME_RUNS.to_owned()),
                 false => Ok(()),
             };
-            let result = disk::clear(&folders, &free, &progress, &cancel);
+            let result = disk::clear(&folders, &approved, &free, &progress, &cancel);
             let _ = tx.send(Msg::Disk(Done::Cleared(result)));
             wake();
         });
@@ -140,7 +140,8 @@ impl App {
                 self.task = None;
                 self.disk.forget();
                 match result {
-                    Ok(bytes) => self.notify(
+                    Ok(None) => self.count_disk(),
+                    Ok(Some(bytes)) => self.notify(
                         NoticeKind::Success,
                         format!("{} of old shaders were cleared.", timefmt::size(bytes)),
                     ),
@@ -162,4 +163,65 @@ pub fn question(found: &Leftovers) -> String {
         timefmt::size(found.bytes),
         if found.folders == 1 { "one folder".to_owned() } else { format!("{} folders", found.folders) },
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::core::{net::Net, ziputil::temp_dir};
+    use crate::ui::app::Confirm;
+    use std::{fs, time::Duration};
+
+    fn stale_confirmation(change_root: bool) {
+        let demo = crate::demo::build(&temp_dir("disk-confirm"));
+        let card = gpu::Adapter {
+            name: "card".into(),
+            vendor: gpu::Vendor::Nvidia,
+            vram: 8 << 30,
+            driver: "32.0.15.7270".into(),
+        };
+        let mut app = App::new(demo.dirs.clone(), Net::new(true), gpu::GpuInfo::from_adapters(vec![card]));
+        app.os = Os::Windows;
+        let seed = |cache: PathBuf, old: &str| {
+            let p = cache.join("pipelines");
+            let current = format!("blobs-windows-v1-{}-00200000000f1c66-plain", "ab".repeat(32));
+            fs::create_dir_all(p.join(current)).unwrap();
+            fs::create_dir_all(p.join(old)).unwrap();
+            let entry = p.join(old).join("entry");
+            fs::write(&entry, "old").unwrap();
+            entry
+        };
+        let cache = app.places().cache;
+        let first = seed(cache.clone(), "blobs");
+        let found = app.grown_folders().count().leftovers;
+        assert_eq!((found.folders, found.bytes), (1, 3));
+        let other = if change_root {
+            fs::write(app.places().env_file, "LARP_CACHE_DIR=another").unwrap();
+            assert_ne!(app.places().cache, cache);
+            seed(app.places().cache, "blobs")
+        } else {
+            fs::rename(first.parent().unwrap(), cache.join("pipelines/blobs-pix")).unwrap();
+            cache.join("pipelines/blobs-pix/entry")
+        };
+        app.confirmed(Confirm::ClearLeftovers(found));
+        assert!(app.task.is_some());
+        while app.task.is_some() || app.disk.counting() {
+            if let Msg::Disk(done) = app.rx.recv_timeout(Duration::from_secs(10)).unwrap() {
+                app.disk_done(done);
+            }
+        }
+        assert!(other.is_file(), "the replacement was never approved");
+        assert_eq!(app.disk.usage, Some(app.grown_folders().count()));
+        fs::remove_dir_all(demo.home).unwrap();
+    }
+
+    #[test]
+    fn a_different_cache_needs_confirmation_even_at_the_same_size() {
+        stale_confirmation(true);
+    }
+
+    #[test]
+    fn different_leftovers_need_confirmation_even_at_the_same_size() {
+        stale_confirmation(false);
+    }
 }

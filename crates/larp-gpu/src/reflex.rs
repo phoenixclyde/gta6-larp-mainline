@@ -701,6 +701,7 @@ fn sleep_enabled() -> bool {
 /// The title's update thread is about to run a game tick: the driver's
 /// sleep, then the simulation of a new frame begins.
 pub fn tick_begin() {
+    crate::overlay::waits::on(crate::overlay::waits::Thread::Update);
     apply_mode();
     cpu_limit::tick(API.get().and_then(|api| api.as_ref().ok()));
     // (The token holds the mode until the marker is out.)
@@ -733,6 +734,7 @@ fn driver_sleep(frame: u64) {
 
 /// Counts a sleep before a game tick of `us` microseconds, for [`line`].
 fn slept(us: u64) {
+    crate::overlay::waits::waited(us);
     SLEEPS.fetch_add(1, Relaxed);
     SLEPT_US.fetch_add(us, Relaxed);
     LONGEST_US.fetch_max(us, Relaxed);
@@ -768,6 +770,7 @@ pub fn frame_built() {
 /// event; its present takes a number of its own, or none
 /// ([`Submitting::own_number`]).
 pub fn frame_posted(token: u64) {
+    crate::overlay::waits::on(crate::overlay::waits::Thread::Render);
     let mut submitting = submitting();
     let built = std::mem::take(&mut submitting.built);
     if token != 0 {

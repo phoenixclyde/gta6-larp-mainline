@@ -157,6 +157,43 @@ pub fn keep(home: &Path, backups: &Path, name: &str) -> Result<(), String> {
     held.save()
 }
 
+/// The launcher's own folder as it really is. A new folder in it cannot hold the saves,
+/// so it is enough that it does not lie in them.
+fn own_folder(job: &Job, from: &Path) -> Result<PathBuf, String> {
+    let home = fs::canonicalize(&job.home).map_err(unprepared)?;
+    let key = |path: &Path| {
+        if cfg!(windows) {
+            PathBuf::from(path.to_string_lossy().to_uppercase())
+        } else {
+            path.to_owned()
+        }
+    };
+    let parent = key(&home);
+    for source in [job.data.as_path(), from] {
+        if parent.starts_with(key(&fs::canonicalize(source).map_err(unprepared)?)) {
+            return Err("The launcher folder is inside the save data. Choose separate folders.".into());
+        }
+    }
+    Ok(home)
+}
+
+fn unprepared(e: io::Error) -> String {
+    format!("Could not prepare the folder for a save copy: {e}")
+}
+
+/// Makes a folder in `home` for this run to pack in. Its name is a new one each time, and
+/// a run only ever deletes what it has made itself: what a run that was cut short leaves
+/// stays, as nothing can say for sure that a folder found later is still the launcher's.
+fn make_work(home: &Path) -> Result<PathBuf, String> {
+    let make = || {
+        let dir = home.join(format!("save-copies-work-{}", savesync::unique("save copy")));
+        fs::create_dir(&dir).map(|()| dir)
+    };
+    make()
+        .or_else(|e| if e.kind() == io::ErrorKind::AlreadyExists { make() } else { Err(e) })
+        .map_err(unprepared)
+}
+
 /// Makes the copy `job` asks for. Slow: never on the UI thread. Once `cancel` is set no
 /// new copy appears.
 pub fn run(job: &Job, cancel: &AtomicBool) -> Result<Outcome, String> {
@@ -199,8 +236,8 @@ fn run_with(
         Err(e) => return Err(format!("Could not read {}: {e}", profile.display())),
     };
     let mut held = Held::take(&job.home, &job.backups)?;
-    let work = job.home.join("save-copies-work");
-    let _ = fs::remove_dir_all(&work);
+    let home = own_folder(job, &from)?;
+    let mut work: Option<PathBuf> = None;
     let result = (|| {
         let mut why = String::new();
         for _ in 0..TRIES {
@@ -218,18 +255,37 @@ fn run_with(
                 held.save()?;
                 return Ok(Outcome::Same);
             }
-            let zip = work.join("copy.zip");
+            // Only now is there something to pack.
+            let dir = match &work {
+                Some(dir) => dir,
+                None => work.insert(make_work(&home)?),
+            };
+            let zip = dir.join("copy.zip");
             match pack_unchanged(&from, job, &local, &zip, room, packed) {
-                Ok(()) if open() => return Ok(Outcome::Not("the game is open")),
-                Ok(()) if stopped() => return Ok(Outcome::Not("it took too long")),
-                Ok(()) => return put(&mut held, job, &local, &zip).map(Outcome::Made),
+                Ok(()) => {
+                    let result = if open() {
+                        Ok(Outcome::Not("the game is open"))
+                    } else if stopped() {
+                        Ok(Outcome::Not("it took too long"))
+                    } else {
+                        put(&mut held, job, &local, &zip).map(Outcome::Made)
+                    };
+                    // Once it is among the backups, a file of this name is not this run's.
+                    if !matches!(result, Ok(Outcome::Made(_))) {
+                        let _ = fs::remove_file(&zip);
+                    }
+                    return result;
+                }
                 Err(Failed::Changed(e)) => why = e,
                 Err(Failed::Other(e)) => return Err(e),
             }
         }
         Err(why)
     })();
-    let _ = fs::remove_dir_all(&work);
+    if let Some(dir) = work {
+        // Only when it is empty.
+        let _ = fs::remove_dir(dir);
+    }
     result
 }
 
@@ -239,7 +295,8 @@ enum Failed {
     Other(String),
 }
 
-/// Packs the saves as `local` has them, and looks whether they still are like that.
+/// Packs the saves as `local` has them, and looks whether they still are like that. If
+/// not, or if it fails, nothing of it is left at `zip`.
 fn pack_unchanged(
     from: &Path,
     job: &Job,
@@ -262,7 +319,13 @@ fn pack_unchanged(
     let same = |now: &Local| {
         (&now.hash, &now.files, &now.empty) == (&local.hash, &local.files, &local.empty)
     };
-    match (savesync::scan(from), done) {
+    let now = savesync::scan(from);
+    let whole = done.is_ok();
+    if !(whole && matches!(&now, Ok(Some(now)) if same(now))) {
+        // Only what was made: half a copy has the other name.
+        let _ = fs::remove_file(if whole { zip.to_owned() } else { zip.with_extension("zip.tmp") });
+    }
+    match (now, done) {
         (Ok(Some(now)), done) if same(&now) => done.map_err(Failed::Other),
         (Ok(_), _) => Err(Failed::Changed("the saves changed while they were copied".into())),
         (Err(e), _) => Err(Failed::Other(e)),
@@ -345,6 +408,191 @@ mod tests {
     }
 
     #[test]
+    fn the_old_work_folder_can_be_the_players_data() {
+        let dir = temp_dir("copies-data");
+        let mut j = job(&dir, When::BeforePlay);
+        save(&dir, "mine");
+        fs::create_dir_all(&j.home).unwrap();
+        let work = j.home.join("save-copies-work");
+        fs::rename(&j.data, &work).unwrap();
+        j.data = work;
+        let result = run(&j, &AtomicBool::new(false));
+        assert_eq!(fs::read_to_string(j.data.join("GAME/saves/0001/slot.bin")).unwrap(), "mine");
+        assert!(made(result).is_file());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// The folders to pack in that are there.
+    fn work_folders(j: &Job) -> Vec<PathBuf> {
+        let all = fs::read_dir(&j.home).unwrap().map(|e| e.unwrap().path());
+        let mut all: Vec<_> = all.filter(|p| p.to_string_lossy().contains("save-copies-work")).collect();
+        all.sort();
+        all
+    }
+
+    /// Everything a person or another version may have in such a folder.
+    fn fill(dir: &Path) {
+        fs::create_dir_all(dir.join("folder")).unwrap();
+        for file in ["copy.zip", "copy.zip.tmp", ".larp-save-copy", "photo", "folder/copy.zip"] {
+            fs::write(dir.join(file), "0123456789abcdef").unwrap();
+        }
+    }
+
+    fn is_whole(dir: &Path) -> bool {
+        ["copy.zip", "copy.zip.tmp", ".larp-save-copy", "photo", "folder/copy.zip"]
+            .iter()
+            .all(|file| fs::read_to_string(dir.join(file)).is_ok_and(|text| text == "0123456789abcdef"))
+    }
+
+    #[test]
+    fn a_folder_that_was_there_is_never_touched() {
+        let dir = temp_dir("copies-there");
+        save(&dir, "mine");
+        let j = job(&dir, When::AfterPlay);
+        let old = ["save-copies-work", "save-copies-work-0", "save-copies-work-0123456789abcdef"];
+        let folders = old.map(|name| j.home.join(name));
+        folders.iter().for_each(|f| fill(f));
+        let empty = j.home.join("save-copies-work-1");
+        fs::create_dir(&empty).unwrap();
+        // Lists that name them, as two builds in between wrote them.
+        let noted = old.map(|n| format!(r#"{{"name":"{n}","token":"0123456789abcdef"}}"#)).join(",");
+        let list = format!(r#"{{"copies":[],"work":["save-copies-work"],"work_folders":[{noted}]}}"#);
+        fs::write(state_file(&j.home), list).unwrap();
+        made(copy(&dir, When::AfterPlay));
+        save(&dir, "more");
+        made(copy(&dir, When::AfterPlay));
+        assert_eq!(copy(&dir, When::AfterPlay), Ok(Outcome::Same));
+        assert!(folders.iter().all(|f| is_whole(f)) && empty.is_dir());
+        assert_eq!(work_folders(&j).len(), 4);
+        assert_eq!(names(&j.home).len(), 2);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn each_copy_has_a_folder_of_its_own_and_unchanged_saves_have_none() {
+        let dir = temp_dir("copies-own");
+        let j = job(&dir, When::BeforePlay);
+        let seen = Cell::new(Vec::new());
+        let look = || {
+            let mut all = seen.take();
+            all.extend(work_folders(&j));
+            seen.set(all);
+        };
+        let go = || run_with(&j, &AtomicBool::new(false), &|_| None, &look);
+        for text in ["one", "two"] {
+            save(&dir, text);
+            made(go());
+            assert!(work_folders(&j).is_empty());
+            assert_eq!(go(), Ok(Outcome::Same));
+        }
+        let seen = seen.take();
+        assert!(seen.len() == 2 && seen[0] != seen[1], "{seen:?}");
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_copy_that_was_cut_short_leaves_its_folder_for_good() {
+        let dir = temp_dir("copies-cut-short");
+        save(&dir, "mine");
+        let j = job(&dir, When::BeforePlay);
+        let end = std::panic::AssertUnwindSafe(|| {
+            let _ = run_with(&j, &AtomicBool::new(false), &|_| None, &|| panic!("cut short, as meant"));
+        });
+        assert!(std::panic::catch_unwind(end).is_err());
+        let left = work_folders(&j);
+        assert!(left.len() == 1 && left[0].join("copy.zip").is_file(), "{left:?}");
+        fs::write(left[0].join("photo"), "mine").unwrap();
+        for text in ["more", "most"] {
+            save(&dir, text);
+            made(copy(&dir, When::BeforePlay));
+        }
+        assert_eq!(work_folders(&j), left);
+        assert!(left[0].join("copy.zip").is_file() && left[0].join("photo").is_file());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn something_put_into_the_folder_of_a_copy_stays() {
+        let dir = temp_dir("copies-stays");
+        save(&dir, "mine");
+        let j = job(&dir, When::BeforePlay);
+        let photo = || fs::write(work_folders(&j)[0].join("photo"), "mine").unwrap();
+        made(run_with(&j, &AtomicBool::new(false), &|_| None, &photo));
+        let left = work_folders(&j);
+        assert_eq!(fs::read_dir(&left[0]).unwrap().count(), 1, "only the photo stays");
+        fill(&left[0]);
+        for text in ["more", "most"] {
+            save(&dir, text);
+            made(copy(&dir, When::BeforePlay));
+        }
+        assert!(is_whole(&left[0]));
+        fs::remove_dir_all(&left[0]).unwrap();
+
+        // The same with a copy that comes to nothing: its own files go.
+        save(&dir, "late");
+        let cancel = AtomicBool::new(false);
+        let late = run_with(&j, &cancel, &|_| None, &|| {
+            photo();
+            cancel.store(true, Ordering::SeqCst);
+        });
+        assert_eq!(late, Ok(Outcome::Not("it took too long")));
+        let files: Vec<_> = fs::read_dir(&work_folders(&j)[0]).unwrap().map(|e| e.unwrap().file_name()).collect();
+        assert_eq!(files, ["photo"]);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_file_or_a_folder_held_open_does_not_cost_anybody_a_file() {
+        use std::os::windows::fs::OpenOptionsExt;
+        const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+        let dir = temp_dir("copies-held");
+        save(&dir, "mine");
+        let j = job(&dir, When::BeforePlay);
+        // A file in the folder is open while the copy ends.
+        let held = Cell::new(None);
+        let hold = || {
+            let file = work_folders(&j)[0].join(".larp-save-copy");
+            fs::write(&file, "0123456789abcdef").unwrap();
+            held.set(Some(fs::OpenOptions::new().read(true).share_mode(1).open(file).unwrap()));
+        };
+        made(run_with(&j, &AtomicBool::new(false), &|_| None, &hold));
+        drop(held.take());
+        let left = work_folders(&j).remove(0);
+        fill(&left);
+        save(&dir, "more");
+        made(copy(&dir, When::BeforePlay));
+        assert!(is_whole(&left));
+
+        // The folder itself is open: nobody else can list it.
+        let open = fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+            .open(&left)
+            .unwrap();
+        assert!(fs::read_dir(&left).is_err());
+        save(&dir, "most");
+        made(copy(&dir, When::BeforePlay));
+        drop(open);
+        assert!(is_whole(&left));
+        assert_eq!(work_folders(&j), [left]);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn no_work_inside_the_data_folder() {
+        let dir = temp_dir("copies-inside");
+        save(&dir, "mine");
+        let mut j = job(&dir, When::BeforePlay);
+        j.home = j.data.join("launcher");
+        let result = run(&j, &AtomicBool::new(false));
+        assert!(result.is_err_and(|e| e.contains("inside")));
+        assert_eq!(fs::read_to_string(slot(&dir)).unwrap(), "mine");
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn a_copy_can_be_restored_and_unchanged_saves_are_copied_once() {
         let dir = temp_dir("copies-once");
         assert_eq!(copy(&dir, When::BeforePlay), Ok(Outcome::Not("there are no saves yet")));
@@ -356,9 +604,8 @@ mod tests {
         save(&dir, "second");
         made(copy(&dir, When::AfterPlay));
         assert_eq!(zips(&dir).len(), 2);
-        assert!(!dir.join("own/save-copies-work").exists());
-
         let j = job(&dir, When::BeforePlay);
+        assert!(work_folders(&j).is_empty());
         saves::restore(&first, &j.data, &j.backups, j.now).unwrap();
         assert_eq!(fs::read_to_string(slot(&dir)).unwrap(), "first");
         assert_eq!(fs::read_to_string(dir.join("data/GAME/storage/user.cfg")).unwrap(), "storage");
@@ -418,7 +665,7 @@ mod tests {
         });
         assert_eq!(always, Err("the saves changed while they were copied".into()));
         assert_eq!(times.get(), TRIES);
-        assert!(zips(&dir).is_empty() && names(&j.home).is_empty());
+        assert!(zips(&dir).is_empty() && names(&j.home).is_empty() && work_folders(&j).is_empty());
 
         // Once: the second try has the saves as they were left.
         let written = Cell::new(false);
@@ -451,7 +698,7 @@ mod tests {
         let late = run_with(&j, &cancel, &|_| None, &|| cancel.store(true, Ordering::SeqCst));
         assert_eq!(late, Ok(Outcome::Not("it took too long")));
         assert!(zips(&dir).is_empty() && names(&j.home).is_empty());
-        assert!(!j.home.join("save-copies-work").exists());
+        assert!(work_folders(&j).is_empty());
         // With nothing in the way there is one.
         made(copy(&dir, When::BeforePlay));
         fs::remove_dir_all(dir).unwrap();

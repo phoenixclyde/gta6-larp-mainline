@@ -2823,7 +2823,8 @@ impl HostTexture {
 
     /// Keep the host copy through completion, charging only its last owner.
     pub(crate) fn retire(self: std::sync::Arc<Self>) {
-        crate::host::retire_held(self, |texture| crate::host::retire_release_payload(1, 0, texture));
+        let bytes = self.release_bytes().unwrap_or(0);
+        crate::host::retire_held_of(bytes, self, |texture| crate::host::retire_release_payload(1, 0, texture));
     }
 }
 
@@ -3191,9 +3192,59 @@ fn clearable_desc_with(mut d: ResourceDesc, rule: impl Fn(u32, u32, u32) -> bool
     d
 }
 
-/// [`clearable_desc_with`] by the host's own rule.
+/// [`clearable_desc_with`] by the host's own rule, where the card has the flag for no more memory
+/// ([`by_size`]).
 fn clearable_desc(d: ResourceDesc) -> ResourceDesc {
-    clearable_desc_with(d, crate::barriers::clearable)
+    let flagged = clearable_desc_with(d, crate::barriers::clearable);
+    if lean_pool_volumes() { by_size(d, flagged, allocation) } else { flagged }
+}
+
+/// `flagged`, the description `d` with the render target flag added, or `d` itself where that is a
+/// volume the card gives over an eighth more memory for the flag (`allocation`), as AMD's do. The
+/// flag is only ever added for the layer's own clear to zero: a volume the title draws to has it
+/// from the title, and none is added. Without it the zeros are copied in (`crate::barriers`).
+fn by_size(d: ResourceDesc, flagged: ResourceDesc, allocation: impl Fn(&ResourceDesc) -> Option<u64>) -> ResourceDesc {
+    if d.dimension != TEXTURE_3D || flagged.flags == d.flags {
+        return flagged;
+    }
+    match (allocation(&d), allocation(&flagged)) {
+        (Some(plain), Some(target)) if target > plain + plain / 8 => d,
+        _ => flagged,
+    }
+}
+
+/// The memory the host's card takes for a texture of host description `d`.
+fn allocation(d: &ResourceDesc) -> Option<u64> {
+    #[cfg(test)]
+    if let Some(size) = TEST_ALLOCATION.get() {
+        return Some(size(d));
+    }
+    let host = crate::host::host()?;
+    // SAFETY: the description has the host layout (as in `host_texture`).
+    let plain = unsafe { std::ptr::from_ref(d).cast::<windows::Win32::Graphics::Direct3D12::D3D12_RESOURCE_DESC>().read() };
+    // SAFETY: a plain query on a live device.
+    let info = unsafe { host.device.GetResourceAllocationInfo(0, &[plain]) };
+    (info.SizeInBytes != u64::MAX).then_some(info.SizeInBytes)
+}
+
+#[cfg(test)]
+thread_local! {
+    /// For tests on this thread: a card whose [`allocation`] this is.
+    pub(crate) static TEST_ALLOCATION: std::cell::Cell<Option<fn(&ResourceDesc) -> u64>> = const { std::cell::Cell::new(None) };
+}
+
+/// For tests: the [`allocation`] of a card that takes twice the memory for a target.
+#[cfg(test)]
+pub(crate) fn twice_for_a_target(d: &ResourceDesc) -> u64 {
+    const TARGET: u32 = 1;
+    if d.flags & TARGET != 0 { 2 << 20 } else { 1 << 20 }
+}
+
+/// `LARP_LEAN_POOL_VOLUMES`, on unless turned off: [`by_size`].
+fn lean_pool_volumes() -> bool {
+    static ON: std::sync::LazyLock<bool> =
+        std::sync::LazyLock::new(|| larp_core::switch::asked("LARP_LEAN_POOL_VOLUMES").unwrap_or(true));
+    *ON
 }
 
 /// The clear value (format, then colour: [`host_texture`]) of a texture placed
@@ -6296,6 +6347,33 @@ mod clearable_desc_tests {
             false
         });
         assert_eq!(seen.get(), Some((UNORDERED, 26, 1)));
+    }
+
+    /// A volume goes without the added flag where the card takes over an eighth more memory for
+    /// it, and keeps it where the card takes no more or does not say. A flat texture keeps it
+    /// whatever it takes, and so does a volume the title made as a target.
+    #[test]
+    fn a_volume_takes_the_flag_only_where_it_costs_no_memory() {
+        const TARGET: u32 = 1;
+        const UNORDERED: u32 = 4;
+        let volume = ResourceDesc { dimension: TEXTURE_3D, depth_or_array_size: 64, ..desc(UNORDERED) };
+        let flags = |d: ResourceDesc, plain: Option<u64>, target: Option<u64>| {
+            let flagged = clearable_desc_with(d, |flags, _, _| flags == UNORDERED);
+            by_size(d, flagged, |d| if d.flags & TARGET != 0 { target } else { plain }).flags
+        };
+        let both = TARGET | UNORDERED;
+        // 480x272x64 texels of 8 bytes, as they are and with slices of their own.
+        assert_eq!(flags(volume, Some(65 << 20), Some(82 << 20)), UNORDERED);
+        assert_eq!(flags(volume, Some(8000), Some(9001)), UNORDERED);
+        for (plain, target) in [(Some(8000), Some(9000)), (Some(8000), Some(8000)), (Some(8000), None), (None, Some(9001))] {
+            assert_eq!(flags(volume, plain, target), both, "{plain:?} and {target:?}");
+        }
+        assert_eq!(flags(desc(UNORDERED), Some(8000), Some(16000)), both, "a flat texture");
+        let drawn = ResourceDesc { flags: both, ..volume };
+        assert_eq!(flags(drawn, Some(8000), Some(16000)), both, "a volume the title draws to");
+        // Nothing but the flag differs.
+        let kept = by_size(volume, clearable_desc_with(volume, |_, _, _| true), |d| Some(u64::from(d.flags)));
+        assert_eq!(format!("{kept:?}"), format!("{volume:?}"));
     }
 
     /// The pool gives a texture the layer clears to zero that clear value in

@@ -315,7 +315,32 @@ pub(super) fn hold(f: &mut Front) -> bool {
     if f.split.is_none() {
         f.split = result.as_ref().err().copied();
     }
+    if result.is_ok()
+        && let Some(recording) = &f.recording
+    {
+        // Nothing of it is made before its submission: it may be given up
+        // until then ([`goes`]).
+        crate::descriptor::stage::closed(&[held(&recording.live).serial()], false);
+    }
     result.is_ok()
+}
+
+/// The submission of a list held back ([`hold`]) begins. Its calls are made
+/// only now, so one that was given up needs a new place and nothing else.
+fn goes(f: &Front) {
+    if !f.closed || f.words.is_empty() {
+        return;
+    }
+    let Some(recording) = &f.recording else { return };
+    let mut live = held(&recording.live);
+    if !crate::descriptor::stage::sent(&[live.serial()]) {
+        let old = std::mem::take(&mut *live);
+        live.begin_as(Whose::Calls { kind: recording.kind, call: "one held back" });
+        let _ = crate::descriptor::stage::sent(&[live.serial()]);
+        // (Its end may let things go, outside the lock.)
+        drop(live);
+        drop(old);
+    }
 }
 
 fn drop_empty(f: &mut Front) {
@@ -431,6 +456,9 @@ fn pack(lists: &[This], mut emit: impl FnMut(&mut Front), mut split: impl FnMut(
     let mut merged = 0;
     let mut after = false;
     for &p in lists {
+        if is_front(p) {
+            goes(front(p));
+        }
         let result = if !is_front(p) {
             Err(Split::External)
         } else if unavailable {
@@ -661,6 +689,12 @@ mod tests {
     fn merged_guests_keep_the_earliest_live_recording() {
         const NAME: &str = "merged_guests_keep_the_earliest_live_recording";
         crate::host::alone_in_process::alone(module_path!(), NAME, &[("LARP_HOLD_FREED", "1")], || {
+            // (A global barrier names no memory: a place as a call that does takes it.)
+            let guest = || {
+                let mut list = guest();
+                list.thin.take_place("a test's");
+                list
+            };
             let mut first_recorded = guest();
             let first_serial = held(&first_recorded.thin.recording.as_ref().unwrap().live).serial();
             let freed = Arc::new(AtomicBool::new(false));
@@ -684,6 +718,41 @@ mod tests {
             assert!(!freed.load(Acquire));
             drop(back.host.as_ref().unwrap().take_live());
             assert!(freed.load(Acquire));
+        });
+    }
+
+    #[test]
+    fn a_guest_held_back_for_long_is_given_up_and_gets_a_new_place() {
+        const NAME: &str = "a_guest_held_back_for_long_is_given_up_and_gets_a_new_place";
+        crate::host::alone_in_process::alone(module_path!(), NAME, &[("LARP_HOLD_FREED", "1")], || {
+            let free = || {
+                let freed = Arc::new(AtomicBool::new(false));
+                let told = freed.clone();
+                crate::descriptor::stage::after_live_lists(Box::new(move || told.store(true, Release)));
+                freed
+            };
+            // Given up once it is held back, or before: its calls are words
+            // until its submission, and nobody reads through their place.
+            for before in [false, true] {
+                let mut list = recorded(std::ptr::null());
+                list.thin.take_place("a test's");
+                let freed = free();
+                assert!(!freed.load(Acquire), "written down this moment");
+                if before {
+                    crate::descriptor::stage::look_later();
+                    assert!(freed.load(Acquire), "not told to be closed yet, and not submitted");
+                }
+                assert!(hold(&mut list.thin));
+                crate::descriptor::stage::look_later();
+                assert!(freed.load(Acquire), "closed, and not submitted");
+                // Submitted after all.
+                assert_eq!(pack(&[ptr(&mut list)], |_| {}, |_| {}), 0);
+                let freed = free();
+                crate::descriptor::stage::look_later();
+                assert!(!freed.load(Acquire), "it holds again, and is not given up any more");
+                drop(list);
+                assert!(freed.load(Acquire));
+            }
         });
     }
 

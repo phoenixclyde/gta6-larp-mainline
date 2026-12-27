@@ -53,6 +53,7 @@ mod crash;
 mod crash_dump;
 mod detour;
 pub mod empty_reads;
+pub mod entry_type;
 mod hookset;
 pub mod frame_batch_take;
 pub mod stream_stop;

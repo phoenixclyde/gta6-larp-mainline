@@ -30,6 +30,9 @@ pub(super) mod rayquery;
 /// Typed buffer accesses that move 16-bit halves, a child module likewise.
 #[path = "halves.rs"]
 mod halves;
+
+#[path = "store_waits.rs"]
+pub(super) mod store_waits;
 /// `v_perm_b32` and `v_movrels_b32` lowering, a child module likewise.
 #[path = "lower/perm.rs"]
 mod perm;
@@ -98,6 +101,9 @@ pub(crate) struct Lowered {
     /// For tests: barrier modes emitted by `s_barrier` calls before clean-up.
     #[cfg(test)]
     pub(super) barrier_modes: Vec<u32>,
+    /// For tests: the dwords of group memory the shader declares.
+    #[cfg(test)]
+    pub(super) lds_dwords: u32,
     /// Bit n: immediate sampler n is used for comparisons.
     pub cmp_samplers: u64,
     pub root_cbvs: Vec<u8>,
@@ -2137,6 +2143,10 @@ struct Fixed<'a> {
     left: Vec<crate::ir::Left>,
     half_outputs: HashMap<u8, (bool, Option<u8>)>,
     uav_regions: Option<Vec<usize>>,
+    /// Whether the program is one of `by_hash::LAMP_SHADOW_FENCE`.
+    lds_fence: bool,
+    /// The console's waits for stores that become a barrier ([`store_waits::of`]).
+    store_waits: HashMap<(usize, usize), u32>,
     lift: Option<&'a super::lift::LiftPlan>,
 }
 
@@ -2289,6 +2299,8 @@ impl<'a> Fixed<'a> {
                     && (i.name().contains("store") || i.name().contains("atomic"))
             }) && p.blocks.iter().flat_map(|b| &b.insts).any(|i| i.name() == "s_barrier"))
                 .then(|| uav_regions(p, x.st)),
+            lds_fence: super::by_hash::fences_group_memory(&x.native.code),
+            store_waits: store_waits::of(x),
             lift,
         }
     }
@@ -2556,6 +2568,9 @@ struct Lower<'a> {
     /// Pre-rounding f32 inputs for halves in a packed FMA chain, keyed by
     /// the emitted dword. A select or phi has its own V and cannot hit.
     half_inputs: FxHashMap<V, [Option<V>; 2]>,
+    /// In a program of `by_hash::WHOLE_RECORDS`: the factor of each product by 3.0, by the
+    /// product as emitted (a select or phi of it has its own V and cannot hit).
+    tripled: Option<FxHashMap<V, V>>,
     /// Phis of `half` beside phis of dwords, by dword phi, half (`true`: high), and
     /// whether guarded NaN payloads are kept (`keep_nan_payload`): see [`Module::packed_half`].
     half_phis: FxHashMap<(V, bool, bool), V>,
@@ -2835,6 +2850,9 @@ struct Lower<'a> {
     abort: Option<usize>,
     /// What is overridden for this one program ([`super::by_hash`]).
     rules: super::by_hash::Rules,
+    /// The limit lifted in this program ([`lifted_limit`]), and what its compare found.
+    lifted_limit: Option<super::by_hash::LiftedLimit>,
+    within_limit: Option<V>,
     /// IR blocks in which the lowering put a group barrier.
     meets: Vec<usize>,
     /// The branches a stripped form left out ([`crate::ir::left`]): where the console's
@@ -3155,6 +3173,40 @@ pub(super) fn lane_regions(st: &Structured) -> Option<Vec<(usize, Vec<bool>)>> {
 
 fn is_lane_branch(st: &Structured, b: usize, when: Bool) -> bool {
     !st.wide.contains(&b) && st.bools.support(when).iter().any(|a| !matches!(a, Atom::Uniform(_)))
+}
+
+/// The limit `by_hash::LIFTED_LIMITS` lifts in `p`, if its compares are where the entry has them:
+/// the limit's once, and each other only behind it, on every path, so that what the limit's
+/// found is a value there. Otherwise none is lifted and the program is as the title has it.
+fn lifted_limit(p: &Program) -> Option<super::by_hash::LiftedLimit> {
+    let lifted = super::by_hash::current_lowering().lifted_limit?;
+    let compares = |offset: usize| -> Vec<(usize, usize)> {
+        let sites = |b: usize| (0..p.blocks[b].insts.len()).map(move |i| (b, i));
+        (0..p.blocks.len())
+            .flat_map(sites)
+            .filter(|&(b, i)| {
+                let inst = &p.blocks[b].insts[i];
+                inst.machine.offset == offset && inst.name().starts_with("v_cmp")
+            })
+            .collect()
+    };
+    let [(home, first)] = compares(lifted.limit)[..] else {
+        return None;
+    };
+    // The blocks a path from the entry reaches without the limit's compare.
+    let mut around = vec![false; p.blocks.len()];
+    let mut next = vec![0];
+    while let Some(b) = next.pop() {
+        if b != home && !std::mem::replace(&mut around[b], true) {
+            next.extend(p.blocks[b].exit.successors());
+        }
+    }
+    let behind = |(b, i): (usize, usize)| if b == home { i > first } else { !around[b] };
+    let all_behind = lifted.over.iter().all(|&(offset, _)| {
+        let sites = compares(offset);
+        !sites.is_empty() && sites.into_iter().all(behind)
+    });
+    all_behind.then_some(lifted)
 }
 
 /// The post-dominators of the blocks of a control-flow graph given by each block's successors:
@@ -7219,6 +7271,7 @@ fn forms_for(asked: [Option<bool>; 5], intel: bool, amd_defaults: bool, wine: bo
 /// and at night, on an Arc B580 (#2246). From MaxiMaster3557's cnf-larp-arc-b580
 /// (`0fbca5ac`, after Darner `d5c0c45` / `40e1af8`), where it follows any Intel adapter;
 /// here it is one of [`intel_forms`]: an Intel card under Windows, or as the variable asks.
+/// The programs of `by_hash::LAMP_SHADOW_FENCE` have the fence on every card.
 pub fn lds_wave_fence_on() -> bool {
     intel_forms() & INTEL_LDS_WAVE_FENCE != 0
 }
@@ -7445,6 +7498,43 @@ static HOST_IS_RDNA2: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicB
 /// that follows it: [`HeapIndex`].
 pub fn set_host_rdna2(on: bool) {
     HOST_IS_RDNA2.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+static HOST_IS_WINDOWS_RDNA3: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Tells the translator whether the host GPU is an RX 7000 card or a chip of that generation
+/// inside a processor (RDNA 3), on AMD's Windows driver, for the one default that follows it:
+/// [`folds_count_test`].
+pub fn set_host_windows_rdna3(on: bool) {
+    HOST_IS_WINDOWS_RDNA3.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// The compute program that skins people and animals for ray tracing, whose second count test
+/// AMD's compiler for RDNA 3 answers the wrong way (`bitcode::opt::count_test`).
+pub(super) const SKINNING: u64 = 0xdd24_ff46_af3a_e6ee;
+
+/// Whether the count test [`SKINNING`] makes twice is decided here, not by the driver
+/// (`LARP_FOLD_COUNT_TEST`; unset: where [`set_host_windows_rdna3`] said so). Part of the
+/// translation cache's key.
+pub fn folds_count_test() -> bool {
+    #[cfg(test)]
+    if let Some(on) = FOLDS_COUNT_TEST_FOR_TEST.get() {
+        return on;
+    }
+    static ASKED: std::sync::OnceLock<Option<bool>> = std::sync::OnceLock::new();
+    ASKED
+        .get_or_init(|| larp_core::switch::asked("LARP_FOLD_COUNT_TEST"))
+        .unwrap_or_else(|| HOST_IS_WINDOWS_RDNA3.load(std::sync::atomic::Ordering::Relaxed))
+}
+
+/// [`folds_count_test`], for the program being emitted on this thread.
+pub(super) fn folds_count_test_here() -> bool {
+    super::by_hash::current_hash() == SKINNING && folds_count_test()
+}
+
+#[cfg(test)]
+thread_local! {
+    pub(super) static FOLDS_COUNT_TEST_FOR_TEST: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
 }
 
 /// The two compute programs that read another lane's descriptor on RX 6000 cards: projected
@@ -9212,7 +9302,7 @@ impl<'a> Lower<'a> {
         let mut bounds: Option<(u32, HashSet<Value>)> = None;
         if let StageIo::Cs(cs) = x.native.io {
             s.threads = Some(cs.threads);
-            s.lds_dwords = cs.lds_bytes() / 4;
+            s.lds_dwords = super::by_hash::lds_bytes(&x.native.code, &cs) / 4;
             // by hash: the LDS the program's own arrays take, short of what the console allocates
             let own_barriers = super::by_hash::current_lowering().own_barriers;
             if let Some(own) = own_barriers {
@@ -9548,6 +9638,7 @@ impl<'a> Lower<'a> {
             vals: FxHashMap::default(),
             floats: FxHashMap::default(),
             half_inputs: FxHashMap::default(),
+            tripled: super::by_hash::whole_records(&x.native.code).then(FxHashMap::default),
             half_phis: FxHashMap::default(),
             block: vec![None; p.blocks.len()],
             cur: 0,
@@ -9680,6 +9771,8 @@ impl<'a> Lower<'a> {
             folded: None,
             abort: None,
             rules: super::by_hash::current(),
+            lifted_limit: lifted_limit(p),
+            within_limit: None,
             meets: Vec::new(),
             every: &fixed.every,
             quad_live: HashMap::new(),
@@ -10638,7 +10731,7 @@ impl<'a> Lower<'a> {
                     self.lds_meeting();
                 }
             }
-            let sese_runs = if sese_enabled {
+            let mut sese_runs = if sese_enabled {
                 let mesh_idx = self.mesh_alloc.as_ref().and_then(|plan| {
                     (plan.alloc_at.0 == b).then_some(plan.alloc_at.1).flatten()
                 });
@@ -10660,9 +10753,14 @@ impl<'a> Lower<'a> {
             } else {
                 HashMap::new()
             };
+            // (a run goes behind one branch, and its instructions are not lowered in their order)
+            sese_runs.retain(|&start, run| {
+                !self.fixed.store_waits.keys().any(|&(at, i)| at == b && start < i && i < run.end)
+            });
             let mut i = 0;
             self.float_mode = self.float_modes[b];
             while i < p.blocks[b].insts.len() {
+                self.store_wait(b, i);
                 if self
                     .mesh_alloc
                     .as_ref()
@@ -10774,6 +10872,7 @@ impl<'a> Lower<'a> {
                 if let Some(end) = self.sections.get(&b).and_then(|s| s.get(&i)).map(|s| s.end) {
                     self.close_span();
                     for j in i + 1..end {
+                        self.store_wait(b, j);
                         self.section_inst(b, j, i);
                         self.float_mode = self.float_mode.after(&p.blocks[b].insts[j]);
                     }
@@ -10782,6 +10881,7 @@ impl<'a> Lower<'a> {
                 }
                 i += 1;
             }
+            self.store_wait(b, i);
             self.close_span();
             if self
                 .mesh_alloc
@@ -10889,6 +10989,8 @@ impl<'a> Lower<'a> {
         let private_globals = self.s.m.private_global_uses();
         #[cfg(test)]
         let returns_without_counts = self.s.m.returns_without("setMeshOutputCounts");
+        #[cfg(test)]
+        let lds_dwords = self.s.lds_dwords;
         let dxil = {
             let _zone = larp_tracy::zone!("shader: write DXIL");
             if LINK_PIXEL.get() && self.s.pixel {
@@ -10949,6 +11051,8 @@ impl<'a> Lower<'a> {
             slot_word_loads_emitted: self.slot_word_loads_emitted,
             #[cfg(test)]
             barrier_modes,
+            #[cfg(test)]
+            lds_dwords,
             #[cfg(test)]
             private_globals,
             #[cfg(test)]
@@ -15415,13 +15519,14 @@ impl<'a> Lower<'a> {
             }
         };
         let at = constant(addr?)?;
+        let lds_dwords = super::by_hash::lds_bytes(&self.x.native.code, &cs) / 4;
         let mut out = Vec::new();
         for (e, &(off, w)) in elements.iter().enumerate() {
             if w != 1 {
                 return None;
             }
             let bytes = at.checked_add(off)?;
-            if bytes % 4 != 0 || bytes / 4 >= cs.lds_bytes() / 4 {
+            if bytes % 4 != 0 || bytes / 4 >= lds_dwords {
                 return None;
             }
             out.push((bytes, constant(data.get(e)?)?));
@@ -16050,8 +16155,7 @@ impl<'a> Lower<'a> {
             && self.s.lds_dwords > 0
             && matches!(inst.fields, Fields::Ds { .. })
             && !(name.starts_with("ds_swizzle") || name.contains("permute"))
-            && lds_wave_fence_on()
-            && !super::by_hash::current_no_lds_fence();
+            && (self.fixed.lds_fence || lds_wave_fence_on() && !super::by_hash::current_no_lds_fence());
         if live.is_none() || lds_barrier || lds_wave_fence {
             self.close_span();
         }
@@ -16265,6 +16369,19 @@ impl<'a> Lower<'a> {
     fn lds_meeting(&mut self) {
         self.meets.push(self.cur_ir);
         let mode = self.meeting_mode();
+        let void = self.s.t.void;
+        self.s.op(self.cur, "barrier", Attr::NoDuplicate, void, 80, &[mode]);
+    }
+
+    /// The barrier of a console wait for stores that stands before instruction `i` of block
+    /// `b` ([`store_waits`]), if one does.
+    fn store_wait(&mut self, b: usize, i: usize) {
+        let Some(&mode) = self.fixed.store_waits.get(&(b, i)) else { return };
+        self.close_span();
+        if mode & 1 != 0 {
+            self.meets.push(b);
+        }
+        let mode = self.s.m.i32(mode);
         let void = self.s.t.void;
         self.s.op(self.cur, "barrier", Attr::NoDuplicate, void, 80, &[mode]);
     }
@@ -17262,7 +17379,7 @@ impl<'a> Lower<'a> {
                         1 => 2,
                         2 => 4,
                         4 => 6,
-                        5 => array_kind(un, ui.machine.offset).into(),
+                        5 => array_kind(un, ui.machine.offset),
                         _ => return Err("an image dimension (cube or MSAA)"),
                     };
                     ((kind | u, 0x409), Some(kind))
@@ -17423,11 +17540,17 @@ impl<'a> Lower<'a> {
                 let hi = self.s.m.bin(c, Bin::And, hi, mask);
                 let ht = self.s.m.bin(c, Bin::Shl, height, k14);
                 let d2 = self.s.m.bin(c, Bin::Or, hi, ht);
-                let ty = [0, 8, 9, 0, 10, 0, 12, 13][kind as usize];
-                let base = k(self, 0xFAC | ty << 28);
-                let last = self.s.m.bin(c, Bin::Shl, levels, k16);
-                let d3 = self.s.m.bin(c, Bin::Or, base, last);
-                vec![(1, d1), (2, d2), (3, d3), (4, depth)]
+                // The cube array's host dimensions give its width and height, but not the
+                // corresponding guest descriptor type or depth field. Leave those words missing
+                // as we do for the other descriptor fields we cannot reconstruct.
+                if let Some(ty) = guest_image_type(kind) {
+                    let base = k(self, 0xFAC | ty << 28);
+                    let last = self.s.m.bin(c, Bin::Shl, levels, k16);
+                    let d3 = self.s.m.bin(c, Bin::Or, base, last);
+                    vec![(1, d1), (2, d2), (3, d3), (4, depth)]
+                } else {
+                    vec![(1, d1), (2, d2)]
+                }
             }
             None => {
                 // A raw view counts bytes; the descriptor's record count is in elements.
@@ -20135,6 +20258,12 @@ impl<'a> Lower<'a> {
                     "v_max_f32" => self.max_min(true, a, bb),
                     _ => self.max_min(false, a, bb),
                 };
+                if let ("v_mul_f32" | "v_mul_legacy_f32", Some(tripled)) = (name, &mut self.tripled) {
+                    let three = |x: V| self.s.m.float_k(x) == Some(3.0);
+                    if three(a) || three(bb) {
+                        tripled.insert(r, if three(a) { bb } else { a });
+                    }
+                }
                 float(self, r)
             }
             "v_fma_f32" | "v_fmaak_f32" | "v_fmamk_f32" => {
@@ -20413,6 +20542,14 @@ impl<'a> Lower<'a> {
             }
             "v_cvt_i32_f32" | "v_cvt_u32_f32" | "v_cvt_flr_i32_f32" | "v_cvt_rpi_i32_f32" => {
                 let mut a = f(self, 0)?;
+                if name == "v_cvt_u32_f32"
+                    && let Some(&index) = self.tripled.as_ref().and_then(|t| t.get(&a))
+                {
+                    let index = self.s.m.cast(c, Cast::FpToUi, index, self.s.t.i32);
+                    let three = self.s.m.i32(3);
+                    let r = self.s.m.bin(c, Bin::Mul, index, three);
+                    return int(self, r);
+                }
                 if name == "v_cvt_rpi_i32_f32" {
                     // Floor the exact `x + 0.5`: an f32 addition first rounds
                     // values just below 0.5 (e.g. 0.49999997) up to 1.0 and
@@ -22462,8 +22599,29 @@ impl<'a> Lower<'a> {
             }
             _ => return Err(inst.name()),
         };
+        let r = self.lift_limit(inst, r);
         self.lane_bits_for(inst, r);
         Ok(())
+    }
+
+    /// The result `r` of the compare `inst`, or what the program's lifted limit makes of it:
+    /// true for the limit's own compare, and for one behind it the fixed result where the limit
+    /// did not hold.
+    fn lift_limit(&mut self, inst: &Inst, r: V) -> V {
+        let Some(lifted) = self.lifted_limit else {
+            return r;
+        };
+        let at = inst.machine.offset;
+        if at == lifted.limit {
+            self.within_limit = Some(r);
+            return self.s.m.bool(true);
+        }
+        let over = lifted.over.iter().find(|e| e.0 == at);
+        let (Some(&(_, over)), Some(within)) = (over, self.within_limit) else {
+            return r;
+        };
+        let over = self.s.m.bool(over);
+        self.s.m.select(self.cur, within, r, over)
     }
 
     fn lane(&mut self, inst: &Inst, value: Option<bool>) {
@@ -22890,7 +23048,7 @@ impl<'a> Lower<'a> {
                 (5, 3)
             }
             4 => (6, 2),
-            5 => (array_kind(name, inst.machine.offset).into(), 3),
+            5 => (array_kind(name, inst.machine.offset), 3),
             _ => return Err("an image dimension (cube loads or MSAA)"),
         };
         // Address VGPRs in order.
@@ -23238,12 +23396,17 @@ impl<'a> Lower<'a> {
                     }
                     *slot = to_float(l, x);
                 }
+                if kind == 9 {
+                    let layer = l.s.m.cast(c, Cast::FpToUi, cs[2], l.s.t.i32);
+                    let (three, seven) = (l.s.m.i32(3), l.s.m.i32(7));
+                    let nth = l.s.m.bin(c, Bin::LShr, layer, three);
+                    cs[3] = l.s.m.cast(c, Cast::UiToFp, nth, l.s.t.f32);
+                    let face = l.s.m.bin(c, Bin::And, layer, seven);
+                    cs[2] = l.s.m.cast(c, Cast::UiToFp, face, l.s.t.f32);
+                }
                 if cube {
-                    let (dir, slice) = l.cube_direction(cs[0], cs[1], cs[2], kind == 9);
+                    let dir = l.cube_direction(cs[0], cs[1], cs[2]);
                     cs[..3].copy_from_slice(&dir);
-                    if let Some(slice) = slice {
-                        cs[3] = slice;
-                    }
                 }
                 if *unorm {
                     // Texel coordinates: divided by the size of level 0.
@@ -24047,11 +24210,9 @@ impl<'a> Lower<'a> {
     /// The direction a cube sample's face coordinates stand for: the
     /// console takes s and t in [1, 2] (`v_cubesc`/`v_cubetc` over
     /// `|v_cubema|`, plus 1.5) and the face id (`v_cubeid`), which the
-    /// host's cube sampling turns back into the same texel.
-    /// With `array` the view is a cube array, whose third coordinate is the face plus 8 times
-    /// the slice: the slice too, as the host's sampler takes it. Adapted from
-    /// PANDIK-WERFESR-SHADDER d35e263899 (GPL-3.0-or-later).
-    fn cube_direction(&mut self, s: V, t: V, face: V, array: bool) -> ([V; 3], Option<V>) {
+    /// host's cube sampling turns back into the same texel. (A cube array's
+    /// layer is the face plus 8 x the cube: [`array_kind`], `image`.)
+    fn cube_direction(&mut self, s: V, t: V, face: V) -> [V; 3] {
         let c = self.cur;
         let k = |l: &mut Self, v: f32| l.s.m.f32(v.to_bits());
         let (two, three) = (k(self, 2.0), k(self, 3.0));
@@ -24065,21 +24226,14 @@ impl<'a> Lower<'a> {
             self.s.m.bin(c, Bin::Sub, z, v),
         );
         let (one, mone) = (k(self, 1.0), k(self, -1.0));
-        let mut f = self.s.m.cast(c, Cast::FpToUi, face, self.s.t.i32);
-        let mut slice = None;
-        if array {
-            let (three, seven) = (self.s.m.i32(3), self.s.m.i32(7));
-            let n = self.s.m.bin(c, Bin::LShr, f, three);
-            slice = Some(self.s.m.cast(c, Cast::UiToFp, n, self.s.t.f32));
-            f = self.s.m.bin(c, Bin::And, f, seven);
-        }
+        let f = self.s.m.cast(c, Cast::FpToUi, face, self.s.t.i32);
         // Per face +x, -x, +y, -y, +z, -z.
         let table = [
             [one, mone, u, u, u, nu],
             [nv, nv, one, mone, nv, nv],
             [nu, u, v, nv, one, mone],
         ];
-        let dir = table.map(|row| {
+        table.map(|row| {
             let mut r = row[0];
             for (n, &x) in row.iter().enumerate().skip(1) {
                 let kn = self.s.m.i32(n as u32);
@@ -24087,8 +24241,7 @@ impl<'a> Lower<'a> {
                 r = self.s.m.select(c, is, x, r);
             }
             r
-        });
-        (dir, slice)
+        })
     }
 
     /// A buffer atomic `op` (an `atomicBinOp` operation, or `u32::MAX` for
@@ -26536,19 +26689,34 @@ mod rne_tests {
 
 
 
-/// The DXIL shape of an image access `name` of the console's 2D array dimension: a 2D array
-/// (7), or a cube array (9) where the program in hand samples one (`by_hash::CUBE_ARRAYS`).
-/// The console has one dimension for both, and its code names a cube array's texel by the face
-/// coordinates and the face plus 8 times the slice. Adapted from PANDIK-WERFESR-SHADDER
-/// d35e263899 (GPL-3.0-or-later).
-fn array_kind(name: &str, offset: usize) -> u8 {
-    if name == "image_sample_lz"
-        && super::by_hash::current_lowering().cube_array_sample == Some(offset)
-    {
-        9
-    } else {
-        7
+/// The guest image descriptor's type for a host kind we know how to reconstruct.
+fn guest_image_type(kind: u32) -> Option<u32> {
+    [0, 8, 9, 0, 10, 0, 12, 13].get(kind as usize).copied()
+}
+
+#[cfg(test)]
+#[test]
+fn unknown_guest_image_type_is_not_fabricated() {
+    // All previously supported descriptor dimensions retain their original type.
+    for (kind, ty) in [(1, 8), (2, 9), (4, 10), (6, 12), (7, 13)] {
+        assert_eq!(guest_image_type(kind), Some(ty));
     }
+    // A host cube array has no established guest type/depth reconstruction.
+    assert_eq!(guest_image_type(9), None);
+    assert_eq!(guest_image_type(u32::MAX), None);
+}
+
+/// The host's kind of view for an image access `name` at `offset` of the console's 2D array
+/// dimension: a 2D array (7), or a cube array (9) where the program in hand samples one
+/// (`by_hash::CUBE_ARRAYS`, either always through `Lowering::cube_array` or through the fork's
+/// opt-in `Lowering::cube_array_sample`). The console has one dimension for both, and its code
+/// names a cube array's texel by the face coordinates and the face plus 8 times the slice.
+/// Adapted from PANDIK-WERFESR-SHADDER d35e263899 (GPL-3.0-or-later).
+fn array_kind(name: &str, offset: usize) -> u32 {
+    let l = super::by_hash::current_lowering();
+    let cubes = name == "image_sample_lz"
+        && (l.cube_array == Some(offset) || l.cube_array_sample == Some(offset));
+    if cubes { 9 } else { 7 }
 }
 
 /// Whether the console's immediate sampler with words 0 and 2 (`SQ_IMG_SAMP_WORD0-3`) takes a
@@ -32102,6 +32270,10 @@ mod lds_fence_tests {
         assert_eq!(fenced.cs_group_size, 32, "4x8 threadgroup reports 32 threads");
         assert_eq!(run(false, false).lds_fences, 0, "no fence with the switch off");
         assert_eq!(run(true, true).lds_fences, 0, "no fence when Rule::NoLdsFence suppresses it");
+        // A program of `by_hash::LAMP_SHADOW_FENCE` has both on a card without the switch.
+        crate::scope::with_cell(&super::super::by_hash::TEST_FENCES_GROUP_MEMORY, true, || {
+            assert_eq!(run(false, false).lds_fences, 2, "a listed program");
+        });
     }
 
     /// The wave size and the group barriers made and left out for the LDS accesses of a native

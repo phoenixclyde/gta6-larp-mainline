@@ -330,6 +330,7 @@ class HostmemAccounts:
         except (ValueError, RecursionError):
             self.invalid += 1
             return
+        self.last = instant
         self.samples.append((instant, account))
 
     def _append(self, instant, text):
@@ -377,7 +378,6 @@ class HostmemAccounts:
         if (self.last is not None and instant <= self.last) or len(self.samples) >= _HOSTMEM_MAX_SAMPLES:
             self.invalid += 1
             return
-        self.last = instant
         self._append(instant, match[2])
 
     def observe(self, lines):

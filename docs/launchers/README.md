@@ -29,11 +29,11 @@ To check the retry behaviour without starting the game, run `pwsh -NoProfile -Ex
 
 ## Optional: External MFG Unlocker (RTX 20/30)
 
-RTX 40 (Ada) and RTX 50 (Blackwell) GPUs use `larp`'s built-in MFG unlocker (`LARP_MFG_UNLOCKER=1` or `F10` -> **MFG Unlocker**) without any external DLL.
+RTX 40 (Ada) and RTX 50 (Blackwell) GPUs use `larp`'s built-in MFG unlocker (`LARP_MFG_UNLOCKER=1` or `F10` -> **Multi frame generation unlock**) without any external DLL.
 
 If you use a third-party `MFGUnlocker.dll` or `winmm.dll` (for example on RTX 20/30 alongside NVIDIA Streamline DLLs in `bin\streamline\`):
 
-1. **Auto-discovery (recommended):** Place `MFGUnlocker.dll` or `winmm.dll` in `Larp\mfg\`, `Larp\bin\mfg\`, or `%LOCALAPPDATA%\larp\mfg-unlocker\`, and enable `LARP_MFG_UNLOCKER=1` (or `F10` -> **MFG Unlocker**). From v1.4-rc.1 an MFG Unlocker in `Larp\mfg\` or `Larp\bin\mfg\` is recognised by its version resource and used without that switch; `LARP_MFG_UNLOCKER=0` keeps it out.
+1. **Auto-discovery (recommended):** Place `MFGUnlocker.dll` or `winmm.dll` in `Larp\mfg\`, `Larp\bin\mfg\`, or `%LOCALAPPDATA%\larp\mfg-unlocker\`, and enable `LARP_MFG_UNLOCKER=1` (or `F10` -> **Multi frame generation unlock**). From v1.4-rc.1 an MFG Unlocker in `Larp\mfg\` or `Larp\bin\mfg\` is recognised by its version resource and used without that switch; `LARP_MFG_UNLOCKER=0` keeps it out.
 2. **Custom folder via `LARP_MFG_UNLOCKER_DLL`:** If you place the DLL at `Larp\bin\mfg-unlocker\MFGUnlocker.dll`, use a launcher-relative path rather than a hardcoded drive letter:
    - In `user.ps1` in the `Larp` folder (copy `user.example.ps1` to make it; updates keep it, while they replace `bin\launch.ps1`):
      ```powershell

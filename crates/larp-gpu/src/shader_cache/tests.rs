@@ -113,6 +113,7 @@ fn base_settings() -> SettingsKeyInputs<'static> {
         single_return: false,
         no_live_quads: None,
         heap_nonuniform_key: None,
+        folds_count_test: false,
         kills_go_on: None,
         host_float_bits: 0,
         host_nvidia: true,
@@ -579,7 +580,13 @@ fn typed_switches_are_skipped_by_extra_switch_collection() {
     }
 
     // The per-program rules must not invalidate unrelated translations.
-    let scoped = ["LARP_WIDE_JOINS_ANY_GROUP", "LARP_HEAT_HAZE", "LARP_LAMP_CONTACT_SHADOWS", "LARP_DEPTH_OF_FIELD"];
+    let scoped = [
+        "LARP_WIDE_JOINS_ANY_GROUP",
+        "LARP_HEAT_HAZE",
+        "LARP_LAMP_CONTACT_SHADOWS",
+        "LARP_LOW_LIGHT_HISTORY",
+        "LARP_DEPTH_OF_FIELD",
+    ];
     assert!(scoped.iter().all(|sw| larp_shader::SWITCHES.contains(sw)));
     let all_set = collect_extra_switches(larp_shader::SWITCHES, |_| Some(OsString::from("1")));
     for &sw in larp_shader::SWITCHES {
@@ -1775,6 +1782,7 @@ fn resolved_host_settings_change_both_keys() {
     check(SettingsKeyInputs { w32_barrier_opt: true, ..base.settings });
     check(SettingsKeyInputs { no_live_quads: Some("all"), ..base.settings });
     check(SettingsKeyInputs { heap_nonuniform_key: Some("3e28ebd6128bd351"), ..base.settings });
+    check(SettingsKeyInputs { folds_count_test: true, ..base.settings });
     check(SettingsKeyInputs { barycentrics_emulated: true, ..base.settings });
     check(SettingsKeyInputs { host_is_intel: true, ..base.settings });
     check(SettingsKeyInputs { legacy_mul_one_compare: true, ..base.settings });

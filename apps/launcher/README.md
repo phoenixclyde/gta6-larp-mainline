@@ -10,7 +10,7 @@ It finds your graphics card, offers the LARP build made for it, downloads and ch
 
 | Area | What you get |
 |---|---|
-| First start | Four steps, as in owsware's mockups: choose the game folder (the one with `appxmanifest.xml` and the game's executable), choose where saves and cache live, choose the light or dark look. A player without settings or saves is also asked whether the game opens in full screen or in a window. The folder can be picked, typed (the field says at once whether the manifest is there) or found for you ("Find it for me" looks in the `XboxGames` folder of each drive). |
+| First start | Steps as in owsware's mockups: choose the game folder (the one with `appxmanifest.xml` and the game's executable), choose where saves and cache live, see what the PC checks found and take the recommended settings with one click, choose the light or dark look. Every step can be skipped, and Settings can run the setup again; files that are there already change only with a yes. A player without settings or saves is also asked whether the game opens in full screen or in a window. The folder can be picked, typed (the field says at once whether the manifest is there) or found for you ("Find it for me" looks in the `XboxGames` folder of each drive). |
 | Home | The game's own title, icon and banner (read from your folder, never shipped; a banner picture of your own can be chosen instead), LARP version, PLAY / STOP, console profile (Series X or Series S), playtime, last played, sessions, average FPS, and as many achievements as fit in one row. |
 | Versions | Card and system detection, the right build per card (NVIDIA, AMD, Intel Arc, Linux), pre-releases shown, install, repair, update, one step back. |
 | Downloads | HTTPS only, resumable, every file checked against its published SHA-256 before anything is unpacked. A file without a published checksum is refused. |
@@ -34,6 +34,7 @@ It finds your graphics card, offers the LARP build made for it, downloads and ch
 | Links | Support on Ko-fi, Website (larpcity.xyz, the one community link), About. |
 | Discord | Rich presence, off until enabled and an application ID is set; the section is shown only when already configured. |
 | Launcher updates | A notice only, from an address already configured; it never downloads or replaces the launcher. |
+| PC checks | A page that says in plain words what on the PC can make the game crash or stutter (memory Windows can still hand out and the page file, RAM and its speed, card, driver age, NVIDIA shader heap and cache, hard disk or SSD and free space, Windows version, power plan) and what to do about each. Read-only, without administrator rights; what cannot be read is "not known", never a fault. PLAY asks first only when the game would run out of memory or the next save may not fit. |
 | NVIDIA shader heap | Windows with an NVIDIA card: Settings says whether it is set for `larp.exe`, the size recommended for the card's memory, and has the command to copy for an administrator's PowerShell. Home has a note while it is too small. |
 
 ## Accessibility

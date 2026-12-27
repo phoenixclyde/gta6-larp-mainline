@@ -111,6 +111,14 @@ pub(crate) fn hold_freed() -> bool {
     })
 }
 
+/// Whether a list the title closed and does not submit stops holding what is
+/// let go of after a while (`crate::descriptor::stage`, "Lists given up").
+#[inline]
+pub(crate) fn give_up_lists() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    env_bool(&ON, "LARP_GIVE_UP_LISTS", "freed memory does not wait for ever for a list closed and not submitted")
+}
+
 #[inline]
 pub(crate) fn opt_release_held() -> bool {
     #[cfg(test)]

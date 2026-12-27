@@ -480,7 +480,9 @@ pub(crate) extern "system" fn wait(
     let plan = pacing.split_wait(wait, limit);
     let slept = plan.slept_us();
     crate::framewaits::slept(slept);
+    let waited = crate::overlay::waits::wait();
     plan.run(pacing.reaches_blocking_tick(wait, limit));
+    drop(waited);
     let hr = if wait > limit {
         TIMEOUT
     } else {

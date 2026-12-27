@@ -13,6 +13,11 @@ thread_local! {
     /// [`Module::listing`] of the last module finished on this thread, after
     /// its clean-up, for tests.
     pub(crate) static LISTING: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) };
+    /// For tests: leave the group waits in the ways of a branch as the lowering made them
+    /// ([`Module::even_meetings`]).
+    pub(crate) static TEST_UNEVEN_MEETINGS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// [`Module::waits_apart`] of the last module finished on this thread.
+    pub(crate) static WAITS_APART: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// Where the shader reads its user data: `b0` in this space.
@@ -1110,12 +1115,29 @@ impl Shader {
         if self.mesh.is_none() && self.threads.is_some() && super::w32_barrier_opt() {
             self.m.drop_idle_meetings();
         }
+        // (one console wave takes every branch as a whole)
+        let several = self.host_threads().is_some_and(|t| t.iter().product::<u32>() > 64);
+        #[cfg(test)]
+        let several = several && !TEST_UNEVEN_MEETINGS.get();
+        if several && self.mesh.is_none() && self.wave_size.is_some_and(|lanes| lanes < 64) {
+            self.m.even_meetings();
+        }
         self.fix_road_normals();
         if super::legacy_mul_one_compare() {
             self.join_zero_tests();
         }
+        if super::by_hash::current_lowering().fenced_meetings
+            && let (Some(threads), Some(lanes)) = (self.host_threads(), self.wave_size)
+            && lanes < 64
+            && threads.iter().product::<u32>() > lanes
+        {
+            self.m.meet_before_the_closing_count();
+        }
         #[cfg(test)]
-        LISTING.with(|l| l.replace(self.m.listing()));
+        {
+            LISTING.with(|l| l.replace(self.m.listing()));
+            WAITS_APART.set(self.m.waits_apart());
+        }
         let pixel = self.program_kind().1 == 0;
         // Tests can exercise both exit policies without changing process-wide switches.
         let (defer, single) =

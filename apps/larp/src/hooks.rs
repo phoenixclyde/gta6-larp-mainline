@@ -34,7 +34,10 @@ pub fn fence_wait(blake3_hex: &str, base: usize) {
             base + f.rva, f.entry, f.rip_relative, fence_wait_detour as *const () as usize, &FENCE_WAIT_ORIG,
         )
     } {
-        Ok(()) => tracing::info!("hook: installed title fence wait"),
+        Ok(()) => {
+            larp_gpu::overlay::waits::render_seen();
+            tracing::info!("hook: installed title fence wait");
+        }
         Err(error) => tracing::warn!(%error, "hook: could not install title fence wait"),
     }
 }
@@ -56,6 +59,7 @@ fn fence_reached(observed: u64, expected: u64) -> bool {
 }
 
 extern "system" fn fence_wait_detour(obj: *const c_void, expected: u64, desc: *const FenceDesc, mode: u8) {
+    let _waited = larp_gpu::overlay::waits::wait();
     let fallback = || {
         FALLBACKS.fetch_add(1, Ordering::Relaxed);
         type Original = extern "system" fn(*const c_void, u64, *const FenceDesc, u8);

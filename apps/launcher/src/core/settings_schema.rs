@@ -284,7 +284,7 @@ pub const SETTINGS: &[Setting] = &[
         "Performance panel",
         GROUP_DISPLAY,
         Target::Env,
-        Kind::Choice(&[("mini", "Small"), ("1", "Medium"), ("0", "Off")]),
+        Kind::Choice(&[("mini", "Small"), ("1", "Medium"), ("full", "Large"), ("0", "Off")]),
         "off",
         "Frame rate and frame times in a corner of the picture. F9 changes it while playing.",
     ),

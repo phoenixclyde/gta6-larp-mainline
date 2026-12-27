@@ -4,6 +4,8 @@ use std::io;
 #[derive(Clone, Copy)]
 pub(super) enum Kind {
     Asset,
+    /// Sector-rounded bytes of the reads past Windows' file cache (`past_cache`).
+    AssetPastCache,
     /// Sector-rounded bytes returned during the existing uncached inflate retry.
     AssetUncachedRetry,
     StoreRecord,
@@ -47,31 +49,15 @@ impl ReadTally {
 
 /// Clocks and totals are compiled out without diagnostics.
 pub(super) fn measure<T, E>(
-    kind: Kind,
+    _kind: Kind,
     run: impl FnOnce(&mut ReadTally) -> Result<T, E>,
 ) -> Result<T, E> {
-    measure_with(kind, run, Result::is_err)
-}
-
-/// Same accounting for the existing best-effort uncached read loop.
-pub(super) fn measure_optional<T>(
-    kind: Kind,
-    run: impl FnOnce(&mut ReadTally) -> Option<T>,
-) -> Option<T> {
-    measure_with(kind, run, Option::is_none)
-}
-
-fn measure_with<T>(
-    _kind: Kind,
-    run: impl FnOnce(&mut ReadTally) -> T,
-    _failed: impl FnOnce(&T) -> bool,
-) -> T {
     let mut tally = ReadTally::default();
     #[cfg(feature = "diagnostics")]
     let start = std::time::Instant::now();
     let result = run(&mut tally);
     #[cfg(feature = "diagnostics")]
-    on::add(_kind, tally, _failed(&result), start.elapsed());
+    on::add(_kind, tally, result.is_err(), start.elapsed());
     result
 }
 
@@ -105,6 +91,7 @@ mod on {
     }
 
     static ASSET: Counters = Counters::new();
+    static ASSET_PAST_CACHE: Counters = Counters::new();
     static ASSET_UNCACHED_RETRY: Counters = Counters::new();
     static STORE_RECORD: Counters = Counters::new();
 
@@ -114,6 +101,7 @@ mod on {
         }
         let counters = match kind {
             Kind::Asset => &ASSET,
+            Kind::AssetPastCache => &ASSET_PAST_CACHE,
             Kind::AssetUncachedRetry => &ASSET_UNCACHED_RETRY,
             Kind::StoreRecord => &STORE_RECORD,
         };
@@ -130,6 +118,7 @@ mod on {
     pub(in super::super) fn report() {
         for (kind, counters) in [
             ("asset source", &ASSET),
+            ("asset source past the file cache (sector-rounded)", &ASSET_PAST_CACHE),
             ("asset uncached retry (sector-rounded)", &ASSET_UNCACHED_RETRY),
             ("decoded store record", &STORE_RECORD),
         ] {

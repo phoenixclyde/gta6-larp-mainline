@@ -21,6 +21,8 @@ mod font;
 pub mod perf;
 mod painted;
 pub mod panels;
+pub(crate) mod steps;
+pub mod waits;
 
 use std::sync::{Arc, Mutex, TryLockError};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
@@ -200,6 +202,7 @@ enum Content {
     Panel(Panel),
     Painted(Painter),
     Small(painted::Small),
+    Medium(painted::Medium),
 }
 
 static SLOTS: [Slot; PLACES.len()] = [const { Slot::empty() }; PLACES.len()];
@@ -1418,6 +1421,7 @@ mod copy {
                 draw_place(job.place, panel, (o.width, o.height), scale, use_system_font(o.language))?
             }
             Content::Small(small) => painted(small.paint(o.height, scale))?,
+            Content::Medium(medium) => painted(medium.paint(o.height, scale))?,
             Content::Painted(paint) => painted(paint(o.width, o.height)?)?,
         };
         let picture = squeeze(picture, o.squeeze.0 as f32 / 4096.0, o.squeeze.1 as f32 / 4096.0);
@@ -3066,7 +3070,7 @@ mod copy {
                     _ => Mode::Solid,
                 };
                 let scale = match content {
-                    Content::Small(_) => super::panels::scale(),
+                    Content::Small(_) | Content::Medium(_) => super::panels::scale(),
                     _ if place == Place::Middle => 1.0,
                     _ => corner_scale(height),
                 };
@@ -3981,7 +3985,7 @@ mod notice_tests {
         let shown = shown.as_ref().unwrap();
         let panel = match &*shown.content {
             Content::Panel(panel) => panel.clone(),
-            Content::Painted(_) | Content::Small(_) => panic!("a painted picture at the top"),
+            Content::Painted(_) | Content::Small(_) | Content::Medium(_) => panic!("a painted picture at the top"),
         };
         let texts = panel.rows.iter().map(|r| match r.band {
             Band::Rule => "-".to_string(),

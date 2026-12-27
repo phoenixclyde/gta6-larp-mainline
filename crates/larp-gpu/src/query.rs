@@ -328,6 +328,12 @@ impl OnList {
     pub(crate) fn hold(&self, answers: &Arc<Answers>) {
         self.state().hold(answers);
     }
+    /// The answers the list's steps name ([`OnList::hold`]): for a list that is
+    /// given back with the values it stores alone, which name them still, to hold
+    /// again (`crate::host::HostList::keep_writes_only`).
+    pub(crate) fn held(&self) -> Vec<Arc<Answers>> {
+        self.state().held.clone()
+    }
     fn state(&self) -> std::sync::MutexGuard<'_, Queries> {
         self.state.lock().unwrap_or_else(|e| e.into_inner())
     }
@@ -1256,5 +1262,101 @@ mod own_check_tests {
                 assert!(!own_check_hit(0x1000));
             },
         );
+    }
+}
+
+#[cfg(test)]
+mod left_out_tests {
+    use super::{Answers, OLD};
+    use crate::queue::Written;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+
+    /// What the title's memory gets from a list left out: a query's answer where
+    /// it was resolved, a compacted size, a plain value.
+    #[derive(Default)]
+    struct Stored {
+        resolved: AtomicU64,
+        size: AtomicU64,
+        plain: AtomicU64,
+    }
+
+    /// A list given up and submitted after all, given back with the values it
+    /// stores alone (`HostList::keep_writes_only`): one that counted query 1 of
+    /// `answers` and resolved it, copied a compacted size and wrote a value. The
+    /// count and the size were in buffers that go with the list: `gone`.
+    fn left_out(answers: &Arc<Answers>, gone: &[AtomicU64; 2], stored: &Stored) -> crate::host::HostList {
+        let (list, _log) = crate::host::pix_test_support::mock_host_list();
+        list.queries().hold(answers);
+        let answer = answers.answer(1);
+        list.defer_write(answer as *mut u8, Written::Own(0), 8);
+        list.defer_write(answer as *mut u8, Written::Add(gone[0].as_ptr() as usize), 8);
+        list.defer_write(stored.resolved.as_ptr().cast(), Written::Answer(answer), 8);
+        list.defer_write(stored.size.as_ptr().cast(), Written::Mapped(gone[1].as_ptr() as usize), 8);
+        list.defer_write(stored.plain.as_ptr().cast(), Written::Value(7), 8);
+        let mut evicted = crate::host::RecycledBindBuffers::default();
+        list.keep_writes_only(&mut evicted);
+        drop(evicted);
+        list
+    }
+
+    fn answers() -> Arc<Answers> {
+        Arc::new(Answers { words: (0..2).map(|_| [AtomicU64::new(3), AtomicU64::new(0)]).collect() })
+    }
+
+    /// As the submission makes them.
+    fn store(list: &crate::host::HostList) {
+        for (at, what, bytes) in list.deferred_writes() {
+            what.write(at as *mut u8, bytes);
+        }
+    }
+
+    /// The stores name the answers of the title's queries, which the list alone
+    /// may hold by then: the title has released the heap.
+    #[test]
+    fn a_list_left_out_holds_the_answers_it_stores_into() {
+        let (answers, gone, stored) = (answers(), [AtomicU64::new(5), AtomicU64::new(9)], Stored::default());
+        let list = left_out(&answers, &gone, &stored);
+        assert_eq!(Arc::strong_count(&answers), 2, "held until the list is cleared");
+        store(&list);
+        assert_eq!(stored.plain.load(Relaxed), 7);
+        list.release();
+        assert_eq!(Arc::strong_count(&answers), 1);
+    }
+
+    /// Its query heap serves another list from then on: what is counted there is
+    /// not this query's. The query is one the host could not count.
+    #[test]
+    fn a_list_left_out_reads_no_count_of_a_query_heap() {
+        let (answers, gone, stored) = (answers(), [AtomicU64::new(5), AtomicU64::new(9)], Stored::default());
+        let list = left_out(&answers, &gone, &stored);
+        let writes = list.deferred_writes();
+        assert!(writes.iter().all(|(_, what, _)| !matches!(what, Written::Add(_))), "{writes:?}");
+        store(&list);
+        assert_eq!(answers.words[1][0].load(Relaxed), OLD, "seen, not hidden and not what another list counted");
+        assert_eq!(stored.resolved.load(Relaxed), OLD);
+        assert_eq!(answers.words[0][0].load(Relaxed), 3, "no other query is touched");
+    }
+
+    /// A size in a mapped buffer the list held is not read once the buffer is
+    /// let go of. (A list that stores one is not given up at all.)
+    #[test]
+    fn a_list_left_out_stores_no_size_from_a_buffer_let_go_of() {
+        let (answers, gone, stored) = (answers(), [AtomicU64::new(5), AtomicU64::new(9)], Stored::default());
+        let list = left_out(&answers, &gone, &stored);
+        let writes = list.deferred_writes();
+        assert!(writes.iter().all(|(_, what, _)| !matches!(what, Written::Mapped(_))), "{writes:?}");
+        store(&list);
+        assert_eq!((stored.size.load(Relaxed), stored.plain.load(Relaxed)), (0, 7));
+    }
+
+    /// The values are stored once: the list's next reset clears it, although
+    /// nothing was recorded on it since it was given back.
+    #[test]
+    fn a_list_left_out_is_cleared_at_its_next_reset() {
+        let (answers, gone, stored) = (answers(), [AtomicU64::new(5), AtomicU64::new(9)], Stored::default());
+        let list = left_out(&answers, &gone, &stored);
+        assert_eq!(list.deferred_writes().len(), 4);
+        assert!(list.dirty());
     }
 }

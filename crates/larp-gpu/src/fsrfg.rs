@@ -800,6 +800,27 @@ fn matching_generator<T>(generator: &Option<(ProxyKey, T)>, key: ProxyKey) -> Op
     generator.as_ref().filter(|(current, _)| *current == key).map(|(_, context)| context)
 }
 
+/// The visible armed state and proof that the vendor no longer owns the
+/// callback are distinct. A failed off call may leave an older callback
+/// installed even after the host falls back to plain presentation. Only an
+/// explicit context replacement retries that uncertain drain.
+fn confirm_proxy_disable(
+    armed: &mut bool,
+    pending: &mut bool,
+    retry_pending: bool,
+    ui_cleared: bool,
+    detach_and_wait: impl FnOnce() -> (bool, bool),
+) -> bool {
+    let attempt = *armed || (retry_pending && *pending);
+    *armed = false;
+    if !attempt {
+        return !*pending && ui_cleared;
+    }
+    let (detached, waited) = detach_and_wait();
+    *pending = !(ui_cleared && detached && waited);
+    !*pending
+}
+
 /// AMD FidelityFX DX12 frame-interpolation proxy swap chain wrapper.
 ///
 /// Must be dropped BEFORE the associated [`IDXGISwapChain3`] inside `Presenter`,
@@ -809,6 +830,8 @@ pub(crate) struct Proxy {
     swap_chain: *mut c_void,
     generator: Option<(ProxyKey, Context)>,
     armed: bool,
+    /// A callback may still use the old generator: do not replace its context.
+    drain_pending: bool,
     ui_registered: bool,
 }
 
@@ -846,7 +869,7 @@ impl Proxy {
             output: &mut output, hwnd, desc, fullscreen_desc: std::ptr::null(),
             factory: factory.as_raw(), queue: queue.as_raw(),
         };
-        let mut proxy = Self { handle: std::ptr::null_mut(), swap_chain: std::ptr::null_mut(), generator: None, armed: false, ui_registered: false };
+        let mut proxy = Self { handle: std::ptr::null_mut(), swap_chain: std::ptr::null_mut(), generator: None, armed: false, drain_pending: false, ui_registered: false };
         // SAFETY: `request` and its linked descriptors remain live across creation.
         let result = unsafe { (api.create)(&mut proxy.handle, &mut request.header, std::ptr::null()) };
         if result != OK || output.is_null() || proxy.handle.is_null() {
@@ -892,7 +915,13 @@ impl Proxy {
             return Ok(None);
         }
         let key = ProxyKey { size, render, format, flags };
-        self.disable(swap_chain);
+        if !self.disable_checked(swap_chain, true) {
+            static SAID: std::sync::Once = std::sync::Once::new();
+            SAID.call_once(|| tracing::warn!(
+                "FSR proxy: provider did not confirm callback detach and drain; retaining the old generator for retry (said once)"
+            ));
+            return Ok(None);
+        }
         let context = Context::make(ffx::Library::Amd, size, format, render, flags)?;
         let info = (context.provider.clone(), context.memory);
         self.generator = Some((key, context));
@@ -913,6 +942,7 @@ impl Proxy {
         // preparation; mark armed first so a dispatch failure after configure still
         // detaches the callback and drains via `disable`.
         self.armed = true;
+        self.drain_pending = true;
         if let Err(err) = context.prepare(list, f, true) {
             self.disable(f.swap_chain);
             return Err(err);
@@ -932,8 +962,8 @@ impl Proxy {
             return true;
         }
         let Some(api) = ffx::api(ffx::Library::Amd).filter(|_| !self.handle.is_null()) else {
-            self.ui_registered = false;
-            return ui.is_none();
+            // Unavailable API/handle is no receipt that a prior UI registration ended.
+            return false;
         };
         let (ui_resource, flags) = match ui {
             Some(tex) => (ffx::resource(tex, ffx::STATE_PIXEL_COMPUTE_READ), UI_PREMUL_ALPHA | UI_DOUBLE_BUFFER),
@@ -968,33 +998,40 @@ impl Proxy {
     }
 
     pub(crate) fn disable(&mut self, swap_chain: *mut c_void) {
-        self.register_ui(None);
-        if !self.armed {
-            return;
-        }
-        let Some(api) = ffx::api(ffx::Library::Amd) else {
-            self.armed = false;
-            return;
-        };
-        if let Some((_, generator)) = self.generator.as_ref()
-            && !swap_chain.is_null()
-        {
-            let config = Configure {
-                header: Header::new(ffx::CONFIGURE_FRAMEGENERATION), swap_chain,
-                present_callback: std::ptr::null(), present_callback_context: std::ptr::null_mut(),
-                generation_callback: std::ptr::null(), generation_callback_context: std::ptr::null_mut(),
-                enabled: false, allow_async: false, hudless: Resource::NONE, flags: 0,
-                only_generated: false, rect: [0; 4], frame: generator.next.fetch_add(1, Relaxed),
+        let _ = self.disable_checked(swap_chain, false);
+    }
+
+    /// The caller's graphics fence alone cannot prove that the SDK's own
+    /// presentation thread no longer holds the raw generator callback handle.
+    /// On replacement, retry uncertain provider receipts even if armed is false.
+    fn disable_checked(&mut self, swap_chain: *mut c_void, retry_pending: bool) -> bool {
+        let ui_cleared = self.register_ui(None);
+        let generator = &self.generator;
+        let handle = &mut self.handle;
+        confirm_proxy_disable(&mut self.armed, &mut self.drain_pending, retry_pending, ui_cleared, || {
+            let Some(api) = ffx::api(ffx::Library::Amd) else { return (false, false) };
+            let detached = if let Some((_, generator)) = generator.as_ref()
+                && !swap_chain.is_null()
+            {
+                let config = Configure {
+                    header: Header::new(ffx::CONFIGURE_FRAMEGENERATION), swap_chain,
+                    present_callback: std::ptr::null(), present_callback_context: std::ptr::null_mut(),
+                    generation_callback: std::ptr::null(), generation_callback_context: std::ptr::null_mut(),
+                    enabled: false, allow_async: false, hudless: Resource::NONE, flags: 0,
+                    only_generated: false, rect: [0; 4], frame: generator.next.fetch_add(1, Relaxed),
+                };
+                let mut gen_handle = generator.handle;
+                // SAFETY: live generator context and proxy swap chain; detach callback first.
+                unsafe { (api.configure)(&mut gen_handle, &config.header) == OK }
+            } else {
+                false
             };
-            let mut gen_handle = generator.handle;
-            // SAFETY: live generator context and proxy swap chain; detaches callback first.
-            unsafe { (api.configure)(&mut gen_handle, &config.header) };
-        }
-        if !self.handle.is_null() {
-            // SAFETY: drains any pending interpolated presentation on the proxy thread.
-            unsafe { (api.dispatch)(&mut self.handle, &mut Header::new(WAIT_FOR_PRESENTS)) };
-        }
-        self.armed = false;
+            let waited = !handle.is_null() && unsafe {
+                // SAFETY: live swap-chain context; drain pending interpolated presentations.
+                (api.dispatch)(handle, &mut Header::new(WAIT_FOR_PRESENTS)) == OK
+            };
+            (detached, waited)
+        })
     }
 }
 
@@ -1021,13 +1058,14 @@ mod tests {
     fn incomplete_prepare_drain_defers_replacement_before_touching_the_proxy() {
         use crate::slfg::Drained;
 
-        // With no native handles, disabling still clears both registrations.
-        // A deferred change must leave even that first step to the caller.
+        // A deferred change leaves registrations untouched. With no native
+        // handles, a subsequent disable has no confirmed provider receipt.
         let mut proxy = Proxy {
             handle: std::ptr::null_mut(),
             swap_chain: std::ptr::null_mut(),
             generator: None,
             armed: true,
+            drain_pending: true,
             ui_registered: true,
         };
         for outcome in [Drained::TimedOut, Drained::Failed, Drained::DeviceRemoved] {
@@ -1035,10 +1073,61 @@ mod tests {
                 [1920, 1080], [1280, 720], DXGI_FORMAT_R16G16B16A16_FLOAT, 0, std::ptr::null_mut(), outcome,
             );
             assert_eq!(result, Ok(None), "{outcome:?}");
-            assert!(proxy.armed && proxy.ui_registered);
+            assert!(proxy.armed && proxy.drain_pending && proxy.ui_registered);
         }
         proxy.disable(std::ptr::null_mut());
-        assert!(!proxy.armed && !proxy.ui_registered);
+        assert!(!proxy.armed && proxy.drain_pending && proxy.ui_registered);
+        let result = proxy.ensure_generator(
+            [1920, 1080], [1280, 720], DXGI_FORMAT_R16G16B16A16_FLOAT, 0,
+            std::ptr::null_mut(), Drained::Reached,
+        );
+        assert_eq!(result, Ok(None), "graphics completion alone is not a vendor receipt");
+        assert!(!proxy.armed && proxy.drain_pending && proxy.ui_registered);
+    }
+
+    #[test]
+    fn proxy_replacement_requires_every_vendor_receipt_and_retries_only_on_replacement() {
+        for ui in [false, true] {
+            for detached in [false, true] {
+                for waited in [false, true] {
+                    let mut armed = true;
+                    let mut pending = true;
+                    let old = 7;
+                    let mut owner = old;
+                    let complete = confirm_proxy_disable(
+                        &mut armed, &mut pending, false, ui, || (detached, waited),
+                    );
+                    assert_eq!(complete, ui && detached && waited);
+                    assert!(!armed);
+                    assert_eq!(pending, !complete);
+                    // An ordinary later present does not repeat the vendor drain.
+                    assert_eq!(confirm_proxy_disable(
+                        &mut armed, &mut pending, false, true, || panic!("ordinary off retry"),
+                    ), complete);
+                    if !complete {
+                        // Explicit replacement retries the remembered uncertainty;
+                        // a refused callback detach or wait still preserves the old owner.
+                        if confirm_proxy_disable(
+                            &mut armed, &mut pending, true, true, || (false, true),
+                        ) {
+                            owner = 8;
+                        }
+                        assert_eq!(owner, old);
+                        assert!(pending && !armed);
+                    }
+                    if confirm_proxy_disable(
+                        &mut armed, &mut pending, true, true, || (true, true),
+                    ) {
+                        owner = 9;
+                    }
+                    assert_eq!(owner, 9);
+                    assert!(!pending && !armed);
+                }
+            }
+        }
+        let (mut armed, mut pending) = (false, false);
+        assert!(!confirm_proxy_disable(&mut armed, &mut pending, true, false,
+            || panic!("no callback to detach")), "UI unregister is still required");
     }
 
     /// Every way into the runtime's frame generation stops at the removal,

@@ -233,6 +233,10 @@ const RUNTIME_ONLY: &[&str] = &[
     "LARP_FAST_BIND_DIRTY",
     // Only which submissions of the two host queues wait for each other.
     "LARP_NARROW_RT_ORDER",
+    // Only barriers between draws.
+    "LARP_MESH_FENCE",
+    // What the title is told of a pack entry without a type (`larp_loader::entry_type`).
+    "LARP_ENTRY_TYPE_GUARD",
     "LARP_DSTORAGE_CACHE_ZLIB",
     "LARP_LAZY_BARRIERS",
     // Whether a script's read through a null address ends the title (`larp_loader::empty_reads`).
@@ -315,6 +319,8 @@ const RUNTIME_ONLY: &[&str] = &[
     "LARP_ALIAS_SHARE",
     // One barrier ahead of a pooled texture's first use (`poolheap::first_use`).
     "LARP_ALIAS_INIT",
+    // Only which flag a pooled volume is made with.
+    "LARP_LEAN_POOL_VOLUMES",
     // Which barriers wait where the pool's members share memory (`barriers`).
     "LARP_ALIAS_WAITS",
     // How long a list's draws keep the buffers they found by address (`descriptor::stage`).
@@ -397,6 +403,8 @@ const RUNTIME_ONLY: &[&str] = &[
     // Runtime capture texture ownership, not a title pipeline description.
     "LARP_FG_HUDLESS_LAZY",
     "LARP_FG_EDGE_FIX",
+    // Existing presenter fence retirement only, not title shader identity.
+    "LARP_FG_ASIDE_RETIRE",
     // Whether MVFG is given the picture without the interface (`dlssfg`
     // `mvfg_interface_on`): which picture an internal pass reads. No title
     // pipeline's description or translation follows from it.
@@ -412,6 +420,7 @@ const RUNTIME_ONLY: &[&str] = &[
     // pipelines, so no pipeline's description or translation follows from it.
     "LARP_SL_UI",
     "LARP_SL_UI_IDLE_SPARES",
+    "LARP_SL_INPUT_IDLE_TRIM",
     // Whether Streamline's swap chain presents on its own direct queue
     // (`slfg` `own_present_queue`): queue and present synchronization only;
     // no pipeline's description or translation follows from it.
@@ -510,6 +519,7 @@ const RUNTIME_ONLY: &[&str] = &[
     "LARP_DSTORAGE_BARRIER_PRIO",
     "LARP_DSTORAGE_POLL_WAIT",
     "LARP_DSTORAGE_RESOURCE_RETRY",
+    "LARP_DSTORAGE_DIRECT",
     "LARP_REA_SCHED",
     // The events the title's own jobs wait on.
     "LARP_WAIT_EVENTS",
@@ -627,6 +637,8 @@ const RUNTIME_ONLY: &[&str] = &[
     "LARP_FIRST_MOVE",
     // Which corners a structure gets whose positions are still loading (`rt::zeros_while_loading`).
     "LARP_RT_LOADING_ZEROS",
+    // Which dispatches are left out while a structure they trace is not built (`rt::unbuilt`).
+    "LARP_DROP_UNBUILT_RT",
     // Which thread asks the title for its frame reset, and when.
     "LARP_RESET_GUARD",
     // How many people and cars the title places (`larp_hle::population`):
@@ -692,6 +704,7 @@ const RUNTIME_ONLY: &[&str] = &[
     // When freed textures, copies and structures are released, nothing of a
     // pipeline.
     "LARP_HOLD_FREED",
+    "LARP_GIVE_UP_LISTS",
     "LARP_OPT_FENCE_WAIT",
     "LARP_OPT_DRAW_BIND",
     "LARP_SKIP_REPEATED_TARGETS",
@@ -760,6 +773,7 @@ const RUNTIME_ONLY: &[&str] = &[
     "LARP_UPLOAD_AHEAD",
     // Pressure trimming only changes how long unused card buffers are kept.
     "LARP_BIND_SPARE_TRIM",
+    "LARP_RT_LIVE_IDLE_TRIM",
     // The title's cache write-back loop left out while its graphics heap is
     // fed (`apps/larp` `heap_events`): CPU code only.
     "LARP_SKIP_WRITEBACK",
@@ -1914,6 +1928,8 @@ mod tests {
             ("LARP_DSTORAGE_POLL_WAIT", "1"),
             ("LARP_TITLE_PRIORITY_MIN", "-1"),
             ("LARP_DSTORAGE_RESOURCE_RETRY", "1"),
+            ("LARP_DSTORAGE_DIRECT", "0"),
+            ("LARP_DSTORAGE_DIRECT", "1"),
             ("LARP_OPT_RECORD_PRIORITY", "1"),
             ("LARP_OPT_RECORD_PRIORITY", "ab"),
             ("LARP_OPT_RECORD_PRIORITY", "0"),
@@ -1947,6 +1963,8 @@ mod tests {
             ("LARP_KEPT_MIPS_MB", "0"),
             ("LARP_SL_UI_IDLE_SPARES", "0"),
             ("LARP_SL_UI_IDLE_SPARES", "1"),
+            ("LARP_SL_INPUT_IDLE_TRIM", "0"),
+            ("LARP_SL_INPUT_IDLE_TRIM", "1"),
             ("LARP_COMMIT_PRESSURE", "0"),
             ("LARP_COMMIT_PRESSURE", "1"),
             ("LARP_FG_PARKED_MVFG_TRIM", "0"),
@@ -1955,6 +1973,8 @@ mod tests {
             ("LARP_DESCRIPTOR_STRIPES", "1"),
             ("LARP_COPY_MEMO", "0"),
             ("LARP_COPY_MEMO", "1"),
+            ("LARP_FG_ASIDE_RETIRE", "0"),
+            ("LARP_FG_ASIDE_RETIRE", "1"),
             ("LARP_OPT_SKIP_UNTOUCHED_LISTS", "0"),
             ("LARP_OPT_SKIP_UNTOUCHED_LISTS", "1"),
             ("LARP_OPT_COPY_BATCH", "0"),
@@ -1966,6 +1986,7 @@ mod tests {
             ("LARP_OPT_RELEASE_HELD", "0"),
             ("LARP_OPT_RELEASE_HELD", "1"),
             ("LARP_HOLD_FREED", "1"),
+            ("LARP_GIVE_UP_LISTS", "0"),
             ("LARP_OPT_FENCE_WAIT", "0"),
             ("LARP_OPT_FENCE_WAIT", "1"),
             ("LARP_OPT_DRAW_BIND", "0"),
@@ -2123,6 +2144,7 @@ mod tests {
         for (key, value) in [
             ("LARP_PERF_OVERLAY", "mini"),
             ("LARP_PERF_OVERLAY", "medium"),
+            ("LARP_PERF_OVERLAY", "full"),
             ("LARP_PANEL_SCALE", "150"),
             ("LARP_PANEL_CORNER", "bottom-right"),
             ("LARP_PANEL_OPACITY", "0"),
@@ -2260,6 +2282,7 @@ mod tests {
         }
         assert!(!affects_blobs(OsStr::new("LARP_RT_HIGH_FULL_REFLECTIONS")));
         assert!(!affects_blobs(OsStr::new("LARP_RT_LOADING_ZEROS")));
+        assert!(!affects_blobs(OsStr::new("LARP_DROP_UNBUILT_RT")));
         assert_ne!(with(Some(("LARP_RESOLUTION", "3840x2160"))), base);
     }
 
@@ -2546,6 +2569,8 @@ mod tests {
         assert!(!affects_blobs(OsStr::new("LARP_OVERLAY_CARD_IDLE_TRIM")));
         assert!(affects_blobs(OsStr::new("LARP_OVERLAY_CARD_IDLE_TRIM_EXTRA")));
         assert!(!affects_blobs(OsStr::new("LARP_FRAME_WAITABLE_TIMER")));
+        assert!(!affects_blobs(OsStr::new("LARP_RT_LIVE_IDLE_TRIM")));
+        assert!(affects_blobs(OsStr::new("LARP_RT_LIVE_IDLE_TRIM_EXTRA")));
         assert!(RUNTIME_ONLY.contains(&"LARP_DIAG_CHECKS"));
         assert!(!affects_blobs(OsStr::new("LARP_MIP_REUSE_FOOTPRINTS")));
         assert!(RUNTIME_ONLY.contains(&"LARP_MIP_AHEAD_PRESSURE"));
@@ -2564,6 +2589,7 @@ mod tests {
         assert!(!affects_blobs(OsStr::new("LARP_DIRTY_UPLOAD")));
         assert!(!affects_blobs(OsStr::new("LARP_CLEAN_EXIT")));
         assert!(!affects_blobs(OsStr::new("LARP_DRIVER_CACHE_FILL")));
+        assert!(!affects_blobs(OsStr::new("LARP_ENTRY_TYPE_GUARD")));
         assert!(!affects_blobs(OsStr::new("LARP_ASYNC_SAVE_COMMITS")));
         assert!(!affects_blobs(OsStr::new("LARP_EMPTY_READS")));
         assert!(RUNTIME_ONLY.contains(&"LARP_DEFER_LISTS"));
@@ -2629,6 +2655,7 @@ mod tests {
         assert!(!affects_blobs(OsStr::new("LARP_FAST_BIND_DIRTY")));
         assert!(RUNTIME_ONLY.contains(&"LARP_NARROW_RT_ORDER"));
         assert!(!affects_blobs(OsStr::new("LARP_NARROW_RT_ORDER")));
+        assert!(!affects_blobs(OsStr::new("LARP_MESH_FENCE")));
         let inputs = larp_shader::SWITCHES.iter().copied().chain(["LARP_SHADER_REPLACE", "LARP_PIPELINE_BLOBS"]);
         for input in inputs {
             assert!(affects_blobs(OsStr::new(input)), "{input} is left out of the identity");

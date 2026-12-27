@@ -139,9 +139,11 @@ static WAITING: std::sync::Mutex<Vec<usize>> = std::sync::Mutex::new(Vec::new())
 /// narrowed: every wait for the card inside a pass is also under the host's
 /// submission lock (a submission sent or waited for, a settle for a value
 /// wait), which any caller that could send work needs as well, so a
-/// narrower lock would free no one to send. It also keeps a queue from
-/// being freed while a pass reads it from its copy of [`WAITING`]
-/// ([`release`]).
+/// narrower lock would free no one to send. The one wait that is not, for
+/// fewer lists in the air, stops the pass, which goes on after it: this and
+/// the queues' locks are let go meanwhile ([`Drained::full`]). It also keeps
+/// a queue from being freed while a pass reads it from its copy of
+/// [`WAITING`] ([`release`]).
 static RELEASING: std::sync::Mutex<()> = std::sync::Mutex::new(());
 /// Set when a speculative `release_held` sees `RELEASING` busy and
 /// returns without blocking; the current holder re-checks after its pass.
@@ -474,10 +476,67 @@ fn join_ready(held: &mut VecDeque<Held>, batch: &mut Batch<crate::list::Detached
     }
 }
 
+/// What a pass over the waiting queues leaves to its caller.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Drained {
+    /// The presenting queue could not be forced past an active prefix.
+    blocked: bool,
+    /// The pass stopped behind a submission with which too many lists were in
+    /// the air. The rest is held as it was. The caller waits for fewer
+    /// ([`let_lists_land`]) with [`RELEASING`] let go, as a wait inside the
+    /// pass would hold up every submission, signal and present of the queue
+    /// and every other pass. Then it makes another pass, or leaves the rest to
+    /// one that has begun. Only a submission sent sets this, so every such
+    /// pass has sent something, and the passes end with what is held.
+    full: bool,
+}
+
+/// Sends a held submission of a queue of `kind` to the card, with those in
+/// `held` that may join it: whether too many lists are in the air now.
+fn send_held(
+    held: &mut VecDeque<Held>,
+    mut batch: Batch<crate::list::Detached>,
+    kind: u32,
+    evicted: &mut crate::host::RecycledBindBuffers,
+) -> bool {
+    #[cfg(test)]
+    if let Some(full) = tests::lists_in_air(Some(batch.after)) {
+        return full;
+    }
+    let host = crate::host::host();
+    if crate::host::late()
+        && let Some(host) = host
+    {
+        // Not waited for: the host keeps the lists until they are settled.
+        join_ready(held, &mut batch);
+        let Batch { lists, order, after } = batch;
+        return host.execute_late_unwaited(lists, order, crate::queues::for_kind(kind), after, evicted);
+    }
+    if let Some(host) = host {
+        let Batch { lists, order, .. } = batch;
+        let runs: Vec<&crate::host::HostList> = order.iter().map(|&i| lists[i].host()).collect();
+        host.execute(&runs);
+        // They have run: their host lists are used again.
+        crate::list::recycle_into(lists, &order, evicted);
+    }
+    false
+}
+
+/// The wait a pass left to its caller ([`Drained::full`]). Under no lock.
+fn let_lists_land() {
+    #[cfg(test)]
+    if tests::lists_in_air(None).is_some() {
+        return;
+    }
+    if let Some(host) = crate::host::host() {
+        host.wait_for_fewer_lists();
+    }
+}
+
 /// Drains ready work on every queue, allowing only the presenting queue to
-/// pass unmet waits when a presenting queue address is supplied.
-/// True if the presenting queue could not be forced past an active prefix.
-fn drain_held(presenting: Option<usize>, evicted: &mut crate::host::RecycledBindBuffers) -> bool {
+/// pass unmet waits when a presenting queue address is supplied. Stops where
+/// too many lists are in the air ([`Drained::full`]).
+fn drain_held(presenting: Option<usize>, evicted: &mut crate::host::RecycledBindBuffers) -> Drained {
     drain_held_with(presenting, evicted, emit_pix_op)
 }
 
@@ -485,8 +544,8 @@ fn drain_held_with(
     presenting: Option<usize>,
     evicted: &mut crate::host::RecycledBindBuffers,
     mut on_pix: impl FnMut(&Queue, PixOp),
-) -> bool {
-    let mut blocked = false;
+) -> Drained {
+    let mut drained = Drained::default();
     // Whether a queue is left standing at a memory value: the last pass
     // over the queues says (it moves nothing).
     let mut at_value;
@@ -507,7 +566,7 @@ fn drain_held_with(
                     match held.front() {
                         None => break,
                         Some(Held::Prefix) => {
-                            blocked |= force;
+                            drained.blocked |= force;
                             break;
                         }
                         Some(Held::Wait(wait)) if !force && !wait.met() => break,
@@ -574,40 +633,9 @@ fn drain_held_with(
                                 crate::copystat::add(crate::copystat::C::PartsTogether, 1);
                             }
                         }
-                        if crate::host::late()
-                            && let Some(host) = crate::host::host()
-                        {
-                            // Not waited for: the host keeps the lists
-                            // until they are settled.
-                            // SAFETY: a live queue, as above.
-                            let kind = unsafe { (*(q as *const Queue)).kind };
-                            let mut batch = Batch { lists, order, after };
-                            join_ready(&mut held, &mut batch);
-                            host.execute_late(
-                                batch.lists,
-                                batch.order,
-                                crate::queues::for_kind(kind),
-                                batch.after,
-                                evicted,
-                            );
-                        } else {
-                            let _ = after;
-                            let ran = {
-                                let runs: Vec<&crate::host::HostList> =
-                                    order.iter().map(|&i| lists[i].host()).collect();
-                                match crate::host::host() {
-                                    Some(host) => {
-                                        host.execute(&runs);
-                                        true
-                                    }
-                                    None => false,
-                                }
-                            };
-                            // They have run: their host lists are used again.
-                            if ran {
-                                crate::list::recycle_into(lists, &order, evicted);
-                            }
-                        }
+                        // SAFETY: a live queue, as above.
+                        let kind = unsafe { (*(q as *const Queue)).kind };
+                        drained.full = send_held(&mut held, Batch { lists, order, after }, kind, evicted);
                         if force {
                             #[cfg(feature = "diagnostics")]
                             crate::copystat::add(crate::copystat::C::Forced, 1);
@@ -634,9 +662,17 @@ fn drain_held_with(
                     }
                 }
                 moved = true;
+                if drained.full {
+                    break;
+                }
             }
             if held.is_empty() {
                 lock(&WAITING).retain(|&w| w != q);
+            }
+            if drained.full {
+                // Without a word on [`STANDS_AT_VALUE`]: the queues were not
+                // all looked at, and the pass that goes on has it.
+                return drained;
             }
         }
         if !moved {
@@ -644,7 +680,7 @@ fn drain_held_with(
         }
     }
     stands_at_value(at_value);
-    blocked
+    drained
 }
 
 /// Runs ready work in each waiting queue's submission order. Called
@@ -660,40 +696,45 @@ pub(crate) fn release_held(by: Releaser) {
     // Declared before `guard` so evicted bind buffers drop strictly after
     // `RELEASING` is released even on unwind.
     let mut evicted = crate::host::RecycledBindBuffers::default();
-    let opt = crate::perf_flags::opt_release_held();
+    let try_releasing = || match RELEASING.try_lock() {
+        Ok(g) => Some(g),
+        Err(std::sync::TryLockError::Poisoned(e)) => Some(e.into_inner()),
+        Err(std::sync::TryLockError::WouldBlock) => None,
+    };
     // Only speculative queue/helper/watcher passes may return on contention;
     // fence signals and presents still drain synchronously.
-    let mut guard = if opt && !matches!(by, Releaser::Fence | Releaser::Present) {
-        RECHECK.store(true, Ordering::SeqCst);
-        match RELEASING.try_lock() {
-            Ok(g) => g,
-            Err(std::sync::TryLockError::Poisoned(e)) => e.into_inner(),
-            Err(std::sync::TryLockError::WouldBlock) => return,
+    let speculative = crate::perf_flags::opt_release_held() && !matches!(by, Releaser::Fence | Releaser::Present);
+    // `None`: another pass runs, and looks at the queues again after it.
+    let begin = || {
+        if !speculative {
+            return Some(releasing(by));
         }
-    } else {
-        releasing(by)
+        RECHECK.store(true, Ordering::SeqCst);
+        try_releasing()
     };
-    loop {
+    let mut next = begin();
+    while let Some(guard) = next {
         RECHECK.store(false, Ordering::SeqCst);
-        drain_held(None, &mut evicted);
+        let drained = drain_held(None, &mut evicted);
         drop(guard);
         drop(std::mem::take(&mut evicted));
-        // A speculative caller may have set RECHECK during this pass;
-        // honor it even if the A/B flag flipped off in the meantime.
-        if !RECHECK.load(Ordering::SeqCst) {
-            break;
-        }
-        guard = match RELEASING.try_lock() {
-            Ok(g) => g,
-            Err(std::sync::TryLockError::Poisoned(e)) => e.into_inner(),
-            Err(std::sync::TryLockError::WouldBlock) => break,
+        next = if drained.full {
+            let_lists_land();
+            begin()
+        } else if RECHECK.load(Ordering::SeqCst) {
+            // A speculative caller may have set RECHECK during this pass;
+            // honor it even if the A/B flag flipped off in the meantime.
+            try_releasing()
+        } else {
+            None
         };
     }
 }
 
 /// At a present: runs the normal pass (when `late`) and then allows the
 /// presenting queue past unmet waits. A single `RELEASING` guard keeps the
-/// two passes together so late mode submits ready producers first.
+/// two passes together so late mode submits ready producers first. Where one
+/// of them stops for too many lists in the air, both come again after the wait.
 fn release_held_at_present_inner(
     presenting: This,
     late: bool,
@@ -709,11 +750,21 @@ fn release_held_at_present_inner(
     before_drain();
     loop {
         RECHECK.store(false, Ordering::SeqCst);
+        let mut drained = Drained::default();
         if late {
-            drain_held(None, &mut evicted);
+            drained = drain_held(None, &mut evicted);
         }
-        let blocked = drain_held(Some(presenting as usize), &mut evicted);
-        if !blocked {
+        if !drained.full {
+            drained = drain_held(Some(presenting as usize), &mut evicted);
+        }
+        if drained.full {
+            drop(guard);
+            drop(std::mem::take(&mut evicted));
+            let_lists_land();
+            guard = releasing(Releaser::Present);
+            continue;
+        }
+        if !drained.blocked {
             after_drain();
             drop(guard);
             break;
@@ -1037,6 +1088,7 @@ extern "system" fn execute(this: This, count: u32, lists: *const This) {
             made = crate::list::thin_submitted(lists);
             &made[..]
         } else {
+            crate::list::going(lists);
             lists
         };
         larp_tracy::title_thread_name("title: submits");
@@ -1564,6 +1616,7 @@ extern "system" fn present(
     larp_tracy::title_thread_name("title: presents");
     let _zones = crate::submitzones::enter(crate::submitzones::Place::Present);
     let _timed = crate::framewaits::call(crate::framewaits::Call::Present);
+    crate::overlay::waits::on(crate::overlay::waits::Thread::Submit);
     crate::submitahead::drain(crate::submitahead::Drain::Present);
     #[cfg(feature = "diagnostics")]
     crate::copystat::present_begins();
@@ -1671,6 +1724,7 @@ extern "system" fn present(
     #[cfg(feature = "diagnostics")]
     crate::passrec::presented(frame);
     crate::ab::presented();
+    crate::descriptor::stage::frame();
     if let Some(hook) = ON_PRESENT.get() {
         hook();
     }
@@ -2223,6 +2277,55 @@ mod tests {
         Held::Value(crate::list::ValueWait::for_test(word.as_ptr() as u64, 3, 1, None))
     }
 
+    /// One thing is let go of while the list is young, and nothing after it:
+    /// only the presents are left to look at the list again.
+    #[test]
+    fn presents_alone_give_up_a_closed_list_that_freed_memory_waits_for() {
+        const NAME: &str = "presents_alone_give_up_a_closed_list_that_freed_memory_waits_for";
+        crate::host::alone_in_process::alone(module_path!(), NAME, &[("LARP_GIVE_UP_LISTS", "1")], || {
+            use crate::descriptor::stage;
+            let frames = |n: u32| {
+                for _ in 0..n {
+                    assert_eq!(present(std::ptr::null(), 0, std::ptr::null(), std::ptr::null()), S_OK);
+                }
+            };
+            let mut list = stage::Live::default();
+            let place = list.begin();
+            stage::closed(&[place], false);
+            assert!(!stage::frame_looks(), "nothing waits");
+            let freed = std::sync::Arc::new(AtomicBool::new(false));
+            let told = freed.clone();
+            // (This looks at the list as well, which is new.)
+            stage::after_live_lists(Box::new(move || told.store(true, Ordering::Relaxed)));
+            assert!(stage::frame_looks());
+            // The frames without the time, and the time without a frame more.
+            frames(300);
+            assert!(!freed.load(Ordering::Relaxed), "the list is young");
+            crate::host::coarse_passes(10_000);
+            assert!(!freed.load(Ordering::Relaxed));
+            frames(1);
+            assert!(freed.load(Ordering::Relaxed), "the list is given up and what waited for it goes");
+            assert!(!stage::sent(&[place]), "it may not run as it was recorded");
+            assert!(!stage::frame_looks(), "nothing waits any more");
+
+            // One that others go by from its recording on (it builds a ray tracing
+            // structure): no present gives it up, however long the title keeps it.
+            let mut kept = stage::Live::default();
+            let place = kept.begin();
+            stage::closed(&[place], true);
+            let freed = std::sync::Arc::new(AtomicBool::new(false));
+            let told = freed.clone();
+            stage::after_live_lists(Box::new(move || told.store(true, Ordering::Relaxed)));
+            frames(300);
+            crate::host::coarse_passes(10_000);
+            frames(2);
+            assert!(!freed.load(Ordering::Relaxed), "closed for long, and not given up");
+            assert!(stage::sent(&[place]), "it runs as it was recorded");
+            drop(kept);
+            assert!(freed.load(Ordering::Relaxed), "what waited for it goes when it has run");
+        });
+    }
+
     #[test]
     fn ready_submissions_join_across_met_waits_for_values() {
         let met = AtomicU64::new(1);
@@ -2576,6 +2679,235 @@ mod tests {
         release_com(gate1);
         release_com(gate2);
         release_com(progress);
+    }
+
+    /// What a thread's passes meet in place of the host: called with the
+    /// [`Held::Run`] fence values of each held submission sent, to say whether
+    /// too many lists are in the air, and with `None` for the wait for fewer.
+    type ListsInAir = Box<dyn FnMut(Option<[u64; 2]>) -> bool>;
+    thread_local! {
+        static LISTS_IN_AIR: std::cell::RefCell<Option<ListsInAir>> = const { std::cell::RefCell::new(None) };
+    }
+
+    pub(super) fn lists_in_air(sent: Option<[u64; 2]>) -> Option<bool> {
+        LISTS_IN_AIR.with_borrow_mut(|look| look.as_mut().map(|look| look(sent)))
+    }
+
+    /// `Some(tag)`: a held submission sent; `None`: a wait for fewer lists.
+    type Steps = std::rc::Rc<std::cell::RefCell<Vec<Option<u64>>>>;
+
+    /// Runs `passes` where every held submission sent is one too many, and no
+    /// wait changes that. The steps they took; `at_wait` is called at each wait
+    /// with those so far.
+    fn with_too_many_lists(at_wait: impl Fn(&[Option<u64>]) + 'static, passes: impl FnOnce()) -> Vec<Option<u64>> {
+        let steps = Steps::default();
+        let seen = std::rc::Rc::clone(&steps);
+        LISTS_IN_AIR.set(Some(Box::new(move |sent: Option<[u64; 2]>| {
+            seen.borrow_mut().push(sent.map(|after| after[0]));
+            if sent.is_none() {
+                at_wait(&seen.borrow());
+            }
+            true
+        })));
+        passes();
+        LISTS_IN_AIR.set(None);
+        steps.take()
+    }
+
+    /// `what` on a thread of its own, as a title thread would do it meanwhile.
+    fn elsewhere<T: Send + 'static>(what: impl FnOnce() -> T + Send + 'static) -> T {
+        let (tell, told) = std::sync::mpsc::channel();
+        std::thread::spawn(move || tell.send(what()));
+        told.recv_timeout(std::time::Duration::from_secs(20)).expect("nothing it needs is held")
+    }
+
+    /// Gives `q` a submission known by `tag`, behind a wait for `gate` to
+    /// reach 1 and ahead of a signal of `done` with the tag.
+    fn hold_one(q: This, gate: This, done: This, tag: u64) {
+        assert_eq!(wait(q, gate, 1), S_OK);
+        assert!(hold(q, || Held::Run(Vec::new(), Vec::new(), [tag, 0])));
+        assert_eq!(signal(q, done, tag), S_OK);
+    }
+
+    /// Too many lists in the air with the first of several submissions: the
+    /// next goes once the wait for fewer is over, however often that is so.
+    /// The locks of the pass are free at the wait: a submission, a signal or a
+    /// present of the same queue goes on.
+    #[test]
+    fn a_present_sends_the_next_submission_once_the_wait_for_fewer_lists_is_over() {
+        with_idle_host_line(
+            "a_present_sends_the_next_submission_once_the_wait_for_fewer_lists_is_over",
+            check_one_queue_past_the_limit,
+        );
+    }
+
+    fn check_one_queue_past_the_limit() {
+        for late in [false, true] {
+            let (q, gate, done) = (make_queue(), make_fence(0), make_fence(0));
+            // (Each behind a wait that is not met.)
+            for tag in 1..=3 {
+                hold_one(q, gate, done, tag);
+            }
+            let (queue_at, done_at) = (q as usize, done as usize);
+            let steps = with_too_many_lists(
+                move |steps| {
+                    let sent = steps.iter().flatten().count();
+                    let (rest, reached) = elsewhere(move || {
+                        drop(lock(&RELEASING));
+                        // SAFETY: the test's queue, released after the passes.
+                        let held = lock(&unsafe { &*(queue_at as *const Queue) }.held);
+                        let runs = held.iter().filter(|h| matches!(h, Held::Run(..))).count();
+                        (runs, crate::fence::value(done_at as This))
+                    });
+                    assert_eq!(rest, 3 - sent, "the later ones are held");
+                    assert_eq!(reached, sent as u64 - 1, "and so is the signal behind the one sent");
+                },
+                || release_held_at_present(q, late),
+            );
+            assert_eq!(steps, [Some(1), None, Some(2), None, Some(3), None], "late {late}");
+            assert_eq!(crate::fence::value(done), 3);
+            assert!(lock(&queue(q).held).is_empty());
+            assert!(!lock(&WAITING).contains(&(q as usize)));
+            for object in [q, gate, done] {
+                release_com(object);
+            }
+        }
+    }
+
+    /// The same with a submission in each of two queues, by a pass that a
+    /// fence starts and by a present's two: the second queue's is not sent
+    /// before the wait is over.
+    #[test]
+    fn a_second_queue_is_sent_to_once_the_wait_for_fewer_lists_is_over() {
+        with_idle_host_line(
+            "a_second_queue_is_sent_to_once_the_wait_for_fewer_lists_is_over",
+            check_two_queues_past_the_limit,
+        );
+    }
+
+    fn check_two_queues_past_the_limit() {
+        for present in [false, true] {
+            let (a, b, gate, never, done) = (make_queue(), make_queue(), make_fence(0), make_fence(0), make_fence(0));
+            hold_one(a, gate, done, 1);
+            hold_one(b, if present { never } else { gate }, done, 2);
+            crate::fence::set(gate, 1);
+            let steps = with_too_many_lists(|_| {}, || {
+                if present { release_held_at_present(b, true) } else { release_held(Releaser::Fence) }
+            });
+            assert_eq!(steps, [Some(1), None, Some(2), None], "present {present}");
+            assert_eq!(crate::fence::value(done), 2, "nothing is left held");
+            for object in [a, b, gate, never, done] {
+                release_com(object);
+            }
+        }
+    }
+
+    /// While a pass waits for fewer lists, another may send the rest: then it
+    /// is sent once, in its order, and the first pass ends.
+    #[test]
+    fn another_pass_may_send_the_rest_during_the_wait_for_fewer_lists() {
+        with_idle_host_line("another_pass_may_send_the_rest_during_the_wait_for_fewer_lists", || {
+            let (q, gate, done) = (make_queue(), make_fence(0), make_fence(0));
+            for tag in 1..=3 {
+                hold_one(q, gate, done, tag);
+            }
+            crate::fence::set(gate, 1);
+            let done_at = done as usize;
+            let steps = with_too_many_lists(
+                move |_| {
+                    let reached = elsewhere(move || {
+                        release_held(Releaser::Fence);
+                        crate::fence::value(done_at as This)
+                    });
+                    assert_eq!(reached, 3);
+                },
+                || release_held(Releaser::Fence),
+            );
+            assert_eq!(steps, [Some(1), None]);
+            assert!(!lock(&WAITING).contains(&(q as usize)));
+            for object in [q, gate, done] {
+                release_com(object);
+            }
+        });
+    }
+
+    /// After the wait a speculative pass that finds another one running leaves
+    /// it the rest, and says so; a signal's pass sends the rest itself.
+    #[test]
+    fn what_is_left_after_the_wait_for_fewer_lists_has_a_pass_to_send_it() {
+        with_idle_host_line("what_is_left_after_the_wait_for_fewer_lists_has_a_pass_to_send_it", check_who_has_the_rest);
+    }
+
+    fn check_who_has_the_rest() {
+        for by in [Releaser::Queue, Releaser::Fence] {
+            let (q, gate, done) = (make_queue(), make_fence(0), make_fence(0));
+            hold_one(q, gate, done, 1);
+            hold_one(q, gate, done, 2);
+            crate::fence::set(gate, 1);
+            let (tell, told) = std::sync::mpsc::channel::<()>();
+            let (let_go, go) = std::sync::mpsc::channel::<()>();
+            let other = std::cell::RefCell::new(Some((tell, go)));
+            let steps = with_too_many_lists(
+                move |_| {
+                    if let Some((tell, go)) = other.take() {
+                        // Another pass from here on, until told or for a while.
+                        std::thread::spawn(move || {
+                            let _pass = releasing(Releaser::Helper);
+                            let _ = tell.send(());
+                            let _ = go.recv_timeout(std::time::Duration::from_millis(300));
+                        });
+                        told.recv_timeout(std::time::Duration::from_secs(20)).expect("the queues are let go");
+                    }
+                },
+                || crate::perf_flags::with_opt_release_held_override(true, || release_held(by)),
+            );
+            if matches!(by, Releaser::Fence) {
+                assert_eq!(steps, [Some(1), None, Some(2), None]);
+            } else {
+                assert_eq!(steps, [Some(1), None], "another pass runs");
+                assert!(RECHECK.load(Ordering::SeqCst), "and is told of the rest");
+                assert_eq!(lock(&queue(q).held).len(), 4, "a signal, a wait, a submission and its signal");
+                let _ = let_go.send(());
+                // What a pass does at its end when it finds that word.
+                release_held(Releaser::Fence);
+            }
+            assert_eq!(crate::fence::value(done), 2);
+            for object in [q, gate, done] {
+                release_com(object);
+            }
+        }
+    }
+
+    /// A pass that stops has not looked at every queue: the watcher of a value
+    /// that another queue stands at goes on.
+    #[test]
+    fn a_stopped_pass_does_not_send_the_value_watcher_to_sleep() {
+        with_idle_host_line("a_stopped_pass_does_not_send_the_value_watcher_to_sleep", check_stopped_pass_and_watcher);
+    }
+
+    fn check_stopped_pass_and_watcher() {
+        static WORD: AtomicU64 = AtomicU64::new(0);
+        const EQUAL: u32 = 3;
+        let (first, stands, gate, done) = (make_queue(), make_queue(), make_fence(0), make_fence(0));
+        hold_one(first, gate, done, 1);
+        let value = crate::list::ValueWait::for_test(WORD.as_ptr() as u64, EQUAL, 1, Some(u32::MAX));
+        lock(&queue(stands).held).push_back(Held::Value(value));
+        lock(&WAITING).push(stands as usize);
+        assert_eq!(signal(stands, done, 9), S_OK);
+        release_held(Releaser::Fence);
+        assert!(*lock(&STANDS_AT_VALUE.0));
+        let steps = with_too_many_lists(
+            |_| assert!(*lock(&STANDS_AT_VALUE.0), "a queue stands at a value"),
+            || release_held_at_present(first, false),
+        );
+        assert_eq!(steps, [Some(1), None]);
+        assert_eq!(crate::fence::value(done), 1);
+        WORD.store(1, Ordering::Release);
+        release_held(Releaser::Fence);
+        assert_eq!(crate::fence::value(done), 9);
+        for object in [first, stands, gate, done] {
+            release_com(object);
+        }
     }
 
     fn make_fence(initial: u64) -> This {

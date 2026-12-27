@@ -128,6 +128,7 @@ the program reads, the title's root parameter, its type and the dword within it:
 | `Other(259)` | the bytes (0 to 15) the raw view bound for that root view begins before the title's address: add it to every byte offset through that view |
 | `Other(260)` | the first thread group in x of this part of a dispatch: a 1-D dispatch of more than 65,535 groups runs in parts; add it to `SV_GroupID.x` |
 | `Other(261)` + k | not read: names the structure view whose host top level is bound at `t<248+k>` (a substituted walk's, or a declared one: "Ray tracing") |
+| `Other(266)` | 0. A vertex, pixel or mesh program's translation has it on NVIDIA cards only and adds it to every row it reads: some of NVIDIA's drivers return stale values for a row the code names. A replacement that does so too (`ud[2 + ud[4].y]`) needs its hash and that dword in `ZERO_WORDS` (`shader_replace.rs`), which declares the dword on the other cards. Without it the replacement reads past its root constants there |
 
 A dword not in the list is not filled. Constant numbers: `larp_shader::emit::USER_*`,
 `emit::sites::USER_RTAS`.
@@ -370,7 +371,7 @@ their translated shaders until a matching wide build is available.
   16-bit shader operations`): the translation runs instead.
 - Diagnostics report: in `host ray tracing, query programs per frame`, per program
   with declared views, `(a replacement with declared structure views)` and its views bound to a host top level,
-  to the empty one, and its dispatches dropped before the host side was ready.
+  to the empty one, and its dispatches dropped before the host side was ready or a structure they trace was built.
 - Diagnostics report: `shader replacements (since the start)` with the counts, `without_translation` among them.
 - Diagnostics report: `host ray tracing: structures in view-heap slots`: slots showing a host top level and the
   empty one, slots made before the host side was ready, remakes after a build retired and run, dispatches of

@@ -1801,6 +1801,12 @@ pub(crate) fn settled_view(frame: u64) -> Option<[u32; 2]> {
     let size = [SIZES[0].load(Relaxed), SIZES[1].load(Relaxed)];
     (run.settled(frame) && !size.contains(&0)).then_some(size)
 }
+
+/// Upscaled frames so far, super resolution's and ray reconstruction's (a diagnostics build's
+/// reports begin the count anew).
+pub(crate) fn evaluated() -> u64 {
+    EVALUATED.load(Relaxed)
+}
 /// The jitter passed since the last report: x and y, least and most.
 static JITTER: Mutex<Option<[f32; 4]>> = Mutex::new(None);
 /// Diagnostics: the pre-exposures since the last report.

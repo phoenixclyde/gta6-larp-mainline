@@ -908,6 +908,9 @@ pub(super) mod gpu {
         /// 0, with `levels` levels, whose texel x holds x at every level (so a
         /// sample tells which texel it read).
         Texture { width: u32, levels: u16 },
+        /// A shader resource view of `count` layers of 2 x 2 texels, whose texel (x, y) of
+        /// layer n holds 10 n + 2 y + x: as an array of cubes, or as a 2D array.
+        Layers { count: u16, cubes: bool },
     }
 
     /// Runs `shader` once per case (the case in its root constants) on
@@ -1028,12 +1031,17 @@ pub(super) mod gpu {
                 p.cast::<u32>().add(t.slot as usize).write(t.stride);
                 let at = D3D12_CPU_DESCRIPTOR_HANDLE { ptr: cpu.ptr + t.slot as usize * step };
                 match t.view {
-                    TestView::Texture { width, levels } => {
+                    TestView::Texture { .. } | TestView::Layers { .. } => {
+                        let (width, height, layers, levels) = match t.view {
+                            TestView::Texture { width, levels } => (width, 1, 1, levels),
+                            TestView::Layers { count, .. } => (2, 2, count, 1),
+                            _ => unreachable!(),
+                        };
                         let desc = D3D12_RESOURCE_DESC {
                             Dimension: D3D12_RESOURCE_DIMENSION_TEXTURE2D,
                             Width: u64::from(width),
-                            Height: 1,
-                            DepthOrArraySize: 1,
+                            Height: height,
+                            DepthOrArraySize: layers,
                             MipLevels: levels,
                             Format: t.format,
                             SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
@@ -1045,14 +1053,20 @@ pub(super) mod gpu {
                             .CreateCommittedResource(&props, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_COPY_DEST, None, &mut tex)
                             .map_err(|e| e.to_string())?;
                         let tex = tex.ok_or("a texture")?;
-                        for mip in 0..levels {
+                        for (layer, mip) in (0..layers).flat_map(|n| (0..levels).map(move |mip| (n, mip))) {
                             let width = (width >> mip).max(1);
                             let pitch = (4 * width).next_multiple_of(256);
-                            let up = buffer(device, u64::from(pitch), D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_STATE_GENERIC_READ);
+                            let up = buffer(
+                                device,
+                                u64::from(pitch * height),
+                                D3D12_HEAP_TYPE_UPLOAD,
+                                D3D12_RESOURCE_STATE_GENERIC_READ,
+                            );
                             let mut q = std::ptr::null_mut();
                             up.Map(0, None, Some(&mut q)).map_err(|e| e.to_string())?;
-                            for x in 0..width {
-                                q.cast::<f32>().add(x as usize).write(x as f32);
+                            for (x, y) in (0..height).flat_map(|y| (0..width).map(move |x| (x, y))) {
+                                let at = (y * pitch / 4 + x) as usize;
+                                q.cast::<f32>().add(at).write((u32::from(layer) * 10 + 2 * y + x) as f32);
                             }
                             up.Unmap(0, None);
                             let footprint = D3D12_PLACED_SUBRESOURCE_FOOTPRINT {
@@ -1060,7 +1074,7 @@ pub(super) mod gpu {
                                 Footprint: D3D12_SUBRESOURCE_FOOTPRINT {
                                     Format: t.format,
                                     Width: width,
-                                    Height: 1,
+                                    Height: height,
                                     Depth: 1,
                                     RowPitch: pitch,
                                 },
@@ -1075,7 +1089,9 @@ pub(super) mod gpu {
                                 // SAFETY: as above.
                                 pResource: std::mem::transmute_copy(&tex),
                                 Type: D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX,
-                                Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 { SubresourceIndex: mip.into() },
+                                Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 {
+                                    SubresourceIndex: u32::from(layer * levels + mip),
+                                },
                             };
                             list.CopyTextureRegion(&dst, 0, 0, 0, &src, None);
                             _source.push(up);
@@ -1085,7 +1101,22 @@ pub(super) mod gpu {
                             D3D12_RESOURCE_STATE_COPY_DEST,
                             D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
                         )]);
-                        device.CreateShaderResourceView(&tex, None, at);
+                        let cubes = D3D12_SHADER_RESOURCE_VIEW_DESC {
+                            Format: t.format,
+                            ViewDimension: D3D12_SRV_DIMENSION_TEXTURECUBEARRAY,
+                            Shader4ComponentMapping: D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
+                            Anonymous: D3D12_SHADER_RESOURCE_VIEW_DESC_0 {
+                                TextureCubeArray: D3D12_TEXCUBE_ARRAY_SRV {
+                                    MostDetailedMip: 0,
+                                    MipLevels: levels.into(),
+                                    First2DArrayFace: 0,
+                                    NumCubes: u32::from(layers / 6),
+                                    ResourceMinLODClamp: 0.0,
+                                },
+                            },
+                        };
+                        let view = matches!(t.view, TestView::Layers { cubes: true, .. }).then_some(&raw const cubes);
+                        device.CreateShaderResourceView(&tex, view, at);
                         _source.push(tex);
                     }
                     TestView::Store => {
@@ -1748,6 +1779,70 @@ pub(super) mod gpu {
         lower::with_user_data_layout(true, true, d16_data_of_integer_views_picked_from_the_heap_keeps_its_bits);
     }
 
+    /// A limit `by_hash::LIFTED_LIMITS` names (the test stands in for an entry with an override):
+    /// what is within it goes as before, what is over it is no longer left out and gets the
+    /// entry's results. Where a compare can run without the limit's, nothing is lifted.
+    #[test]
+    fn what_is_over_a_lifted_limit_is_not_left_out() {
+        use super::super::by_hash::{LiftedLimit, Lowering, set_test_lowering};
+
+        struct Restore(Option<Lowering>);
+        impl Drop for Restore {
+            fn drop(&mut self) {
+                set_test_lowering(self.0);
+            }
+        }
+        // v[vdst] = vcc ? 1 (v5) : 0
+        let vcc_to = |vdst: u32| 0x0200_0000 | vdst << 17 | 5 << 9 | 128;
+        // v0 = v[src] << by | v0
+        let into_v0 = |src: u32, by: u32| [0xD76F_0000, 0x100 | src | (128 + by) << 9 | 0x100 << 18];
+        for (branch, lifted) in [(false, false), (false, true), (true, false), (true, true)] {
+            let mut body = vec![vop1(0x001, 0, 128), vop1(0x001, 5, 129)];
+            if branch {
+                // s_cmp_eq_u32 s0, 0; s_cbranch_scc1 past the limit's compare and its use
+                body.extend([0xBF06_8000, 0xBF85_0002]);
+            }
+            // (the words `cs_native` puts first: a move, a descriptor load, four moves)
+            let limit = 4 * (7 + body.len());
+            body.extend([0x7C00_0000 | 0x84 << 17 | 2 << 9 | 144, vcc_to(0)]); // 16 > v2 (i32)
+            let under_one = 0x7C00_0000 | 0x04 << 17 | 3 << 9 | 242; // 1.0 > v3
+            body.extend([under_one, vcc_to(6), under_one, vcc_to(7)]);
+            body.extend(into_v0(6, 1));
+            body.extend(into_v0(7, 2));
+            let over: &'static [(usize, bool)] = Box::leak(Box::new([(limit + 8, true), (limit + 16, false)]));
+            let _restore = Restore(set_test_lowering(Some(Lowering {
+                lifted_limit: lifted.then_some(LiftedLimit { limit, over }),
+                ..Lowering::default()
+            })));
+            let shader = build_cs_full(
+                &body,
+                false,
+                test_cs_io([1, 1, 1]),
+                false,
+                true,
+                None,
+                0,
+                (|_| {}, |_| {}),
+            );
+            let mut cases = Vec::new();
+            for n in [0u32, 15, 16, 39] {
+                for x in [0.5f32, 2.0] {
+                    cases.extend([[0, n, x.to_bits(), 0], [1, n, x.to_bits(), 0]]);
+                }
+            }
+            run_cases(&shader, &cases, |backend, [s0, n, x, _], got| {
+                let (within, under) = (n < 16, f32::from_bits(x) < 1.0);
+                let want = if lifted && !branch {
+                    [true, !within || under, within && under]
+                } else {
+                    [within && !(branch && s0 == 0), under, under]
+                };
+                let want = (0..3).map(|k| u32::from(want[k]) << k).sum::<u32>();
+                assert_eq!(got, want, "{backend}: branch {branch}, lifted {lifted}, n {n}, under one {under}");
+            });
+        }
+    }
+
     /// In a program `by_hash::ROUNDED_POINT_SAMPLES` names (the test stands in for one with
     /// an override), a point sample through an immediate sampler whose truncation bit is clear
     /// reads the texel a 1/256 grid of a texel rounds to (ties to even, then truncated): at
@@ -1835,6 +1930,73 @@ pub(super) mod gpu {
             });
         }
         assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    }
+
+    /// The one `image_sample_lz` a program's entry of `by_hash::CUBE_ARRAYS` names (the test
+    /// stands in for one with an override) reads the cube its layer names, the face plus 8
+    /// times the cube, at the texel the face coordinates name (1 to 2 across a face). At any
+    /// other offset the console's 2D array dimension stays a 2D array.
+    #[test]
+    fn a_named_sample_reads_a_cube_array_by_face_and_cube() {
+        use super::super::by_hash::{Lowering, set_test_lowering};
+
+        struct Restore(Option<Lowering>);
+        impl Drop for Restore {
+            fn drop(&mut self) {
+                set_test_lowering(self.0);
+            }
+        }
+        // Load the image from the heap, then image_sample_lz v0, v[1:3] of the 2D array
+        // dimension, through an immediate clamp sampler with point filters.
+        let mut body = vec![s_mov_b32(7, 0x80)];
+        body.extend([0x3D << 26 | 0x03 << 18 | 12 << 6 | 6 >> 1, 3 << 25]);
+        for (reg, word) in [(20, 0x92), (21, 0), (22, 1 << 26)] {
+            body.extend([s_mov_b32(reg, 0xFF), word]);
+        }
+        body.push(s_mov_b32(23, 0x80));
+        // (the words `cs_native` puts first: a move, a descriptor load, four moves)
+        let offset = 4 * (7 + body.len());
+        body.extend([0x3C << 26 | 0x27 << 18 | 0x128, 1 | 3 << 16 | 5 << 21]);
+
+        const CUBES: u32 = 3;
+        for named in [true, false] {
+            let _restore = Restore(set_test_lowering(Some(Lowering {
+                cube_array: Some(if named { offset } else { offset + 4 }),
+                ..Lowering::default()
+            })));
+            let shader = build_cs_full(
+                &body,
+                true,
+                test_cs_io([1, 1, 1]),
+                false,
+                true,
+                None,
+                0,
+                (|_| {}, |_| {}),
+            );
+            let typed = Typed {
+                slot: 1,
+                format: DXGI_FORMAT_R32_FLOAT,
+                stride: 0,
+                view: TestView::Layers { count: 6 * CUBES as u16, cubes: named },
+            };
+            let mut cases = Vec::new();
+            let mut want = std::collections::HashMap::new();
+            for (cube, face) in (0..CUBES).flat_map(|c| (0..6).map(move |f| (c, f))) {
+                for (x, y) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
+                    let (first, layer) =
+                        if named { (1.25f32, face + 8 * cube) } else { (0.25, face + 6 * cube) };
+                    let across = |k: u32| (first + 0.5 * k as f32).to_bits();
+                    let case = [across(x), across(y), (layer as f32).to_bits(), 32];
+                    cases.push(case);
+                    want.insert(case, (10 * (face + 6 * cube) + 2 * y + x) as f32);
+                }
+            }
+            run_cases_with(&shader, &cases, Some(typed), |backend, case, got| {
+                let layer = f32::from_bits(case[2]);
+                assert_eq!(f32::from_bits(got), want[&case], "{backend}: named {named}, layer {layer}");
+            });
+        }
     }
 
     #[test]
@@ -2788,6 +2950,40 @@ pub(super) mod gpu {
         }
     }
 
+    /// The first dword of a pixel's ray record, `uint(3.0 * index)` with the index a float: in a
+    /// program `by_hash::WHOLE_RECORDS` names it is the whole number, past 2^24 too. In any
+    /// other it is what the title's instructions give, rounded there.
+    #[test]
+    fn a_ray_records_place_is_whole_past_two_to_the_24() {
+        use super::super::by_hash::TEST_WHOLE_RECORDS;
+
+        // f32 of the width, the row and the column (v1..v3), and row * width + column
+        let mut body = vec![vop1(0x006, 5, vgpr(1)), vop1(0x006, 6, vgpr(2)), vop1(0x006, 7, vgpr(3))];
+        body.extend([0xD54B_0008, u32::from(vgpr(5)) | u32::from(vgpr(6)) << 9 | u32::from(vgpr(7)) << 18]); // v_fma_f32
+        body.extend([7 << 25 | 9 << 17 | 8 << 9 | 255, 3.0f32.to_bits()]); // v_mul_legacy_f32 v9, 3.0, v8
+        body.push(vop1(0x007, 0, vgpr(9))); // v_cvt_u32_f32
+        let at = |width: u32, row: u32, column: u32| [width, row, column, 0];
+        let cases = [
+            at(1920, 0, 0),
+            at(1920, 0, 1),
+            at(1920, 1079, 1919),
+            at(4096, 1365, 1365), // index 5,592,405: the last whose product is below 2^24
+            at(4096, 1365, 1367),
+            at(3840, 2159, 3837),
+            at(3840, 2159, 3839),
+            at(4096, 4095, 4095), // index 2^24 - 1
+        ];
+        for whole in [true, false] {
+            let shader = crate::scope::with_cell(&TEST_WHOLE_RECORDS, whole, || build_valu_cs(&body));
+            run_cases(&shader, &cases, |backend, [width, row, column, _], got| {
+                let index = row * width + column;
+                let want = if whole { 3 * index } else { (3.0 * index as f32) as u32 };
+                assert_eq!(got, want, "{backend}: index {index}, whole {whole}");
+            });
+        }
+        assert_ne!((3.0 * 8_294_397_f32) as u32, 3 * 8_294_397, "the title's product rounds here");
+    }
+
     /// A program that shares group memory across host waves gives the same results without the
     /// barriers `LARP_W32_BARRIER_OPT` leaves out: the second of a pair, and the one between two
     /// reads. Thread n writes n, then reads what threads n ^ 32 and n ^ 1 wrote.
@@ -2845,6 +3041,126 @@ pub(super) mod gpu {
                 }
                 eprintln!("group memory read back on {adapter}, wave64 {wave64}: {had} barriers, then {kept}");
             }
+        }
+        lower::TEST_HOST_WAVE32.set(was);
+    }
+
+    /// A group of 8 x 8 pixels that fills its cache of reflection texels with the words
+    /// `by_hash::REFLECTION_CACHE` puts into a temporal resolve (71883e40620a567a) and reads, for
+    /// each pixel, its own texel's colour and the positions of those two away: each thread gets
+    /// back what was stored for that texel. With the title's words, made for reflections of half
+    /// the size, only the pixels whose texels lie in the first 8 columns and rows do.
+    #[test]
+    fn a_group_reads_back_its_reflection_texels_at_full_size() {
+        use super::super::by_hash::{TEST_LDS_BYTES, reflection_cache_words};
+
+        if larp_core::agility::tests_lack_shader_model_6_6() {
+            return;
+        }
+        let ds = |op: u32, offset: u32, dst: u32, data: u32, addr: u32| {
+            [0x36 << 26 | op << 18 | offset, dst << 24 | data << 8 | addr]
+        };
+        let (write, read) = (13, 54);
+        let add = |dst: u8, a: u16, b: u8| 0x25u32 << 25 | u32::from(dst) << 17 | u32::from(b) << 9 | u32::from(a);
+        let shl = |dst: u8, by: u16, b: u8| 0x1Au32 << 25 | u32::from(dst) << 17 | u32::from(b) << 9 | u32::from(128 + by);
+        let or = |dst: u8, a: u8, b: u8| 0x1Cu32 << 25 | u32::from(dst) << 17 | u32::from(b) << 9 | u32::from(vgpr(a));
+        let xor = |dst: u8, a: u8, b: u8| 0x1Du32 << 25 | u32::from(dst) << 17 | u32::from(b) << 9 | u32::from(vgpr(a));
+        // The title's words where ours go (by the offset they lie at).
+        let titles = [
+            (0x2a8, vec![0x3616_0E87, 0x2C18_0E83]),
+            (0x3a8, vec![0xD746_000B, 0x0431_070B]),
+            (0x478, vec![0xD834_0004, 0x0000_0C13, 0x7DA8_0EFF, 0xFFFF_FFC0]),
+            (0x668, vec![0xD746_0006, 0x042D_070C]),
+            (0x7e8, vec![0xD747_0027, 0x020E_180C]),
+            (0x868, vec![0xD8D8_0004, 0x2B00_002B]),
+        ];
+        let body = |ours: bool| {
+            let words = |from: usize| -> Vec<u32> {
+                let own = reflection_cache_words(8512, 0x425f_4f8e_ab8c_7578, from).to_vec();
+                let title = &titles.iter().find(|t| t.0 == from).unwrap().1;
+                assert_eq!(own.len(), title.len());
+                if ours { own } else { title.clone() }
+            };
+            // id = x | y << 8 from v[x], v[y]
+            let id = |dst: u8, x: u8, y: u8| [shl(14, 8, y), or(dst, x, 14)];
+            // thrice = 12 * entry
+            let thrice = |dst: u8, entry: u8| [shl(15, 3, entry), shl(16, 2, entry), add(dst, vgpr(15), 16)];
+            let mut b = vec![
+                0xBE8E_037E, // s_mov_b32 s14, exec_lo
+                0xBE8C_037E, // s_mov_b32 s12, exec_lo
+                vop1(0x001, 13, vgpr(0)),
+            ];
+            let head = b.len();
+            b.push(0xBEFE_030C); // s_mov_b32 exec_lo, s12
+            b.push(vop1(0x001, 7, vgpr(13)));
+            b.extend(words(0x2a8));
+            b.extend(id(20, 11, 12));
+            b.extend(words(0x3a8));
+            b.push(shl(19, 2, 11));
+            b.extend(thrice(18, 11));
+            b.push(add(12, 255, 20)); // the position: id + 0x10000
+            b.push(0x10000);
+            b.extend(ds(write, 260, 0, 20, 18));
+            b.push(add(13, 128 + 64, 7));
+            b.extend(words(0x478));
+            b.push(0x8A0C_7E0C); // s_andn2_b32 s12, s12, exec_lo
+            let back = head as i32 - b.len() as i32 - 1;
+            b.push(0xBF85_0000 | back as u32 & 0xFFFF); // s_cbranch_scc1 head
+            b.push(0xBEFE_030E); // s_mov_b32 exec_lo, s14
+            b.push(S_BARRIER);
+            // The pixel's texel: v12 = x + 2, v11 = y + 2 of the group's 8 x 8.
+            b.extend([0x3618_0087, add(12, 130, 12), 0x2C16_0083, add(11, 130, 11)]);
+            b.extend(id(20, 12, 11));
+            b.extend(words(0x668));
+            b.extend(thrice(18, 6));
+            b.extend(ds(read, 260, 21, 0, 18));
+            b.push(xor(22, 21, 20)); // v22: every bit that came back wrong
+            for dx in [0xC2u8, 0x82] {
+                b.push(s_mov_b32(12, dx)); // -2, 2
+                b.extend(words(0x7e8));
+                for dy in [0xC2u16, 130] {
+                    b.extend([add(23, dy, 11), add(43, vgpr(39), 23), shl(43, 2, 43)]);
+                    b.extend(words(0x868));
+                    b.push(add(24, u16::from(dx), 12));
+                    b.extend(id(20, 24, 23));
+                    b.extend([add(20, 255, 20), 0x10000, xor(21, 43, 20), or(22, 22, 21)]);
+                }
+            }
+            b.extend([0xBF8C_C07F, S_BARRIER]);
+            // To each thread's dword: 1 where all came back, else 0.
+            b.push(0x7D84_2C80); // v_cmp_eq_u32 vcc, 0, v22
+            b.push(0x0200_0000 | 5 << 17 | 25 << 9 | 128); // v_cndmask_b32 v5, 0, v25, vcc
+            let at = b.len() - 2;
+            b.insert(at, vop1(0x001, 25, 129));
+            b.push(shl(6, 2, 0));
+            let mut store = mubuf(0x1c, 5, 6, 8, false, 4);
+            store[0] |= 1 << 12;
+            b.extend(store);
+            b
+        };
+        let _lock = super::super::host::GPU_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let was = lower::TEST_HOST_WAVE32.replace(Some(true));
+        let build = |ours: bool| {
+            // the header asks for what the title's does
+            crate::scope::with_cell(&TEST_LDS_BYTES, ours.then_some(4608), || {
+                build_cs_full(&body(ours), false, test_cs_io([64, 1, 1]), false, false, None, 1536, (
+                    |_| {},
+                    |l: &lower::Lowered| assert_eq!(l.lds_dwords, if ours { 1152 } else { 384 }),
+                ))
+            })
+        };
+        let (ours, title) = (build(true), build(false));
+        let mut hosts = wave_hosts(32);
+        if let Ok(warp) = device(true) {
+            hosts.push(("the software device".to_owned(), warp));
+        }
+        for (adapter, host) in hosts {
+            let got = run_words(&host, &ours, [0; 4], 65).expect("ours");
+            assert_eq!(got[1..], [1; 64], "{adapter}");
+            let got = run_words(&host, &title, [0; 4], 65).expect("the title's");
+            let want: Vec<u32> = (0..64).map(|n| u32::from(n % 8 < 4 && n / 8 < 4)).collect();
+            assert_eq!(got[1..], want, "{adapter}, the title's words");
+            eprintln!("reflection texels read back on {adapter}");
         }
         lower::TEST_HOST_WAVE32.set(was);
     }
@@ -3300,6 +3616,99 @@ pub(super) mod gpu {
         assert_eq!(lowering_of(0x1c4b3c0547e3e6fb), Lowering::default());
     }
 
+    /// A thread group that closes a batch as the programs of `by_hash::FENCED_MEETINGS` do: every
+    /// lane reads a count from a buffer, then one lane replaces it. On a host of 32-lane waves the
+    /// group of a listed program meets between the two, once.
+    #[test]
+    fn a_closing_group_has_read_a_count_when_one_lane_replaces_it() {
+        use super::super::by_hash::{Lowering, enter_lowering};
+        use super::super::shader::LISTING;
+
+        if larp_core::agility::tests_lack_shader_model_6_6() {
+            return;
+        }
+        let _lock = super::super::host::GPU_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        const COUNT: u16 = 260;
+        let offen = |mut words: [u32; 2]| {
+            words[0] |= 1 << 12;
+            words
+        };
+        // lane 0 replaces the count, by 7 and the number the wave took from its first lane
+        let mut replace = vec![v_cmp_eq_v0(0), s_and_saveexec_vcc64(24), s_cbranch_execz(4)];
+        replace.extend([vop1(0x001, 14, 135), 0x25 << 25 | 12 << 17 | 14 << 9 | 22]); // v12 = s22 + 7
+        replace.extend(mubuf(0x1C, 12, 0, 8, false, COUNT));
+        replace.push(s_or_exec64(24));
+        let mut closes: Vec<u32> = mubuf(0x0C, 10, 0, 8, false, COUNT).to_vec();
+        closes.extend([0xBF8C_0000, 0x4A14_1481]); // s_waitcnt; v_add_nc_u32 v10, 1, v10
+        closes.extend(offen(mubuf(0x1C, 10, 6, 8, false, 4)));
+        closes.push(vop1(0x002, 22, vgpr(10))); // v_readfirstlane_b32 s22, v10
+        closes.extend(replace);
+        let mut body = vec![vop1(0x001, 5, 129), vop1(0x001, 7, 128), 0x340C_0082]; // v6 = 4 * v0
+        body.extend([0xD834_0000, 0x0000_0507, 0xD8D8_0000, 0x0900_0007]); // group memory [0] = 1; v9 = it
+        body.extend([0xBF8C_C07F, 0x7C00_0000 | 0xC2 << 17 | 9 << 9 | 129]); // v_cmp_eq_u32 vcc, 1, v9
+        body.extend([s_and_saveexec_vcc64(20), s_cbranch_execz(closes.len() as u32)]);
+        body.extend(closes);
+        body.push(s_or_exec64(20));
+        let was = lower::TEST_HOST_WAVE32.replace(Some(true));
+        let [plain, listed] = [false, true].map(|listed| {
+            let _in = enter_lowering(Lowering { fenced_meetings: listed, ..Lowering::default() });
+            let io = test_cs_io([64, 1, 1]);
+            let shader = build_cs_full(&body, false, io, true, false, None, 256, (|_| {}, |_| {}));
+            let waits = LISTING.with(|l| {
+                let modes = |mode: &str| l.borrow().matches(&format!("[Int(80), Int({mode})")).count();
+                modes("9") + modes("11")
+            });
+            (shader, waits)
+        });
+        lower::TEST_HOST_WAVE32.set(was);
+        assert_eq!(listed.1, plain.1 + 1, "one meeting more than the group memory's");
+        for (adapter, host) in wave_hosts(32) {
+            let got = run_words(&host, &listed.0, [0; 4], 66).expect(&adapter);
+            assert_eq!(got[1..65], [1; 64], "{adapter}");
+            assert_eq!(got[65], 8, "{adapter}");
+        }
+    }
+
+    /// Two steps of a console wave with nothing but its wait for stores between them: each lane
+    /// stores a word, then reads the one that the lane 32 further stored. As two host waves the
+    /// halves meet at the wait.
+    #[test]
+    fn a_lane_reads_what_the_other_half_of_its_wave_stored_before_the_wait() {
+        use super::super::lower::store_waits::TEST_STORE_WAITS;
+        use super::super::shader::LISTING;
+
+        if larp_core::agility::tests_lack_shader_model_6_6() {
+            return;
+        }
+        let _lock = super::super::host::GPU_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let offen = |mut words: [u32; 2]| {
+            words[0] |= 1 << 12;
+            words
+        };
+        let mut body = vec![0x340C_0082, 0x4A0A_0081]; // v6 = 4 * v0; v5 = v0 + 1
+        body.extend(offen(mubuf(0x1C, 5, 6, 8, false, 4)));
+        body.push(0xBBFD_0000); // s_waitcnt_vscnt null, 0
+        body.extend([0x3A0E_00A0, 0x340E_0E82]); // v7 = 4 * (v0 ^ 32)
+        body.extend(offen(mubuf(0x0C, 8, 7, 8, false, 4)));
+        body.push(0xBF8C_0000); // s_waitcnt
+        body.extend(offen(mubuf(0x1C, 8, 6, 8, false, 260)));
+        let was = lower::TEST_HOST_WAVE32.replace(Some(true));
+        let [kept, left_out] = [true, false].map(|on| {
+            crate::scope::with_cell(&TEST_STORE_WAITS, Some(on), || {
+                let io = test_cs_io([64, 1, 1]);
+                let shader = build_cs_full(&body, false, io, true, false, None, 0, (|_| {}, |_| {}));
+                (shader, LISTING.with(|l| l.borrow().matches("[Int(80), Int(11)").count()))
+            })
+        });
+        lower::TEST_HOST_WAVE32.set(was);
+        assert_eq!((kept.1, left_out.1), (1, 0));
+        let want: Vec<u32> = (0..64).map(|n| (n ^ 32) + 1).collect();
+        for (adapter, host) in wave_hosts(32) {
+            let got = run_words(&host, &kept.0, [0; 4], 129).expect(&adapter);
+            assert_eq!(got[65..], want, "{adapter}");
+        }
+    }
+
     /// A loop each lane leaves on its own whose test counts the lanes still going around below
     /// each lane (`v_mbcnt` of `exec`). The lowest of them leaves each round, so console lanes
     /// 0..31 are gone after 32 rounds and lanes 32..63 go around 32 more.
@@ -3627,6 +4036,39 @@ pub(super) mod gpu {
 
     fn counter_forms(body: &[u32], wave32: bool) -> (HostShader, HostShader) {
         counter_forms_for(body, [64, 1, 1], wave32)
+    }
+
+    /// The weight of the bounced light's history as `by_hash::LOW_LIGHT_HISTORY` has it: times
+    /// the match of the surfaces where the tolerance they are compared with is above 0, and left
+    /// alone where it is not and nothing was compared. The title's multiplication alone takes the
+    /// match, 0, there too.
+    #[test]
+    fn the_lights_history_keeps_its_weight_where_no_surface_was_compared() {
+        let rules: Vec<_> = super::super::by_hash::low_light_history_words().collect();
+        let [(at, there), (behind, detour)] = rules[..] else { panic!("two stretches") };
+        let body = |ours: bool| {
+            let mut body = vec![s_mov_b32(42, 0), vop1(0x001, 35, sgpr(1)), vop1(0x001, 52, sgpr(2))];
+            let first = body.len();
+            body.push(if ours { there[0] } else { detour[2] });
+            body.push(vop1(0x001, 0, vgpr(35)));
+            // over the distance the title's program has between the two
+            let end = first + (behind - at) / 4 + detour.len();
+            body.push(0xBF82_0000 | (end - body.len() - 1) as u32);
+            body.resize(end - detour.len(), 0xBF80_0000);
+            body.extend(detour);
+            body
+        };
+        let cases = [0.0f32, -0.0, -1.0, 0.25, 1.0e-30].map(|tolerance| {
+            [[0.75f32, 0.0], [0.75, 0.5]].map(|[weight, found]| [tolerance.to_bits(), weight.to_bits(), found.to_bits(), 0])
+        });
+        for ours in [true, false] {
+            run_cases(&build_valu_cs(&body(ours)), cases.as_flattened(), |backend, case, got| {
+                let [tolerance, weight, found, _] = case.map(f32::from_bits);
+                let kept = ours && tolerance <= 0.0;
+                let want = if kept { weight } else { weight * found };
+                assert_eq!(f32::from_bits(got), want, "{backend}: ours {ours}, tolerance {tolerance}, match {found}");
+            });
+        }
     }
 
     #[test]
@@ -4314,6 +4756,59 @@ pub(super) mod gpu {
         ];
         body.extend_from_slice(&s_load_dwordx4(8, 4));
         body
+    }
+
+    /// A group of four console waves of which the first alone takes a branch, shares lane masks
+    /// between its halves in there and writes a word every thread reads behind the group's
+    /// barrier. The other waves jump over what is inside; they read that word only where they go
+    /// to the waits in there too. The program with the waits left where some waves never come
+    /// is only translated: such a group can stop a card.
+    #[test]
+    fn waves_that_jump_over_group_waits_still_meet_the_others_at_the_barrier() {
+        use super::super::shader::{TEST_UNEVEN_MEETINGS, WAITS_APART};
+
+        if larp_core::agility::tests_lack_shader_model_6_6() {
+            return;
+        }
+        let _lock = super::super::host::GPU_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let sop1 = |op: u32, dst: u32, src: u32| 0xBE80_0000 | dst << 16 | op << 8 | src;
+        let below = |k: u32| 0x7C00_0000 | 0xC4 << 17 | (128 + k); // v_cmp_gt_u32 vcc, k, v0
+        let write = [0xD834_0000, 0x0000_0706]; // ds_write_b32 v6, v7
+        let mut inside = Vec::new();
+        for k in [40, 48, 56] {
+            inside.extend([below(k), sop1(0x10, 17, VCC_LO)]); // s_bcnt1_i32_b64 s17, vcc
+        }
+        inside.push(vop1(0x001, 7, 17)); // v_mov_b32 v7, s17
+        inside.extend(write);
+        let mut body = vec![vop1(0x001, 6, 128), vop1(0x001, 7, 135)]; // v6 = 0, v7 = 7
+        body.extend(write);
+        body.extend([S_BARRIER, below(64), sop1(0x10, 16, VCC_LO), s_cmp_eq_0(16)]);
+        body.push(s_cbranch_scc1(inside.len() as u32));
+        body.extend(inside);
+        body.extend([S_BARRIER, 0xD8D8_0000, 0x0800_0006, 0xBF8C_C07F]); // ds_read_b32 v8, v6
+        body.push(0x340C_0082); // v_lshlrev_b32 v6, 2, v0
+        let mut store = mubuf(0x1C, 8, 6, 8, false, 4); // at 4 + 4 * the thread's number
+        store[0] |= 1 << 12;
+        body.extend(store);
+        let was = lower::TEST_HOST_WAVE32.replace(Some(true));
+        let [even, uneven] = [false, true].map(|uneven| {
+            crate::scope::with_cell(&TEST_UNEVEN_MEETINGS, uneven, || {
+                let io = test_cs_io([256, 1, 1]);
+                let shader = build_cs_full(&body, false, io, true, false, None, 256, (|_| {}, |_| {}));
+                (shader, WAITS_APART.get())
+            })
+        });
+        lower::TEST_HOST_WAVE32.set(was);
+        assert_ne!(uneven.1, 0, "the lowering's waits stand in one way of the branch");
+        assert_eq!(even.1, 0, "waits only some of the waves reach");
+        let hosts = wave_hosts(32);
+        if hosts.is_empty() {
+            eprintln!("skipped: no card with waves of 32 lanes");
+        }
+        for (adapter, host) in hosts {
+            let read = run_words(&host, &even.0, [0; 4], 257).expect(&adapter);
+            assert_eq!(read[1..], [56; 256], "{adapter}");
+        }
     }
 
     /// [`three_rings_and_an_scc_skip`]: the guess is dropped, its round made again without
@@ -5988,6 +6483,51 @@ pub(super) mod gpu {
             let out = std::slice::from_raw_parts(p.cast::<u32>(), if texture.is_some() { 132 } else { 128 }).to_vec();
             back.Unmap(0, None);
             Ok(out)
+        }
+    }
+
+    /// The byte the sun's shadow tiles are chosen by (`2f03a2df10503cef`), packed by the two
+    /// words `by_hash::CODE` puts in and stored as the program stores it, through a view of
+    /// bytes: only four bits of the OR over the wave get into it, whatever it holds past them.
+    #[test]
+    fn the_suns_tile_byte_takes_four_bits_of_the_wave() {
+        use super::super::by_hash::CODE;
+
+        let edits: Vec<_> = CODE.iter().filter(|r| (r.len, r.fnv) == (7424, 0x7c6d_ae8c_1b0c_607b)).collect();
+        let at: Vec<_> = edits.iter().map(|r| (r.from, r.to, r.words.len(), r.every_host)).collect();
+        assert_eq!(at, [(0x1330, 0x1334, 1, true), (0x1354, 0x1358, 1, true)]);
+        for tiles in [[(0u32, 2u32), (1, 2), (6, 15), (0xF, 15)], [(0x10, 2), (0x1F, 15), (0x35, 2), (0xFFFF_FFF5, 7)]] {
+            // s_load_dwordx8 s[24:31], s[4:5], 32 (the table's second descriptor); v2 = 0
+            let mut body = vec![0x3D << 26 | 0x03 << 18 | 24 << 6 | 4 >> 1, 125 << 25 | 32, vop1(0x001, 2, 128)];
+            for (x, &(of_the_wave, of_the_tile)) in tiles.iter().enumerate() {
+                // s20 and s8 as the program has them, and its load over s20 between the two.
+                body.extend([s_mov_b32(20, 0xFF), of_the_wave, s_mov_b32(8, 128 + of_the_tile as u8)]);
+                body.extend([edits[0].words[0], s_mov_b32(20, 0x80), edits[1].words[0]]);
+                body.extend((3..7).map(|v| vop1(0x001, v, sgpr(46))));
+                body.push(vop1(0x001, 1, 128 + x as u16));
+                // image_store v[3:6], v[1:2] in s[24:31]
+                body.extend([0x3C << 26 | 8 << 18 | 0xF << 8 | 1 << 3, (24 >> 2) << 16 | 3 << 8 | 1]);
+            }
+            let want = tiles.map(|(wave, tile)| ((wave & 15) << 4 | tile) as u8);
+            let shader = build_two_view_cs_with(&body, 8);
+            for (backend, warp) in [("hardware", false), ("WARP", true)] {
+                let _one = super::super::host::GPU_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+                let host = match checked_device(warp) {
+                    Ok(host) => host,
+                    Err(e) => {
+                        eprintln!("{backend}: no device: {e}");
+                        continue;
+                    }
+                };
+                // (WARP may refuse the console's wave size)
+                if let Err(e) = host.compute_pipeline(&shader) {
+                    eprintln!("{backend}: no pipeline: {e}");
+                    continue;
+                }
+                let words = run_two_views_with(&host, &shader, Some(DXGI_FORMAT_R8_UINT))
+                    .unwrap_or_else(|e| panic!("{backend}: {e}"));
+                assert_eq!(words[128].to_le_bytes(), want, "{backend}: {tiles:x?}");
+            }
         }
     }
 

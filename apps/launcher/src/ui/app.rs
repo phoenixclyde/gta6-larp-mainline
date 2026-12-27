@@ -7,7 +7,7 @@ use crate::core::config::{AppDirs, Config, ConsoleProfile, Theme};
 use crate::core::gamesettings::{self, GameSettings, Shared};
 use crate::core::inifile::{Dialect, KeyValueFile};
 use crate::core::larp::{ConsoleBuffer, Ended, Running, Wake};
-use crate::core::recommend::Review;
+use crate::core::recommend::{Agreed, Review};
 use crate::core::releases::{Flavor, Freshness, Kind, Release, ReleaseCache};
 use crate::core::replaced::Folders;
 use crate::core::search::Entry;
@@ -35,6 +35,7 @@ pub enum Page {
     Settings,
     Console,
     Versions,
+    PcChecks,
     About,
 }
 
@@ -54,6 +55,7 @@ impl Page {
             Page::Settings => "Settings",
             Page::Console => "Console",
             Page::Versions => "Versions",
+            Page::PcChecks => "PC checks",
             Page::About => "About",
         }
     }
@@ -109,6 +111,9 @@ pub enum Msg {
     Update(Result<Option<update::UpdateInfo>, String>),
     Folder(Pick, Option<String>),
     ShaderHeap(PathBuf, u64, Result<crate::core::shaderheap::ShaderHeap, String>),
+    ShaderCache(PathBuf, u64, crate::core::shaderheap::CacheLimit),
+    /// What the PC checks asked the system for, and which asking it answers.
+    PcRead(u64, crate::core::pccheck::Reading),
     /// Something started in the background went wrong: a link or folder that was
     /// not opened, a file dialog that could not be shown.
     Problem(String),
@@ -127,6 +132,8 @@ pub struct Task {
 
 pub mod own_folder;
 mod own_settings;
+pub mod pc_checks;
+pub mod setup;
 pub mod verify;
 pub mod shader_heap;
 
@@ -175,6 +182,7 @@ pub enum Action {
     ToggleTheme,
     OpenUrl(String),
     Recommended,
+    SetupAgain,
     Setting(&'static str),
 }
 
@@ -199,6 +207,9 @@ pub struct App {
     /// The place in `setup_steps`.
     pub onboarding_step: usize,
     pub first_window: first_window::FirstWindow,
+    pub setup_pc: setup::SetupPc,
+    /// The player goes through the setup again, from Settings.
+    setup_again: bool,
     pub path_input: String,
     pub onboarding_error: Option<String>,
     pub game: Option<game::GameInfo>,
@@ -215,9 +226,12 @@ pub struct App {
     pub window: window::WindowForGame,
     /// What the last "Check game files" found.
     pub checked: Option<verify::Checked>,
+    /// Bounds the wait for nv-profile even if its result never arrives.
+    shader_heap_started: std::time::Instant,
     /// NVIDIA's shader heap, as larp.exe last read it.
     pub shader_heap: Option<shader_heap::Look>,
     shader_heap_request: u64,
+    pub pc: pc_checks::PcChecks,
     pub console: ConsoleBuffer,
     pub notices: Vec<Notice>,
     pub confirm: Option<Confirm>,
@@ -381,6 +395,8 @@ impl App {
             page: Page::Home,
             onboarding_step: 0,
             first_window: Default::default(),
+            setup_pc: Default::default(),
+            setup_again: false,
             onboarding_error: None,
             stats,
             releases,
@@ -391,8 +407,10 @@ impl App {
             running: None,
             window: Default::default(),
             checked: None,
+            shader_heap_started: std::time::Instant::now(),
             shader_heap: None,
             shader_heap_request: 0,
+            pc: Default::default(),
             console: ConsoleBuffer::default(),
             notices: Vec::new(),
             confirm: None,
@@ -643,7 +661,7 @@ impl App {
         self.edits.clear();
         self.look_for_old_cache_again();
         self.disk.forget();
-        self.write_first_window();
+        self.write_first_answers();
         self.see_whether_window_is_asked();
     }
 
@@ -670,6 +688,7 @@ impl App {
                 self.cfg.game_dir = info.dir.to_string_lossy().into_owned();
                 self.path_input = self.cfg.game_dir.clone();
                 self.game = Some(info);
+                self.setup_pc = Default::default();
                 self.onboarding_error = None;
                 if self.larp_installed() {
                     let _ = larp::write_game_dir(&self.larp_root(), Path::new(&self.cfg.game_dir));
@@ -783,29 +802,45 @@ impl App {
         }
         self.look_for_old_cache_again();
         self.disk.forget();
+        // The setup looked at the folders as they were.
+        self.setup_pc = Default::default();
+        self.see_whether_window_is_asked();
     }
 
     pub fn finish_onboarding(&mut self) {
+        let first = !self.cfg.onboarded;
         self.cfg.onboarded = true;
+        self.setup_again = false;
         let answer = &self.first_window;
-        self.cfg.first_full_screen = answer.asked.then_some(answer.full_screen);
+        self.cfg.first_full_screen = (answer.asked && !answer.skipped).then_some(answer.full_screen);
+        let refused = self.refused_console();
+        let agreed = self.take_agreed();
         // The first choice of console, and only for a player who starts from nothing: the
         // two consoles do not share all they keep, so a folder with saves decides for itself.
-        if self.gpu.needs_series_s() && !saves::any(&self.places().data) {
+        // With the recommended settings the player has chosen it there.
+        if first && agreed.is_none() && !refused && self.gpu.needs_series_s() && !saves::any(&self.places().data) {
             self.cfg.profile = ConsoleProfile::SeriesS;
             self.notify(
                 NoticeKind::Info,
                 "Series S was chosen for this graphics card, because Series X needs more card memory. You can change it under Console on Home.",
             );
         }
-        self.page = if self.larp_installed() {
-            Page::Home
+        let installed = self.larp_installed();
+        self.page = if installed { Page::Home } else { Page::Versions };
+        // Replace both pending answers before a reload can apply an earlier setup.
+        self.cfg.first_recommended = if installed {
+            None
         } else {
-            Page::Versions
+            agreed.as_ref().map(|review| Agreed::to(review, self.monitor))
         };
         self.save_cfg();
-        self.write_first_window();
-        if !self.larp_installed() {
+        if installed {
+            // The window first: once there are settings, its answer does not count any more.
+            self.write_first_answers();
+            if let Some(review) = &agreed {
+                self.apply_recommended(review);
+            }
+        } else {
             self.refresh_releases(false);
         }
     }
@@ -878,7 +913,7 @@ impl App {
             1 => {
                 let dir = found.remove(0).dir.to_string_lossy().into_owned();
                 self.path_input = dir.clone();
-                if self.choose_game_dir(&dir) && !self.cfg.onboarded {
+                if self.choose_game_dir(&dir) && self.in_setup() {
                     self.onboarding_step = 1;
                 }
             }
@@ -1435,6 +1470,9 @@ impl App {
     /// Starts the game; with the save sync on, newer saves are brought in first.
     pub fn play(&mut self) {
         let ready = self.can_play().is_ok();
+        if ready && self.asks_about_pc() {
+            return;
+        }
         // A sync that runs may be replacing the saves right now: `start_game` looks then.
         if ready && self.sync.idle() && self.asks_about_saves() {
             return;
@@ -1952,11 +1990,14 @@ impl App {
         self.report(result, |_| String::new());
     }
     pub fn open_power_settings(&mut self) {
+        self.open_windows_page(links::WindowsPage::Power);
+    }
+    pub fn open_windows_page(&mut self, page: links::WindowsPage) {
         let result = if self.dry_open {
-            self.opened.push(links::POWER_SETTINGS_URI.to_owned());
+            self.opened.push(page.uri().to_owned());
             Ok(())
         } else {
-            links::open_power_settings(self.open_failed())
+            links::open_windows_page(page, self.open_failed())
         };
         self.report(result, |_| String::new());
     }
@@ -2036,6 +2077,8 @@ impl App {
                 Msg::Folder(pick, Some(dir)) => self.folder_picked(pick, dir),
                 Msg::Folder(_, None) => {}
                 Msg::ShaderHeap(exe, request, answer) => self.shader_heap_read(exe, request, answer),
+                Msg::ShaderCache(exe, request, cache) => self.shader_cache_read(exe, request, cache),
+                Msg::PcRead(request, reading) => self.pc_read(request, reading),
                 Msg::Problem(why) => self.notify(NoticeKind::Error, why),
             }
         }
@@ -2058,6 +2101,7 @@ impl App {
                 self.session_ended(run, ended);
             }
         }
+        self.look_at_pc();
         self.look_at_shader_heap();
         let copying = self.poll_copies();
         let syncing = self.poll_sync();
@@ -2068,9 +2112,9 @@ impl App {
         match pick {
             Pick::Game => {
                 self.path_input = dir.clone();
-                if self.choose_game_dir(&dir) && !self.cfg.onboarded {
+                if self.choose_game_dir(&dir) && self.in_setup() {
                     self.onboarding_step = 1;
-                } else if let Some(e) = self.onboarding_error.clone().filter(|_| self.cfg.onboarded)
+                } else if let Some(e) = self.onboarding_error.clone().filter(|_| !self.in_setup())
                 {
                     self.notify(NoticeKind::Error, e);
                 }
@@ -2152,6 +2196,12 @@ impl App {
                 Action::Go(Page::Versions),
             ),
             e(
+                "PC checks",
+                "page file memory ram driver ssd hard disk crash stutter slow problem health",
+                "Page",
+                Action::Go(Page::PcChecks),
+            ),
+            e(
                 "About",
                 "credits license version links",
                 "Page",
@@ -2186,6 +2236,12 @@ impl App {
                 "best preset optimal graphics card performance",
                 "Action",
                 Action::Recommended,
+            ),
+            e(
+                "Run the setup again",
+                "first start onboarding wizard begin new",
+                "Action",
+                Action::SetupAgain,
             ),
             e(
                 "Bring in existing saves",
@@ -2276,6 +2332,9 @@ impl App {
                 if page == Page::Versions && self.releases.is_none() {
                     self.refresh_releases(false);
                 }
+                if page == Page::PcChecks {
+                    self.check_pc_again();
+                }
             }
             Action::Play => self.play(),
             Action::Stop => self.stop(),
@@ -2329,6 +2388,7 @@ impl App {
                 self.page = Page::Settings;
                 self.review_recommended();
             }
+            Action::SetupAgain => self.run_setup_again(),
             Action::Setting(key) => {
                 self.page = Page::Settings;
                 self.scroll_to = Some(key);
@@ -2349,7 +2409,7 @@ impl App {
         match what {
             Confirm::RestoreSaves(path) => self.restore_saves(&path),
             Confirm::CarryCache(plan) => self.carry_cache(plan),
-            Confirm::ClearLeftovers(_) => self.clear_leftovers(),
+            Confirm::ClearLeftovers(found) => self.clear_leftovers(found),
             Confirm::BringInSaves(found) => self.bring_in_saves(&found),
             Confirm::Rollback => self.rollback(),
             Confirm::ResetSettings => self.reset_settings(),

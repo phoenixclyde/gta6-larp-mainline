@@ -1663,7 +1663,7 @@ fn leftovers_of_an_old_driver_are_cleared_after_asking() {
         use std::os::windows::fs::OpenOptionsExt;
         const SHARE_READ: u32 = 1;
         let game = std::fs::OpenOptions::new().read(true).share_mode(SHARE_READ).open(app.larp_exe());
-        app.confirmed(Confirm::ClearLeftovers(found));
+        app.confirmed(Confirm::ClearLeftovers(found.clone()));
         assert_eq!(last_kind(&app), NoticeKind::Error);
         assert!(app.task.is_none() && before.is_dir());
         drop(game.unwrap());
@@ -2262,7 +2262,14 @@ fn recommended_settings_are_shown_first_then_set_and_can_be_undone() {
     let keys: Vec<&str> = review.items.iter().map(|i| i.change.line.key).collect();
     assert_eq!(
         keys,
-        ["console", "resolution", "upscaler_mode", "texture_detail", "stream_budget"]
+        [
+            "console",
+            "resolution",
+            "upscaler_mode",
+            "texture_detail",
+            "texture_level_bias",
+            "stream_budget",
+        ]
     );
     assert!(review.items.iter().all(|i| i.left.is_none()));
     // There are saves, so the player decides about the console. All else is ticked.
@@ -2279,7 +2286,7 @@ fn recommended_settings_are_shown_first_then_set_and_can_be_undone() {
     assert_eq!(app.cfg.profile, ConsoleProfile::SeriesS);
     assert_eq!(
         read(&own),
-        "; mine\n[picture]\nresolution = 1920x1080 ; big\nupscaler_mode = balanced\nhdr = on\ntexture_detail = 1 level down\n"
+        "; mine\n[picture]\nresolution = 1920x1080 ; big\nupscaler_mode = balanced\nhdr = on\ntexture_detail = 1 level down\ntexture_level_bias = 0\n"
     );
     assert_eq!(read(&menu), "style = new\nrecommend_prompt = done\n");
     assert_eq!(read(&options), "frame_rate = 60\n");
@@ -2342,8 +2349,9 @@ fn recommended_settings_leave_alone_what_is_unticked_or_fixed() {
     assert!(left(&review, "upscaler_mode").unwrap().contains("user.ps1"));
     assert!(left(&review, "texture_detail").unwrap().contains("user.env"));
     assert_eq!(left(&review, "console"), None);
+    assert!(review.items.iter().any(|item| item.change.line.key == "texture_level_bias"));
     for item in &mut review.items {
-        item.on = item.change.line.key != "console";
+        item.on = !matches!(item.change.line.key, "console" | "texture_level_bias");
     }
     app.apply_recommended(&review);
     assert_eq!(app.cfg.profile, ConsoleProfile::SeriesX);
@@ -2362,7 +2370,7 @@ fn a_second_recommendation_still_goes_back_to_the_players_own_values() {
     let (d, mut app) = windows_app("recommended-twice");
     let own = d.larp_root.join("data").join(demo::PROFILE).join("settings.ini");
     std::fs::write(&own, "[picture]\nupscaler_mode = performance\n").unwrap();
-    for (name, gb, mode) in [("3070", 8, "balanced"), ("4080", 16, "quality")] {
+    for (name, gb, mode) in [("3070", 8, "performance"), ("4080", 16, "quality")] {
         app.gpu = GpuInfo::from_adapters(vec![Adapter {
             name: format!("NVIDIA GeForce RTX {name}"),
             vendor: Vendor::Nvidia,

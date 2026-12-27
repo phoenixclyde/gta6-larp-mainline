@@ -2904,43 +2904,73 @@ pub(crate) fn record_buffer_barrier(
     record_with_buffers(list7, &[], &[barrier], &[]);
 }
 
-/// The barrier ahead of the layer's own copy out of `resource`, for [`around_copy_reads`].
+/// The barrier ahead of the layer's own copy out of `resource`, for [`ahead_of_copy_reads`].
 pub(crate) fn before_copy_read(resource: &ID3D12Resource) -> BufferBarrier {
     buffer_barrier(resource, Global { sync: [SYNC_ALL, SYNC_COPY], access: [ACCESS_COMMON, ACCESS_COPY_SOURCE] })
 }
 
 /// The global barriers ahead of a copy out of memory that shaders and copies may have written, and
-/// behind it. The first names those accesses: with any access to any ([`Wait::CopyBefore`]) an
-/// NVIDIA card copied before the shader had written.
+/// behind it. The first names those accesses: with any access to any, or a UAV barrier, an NVIDIA
+/// card copied before the shader had written.
 static AROUND_COPY_READS: [Global; 2] = [
     Global { sync: [SYNC_ALL, SYNC_COPY], access: [ACCESS_UNORDERED_ACCESS | ACCESS_COPY_DEST, ACCESS_COPY_SOURCE] },
     Global { sync: [SYNC_COPY, SYNC_ALL], access: [ACCESS_COPY_SOURCE, ACCESS_COMMON] },
 ];
 
-/// Records `copies`, the layer's own copies out of buffers, on `list`, one of the layer's own
-/// lists: behind whatever wrote the buffers of `before` ([`before_copy_read`]) and ahead of
-/// whatever writes them next. With `all`, behind and ahead of what is done to any memory: for
-/// buffers that may share theirs. It takes more than a UAV barrier: that orders accesses through
+/// Puts the barrier ahead of the copy out of each buffer of `copied` into `out`, once, given
+/// whether all its writers are known and its memory is its own. `false` where one's are not: the
+/// copies then go behind what was written to any memory as well ([`ahead_of_copy_reads`]).
+pub(crate) fn plan_copy_reads<'a>(
+    copied: impl Iterator<Item = (bool, &'a ID3D12Resource)>,
+    out: &mut Vec<BufferBarrier>,
+) -> bool {
+    out.clear();
+    let mut known = true;
+    for (own, buffer) in copied {
+        known &= own;
+        if !out.iter().any(|b| b.pResource.as_ref().is_some_and(|r| r.as_raw() == buffer.as_raw())) {
+            out.push(before_copy_read(buffer));
+        }
+    }
+    known
+}
+
+/// Ahead of the layer's own copies out of buffers: behind whatever wrote those of `before`
+/// ([`before_copy_read`]) and, with `all`, behind what was written to any memory: for buffers
+/// that may share theirs. It takes more than a UAV barrier: that orders accesses through
 /// unordered access views alone, and a copy's read is none.
+pub(crate) fn ahead_of_copy_reads(list7: &ID3D12GraphicsCommandList7, before: &[BufferBarrier], all: bool) {
+    let all = if all { &AROUND_COPY_READS[..1] } else { &[] };
+    record_with_buffers(list7, all, before, &[]);
+}
+
+/// The interface of `list`, one of the layer's own, that takes these barriers.
+pub(crate) fn list7(list: &ID3D12GraphicsCommandList) -> ID3D12GraphicsCommandList7 {
+    match list.cast() {
+        Ok(list7) => list7,
+        Err(e) => crate::host::fail(format_args!("a host list is no ID3D12GraphicsCommandList7 ({e})")),
+    }
+}
+
+/// Records `copies`, the layer's own copies out of buffers, on `list`, one of the layer's own
+/// lists: behind whatever wrote the buffers of `before` ([`ahead_of_copy_reads`]) and ahead of
+/// whatever writes them next, with `all` ahead of what is done to any memory.
 pub(crate) fn around_copy_reads(
     list: &ID3D12GraphicsCommandList,
     before: &mut [BufferBarrier],
     all: bool,
     copies: impl FnOnce(),
 ) {
-    let list7 = match list.cast::<ID3D12GraphicsCommandList7>() {
-        Ok(list7) => list7,
-        Err(e) => crate::host::fail(format_args!("a host list is no ID3D12GraphicsCommandList7 ({e})")),
-    };
-    let [ahead, behind] = AROUND_COPY_READS.each_ref().map(|g| if all { std::slice::from_ref(g) } else { &[] });
-    record_with_buffers(&list7, ahead, before, &[]);
+    let list7 = list7(list);
+    ahead_of_copy_reads(&list7, before, all);
     copies();
     // The way back: the same buffers, each scope and access the other way round.
     for b in before.iter_mut() {
         std::mem::swap(&mut b.SyncBefore, &mut b.SyncAfter);
         std::mem::swap(&mut b.AccessBefore, &mut b.AccessAfter);
     }
-    record_with_buffers(&list7, behind, before, &[]);
+    let all = if all { &AROUND_COPY_READS[1..] } else { &[] };
+    record_with_buffers(&list7, all, before, &[]);
 }
 
 /// Before [`HostList::card_constants_at_padded`] copies from `shadow.buffer`
@@ -3315,7 +3345,7 @@ impl Wait {
     /// - Before the distant windows' indirect draw: the culling writes before;
     ///   the indirect argument fetch and the draw's shader reads after.
     /// - Before a copy: earlier accesses, including copies and uploads
-    ///   recorded outside this helper; the copy after, named by its sync.
+    ///   recorded outside this helper; the copy's read and write after.
     /// - Between the two copies through a list buffer: the first copy's
     ///   read of a range the second writes.
     /// - After a copy: its reads and writes before; anything after.
@@ -3327,11 +3357,16 @@ impl Wait {
     /// The two structure waits name the copy's own sync. vkd3d-proton turns
     /// that into Vulkan's acceleration-structure copy stage, which a UAV
     /// barrier on the structure does not reach (see `crate::rt` `copied`).
-    /// - Before the dump's copies: anything before; the copies after.
+    /// - Before the dump's copies: what shaders and copies wrote before;
+    ///   the copies' reads after.
     ///
     /// A global barrier whose access before is any (COMMON) has any after:
     /// D3D12 refuses another (the list does not close; vkd3d-proton takes
-    /// it), so such a wait names what follows by its sync.
+    /// it). An NVIDIA card did not hold a copy back for one that names the
+    /// copy by its sync alone (`crate::host` `order_on_card`), so the waits
+    /// before a copy name all accesses: those of a buffer, or of a texture
+    /// in a layout a copy takes, that a barrier of another kind has not
+    /// ordered.
     fn global(self) -> Global {
         match self {
             Wait::ClampAfter => Global {
@@ -3346,7 +3381,13 @@ impl Wait {
                 sync: [SYNC_COMPUTE_SHADING, SYNC_EXECUTE_INDIRECT | SYNC_ALL_SHADING],
                 access: [ACCESS_UNORDERED_ACCESS, ACCESS_INDIRECT_ARGUMENT | ACCESS_SHADER_RESOURCE],
             },
-            Wait::CopyBefore => Global { sync: [SYNC_ALL, SYNC_COPY], access: [ACCESS_COMMON, ACCESS_COMMON] },
+            Wait::CopyBefore => Global {
+                sync: [SYNC_ALL, SYNC_COPY],
+                access: [
+                    ACCESS_UNORDERED_ACCESS | ACCESS_SHADER_RESOURCE | ACCESS_COPY_SOURCE | ACCESS_COPY_DEST,
+                    ACCESS_COPY_SOURCE | ACCESS_COPY_DEST,
+                ],
+            },
             Wait::CopyBetween => Global { sync: [SYNC_COPY, SYNC_COPY], access: [ACCESS_COPY_SOURCE, ACCESS_COPY_DEST] },
             Wait::CopyAfter => Global { sync: [SYNC_COPY, SYNC_ALL], access: [ACCESS_COPY_SOURCE | ACCESS_COPY_DEST, ACCESS_COMMON] },
             Wait::StructureCopyBefore => Global {
@@ -3358,7 +3399,7 @@ impl Wait {
                 access: [ACCESS_RTAS_WRITE, ACCESS_COMMON],
             },
             #[cfg(feature = "diagnostics")]
-            Wait::Dump => Global { sync: [SYNC_ALL, SYNC_COPY], access: [ACCESS_COMMON, ACCESS_COMMON] },
+            Wait::Dump => AROUND_COPY_READS[0],
         }
     }
 
@@ -3826,9 +3867,10 @@ fn copy_scopes(wait: Wait, same: bool) -> Option<(Global, Option<Global>)> {
     let mut src = wait.global();
     let mut dst = src;
     match wait {
+        // A barrier of one resource may have any access before a named one.
         Wait::CopyBefore => {
-            src.access[1] = ACCESS_COPY_SOURCE;
-            dst.access[1] = ACCESS_COPY_DEST;
+            src.access = [ACCESS_COMMON, ACCESS_COPY_SOURCE];
+            dst.access = [ACCESS_COMMON, ACCESS_COPY_DEST];
         }
         Wait::CopyBetween if same => return Some((src, None)),
         Wait::CopyAfter => {
@@ -5282,7 +5324,8 @@ pub(crate) fn zeroed_by_clear(target: bool, format: u32, samples: u32) -> bool {
 /// host can render to the format.
 ///
 /// A 3D texture qualifies: [`clear_range`] clears it through a view of all
-/// its depth slices, one mip at a time.
+/// its depth slices, one mip at a time. It goes without the flag on a card
+/// that takes more memory for it (`crate::resource::by_size`).
 fn clearable_with(flags: u32, format: u32, samples: u32, renders: impl Fn(u32) -> bool) -> bool {
     const TARGET: u32 = 1;
     const DEPTH: u32 = 2;
@@ -8702,6 +8745,25 @@ mod tests {
             assert!(g.global_takes() && g.known(), "{g:?}");
         }
         assert_eq!(AROUND_COPY_READS[0].access[0], ACCESS_UNORDERED_ACCESS | ACCESS_COPY_DEST, "not any access");
+    }
+
+    /// Any access to any does not hold a copy back on every card, though D3D12 takes it.
+    #[test]
+    fn a_wait_before_a_copy_names_the_writes_and_the_copy() {
+        let writes = ACCESS_UNORDERED_ACCESS | ACCESS_COPY_DEST;
+        for (wait, copies) in [
+            (Wait::CopyBefore, ACCESS_COPY_SOURCE | ACCESS_COPY_DEST),
+            #[cfg(feature = "diagnostics")]
+            (Wait::Dump, ACCESS_COPY_SOURCE),
+        ] {
+            let g = wait.global();
+            assert!(g.global_takes() && g.known(), "{g:?}");
+            assert_eq!(g.sync, [SYNC_ALL, SYNC_COPY]);
+            assert_eq!((g.access[0] & writes, g.access[1]), (writes, copies), "{g:?}");
+        }
+        // One resource's barrier, which holds with any access before, stays as wide.
+        let (src, dst) = copy_scopes(Wait::CopyBefore, false).unwrap();
+        assert_eq!([src.access, dst.unwrap().access], [[ACCESS_COMMON, ACCESS_COPY_SOURCE], [ACCESS_COMMON, ACCESS_COPY_DEST]]);
     }
 
     /// The pair around a compute read is one D3D12 takes as global

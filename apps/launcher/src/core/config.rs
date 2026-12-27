@@ -47,6 +47,8 @@ pub struct Config {
     /// The answer of the first setup, whether the game opens over the whole screen, as
     /// long as there is no LARP whose settings can have it.
     pub first_full_screen: Option<bool>,
+    /// The recommended settings agreed to in the setup, just as long.
+    pub first_recommended: Option<super::recommend::Agreed>,
     pub theme: Theme,
     /// Folder with appxmanifest.xml and the game's executable.
     pub game_dir: String,
@@ -69,6 +71,8 @@ pub struct Config {
     pub profile: ConsoleProfile,
     /// The player said no to the small graphics card profile, so Home offers it no more.
     pub small_card_declined: bool,
+    /// The findings of the PC checks that Home need not mention any more, by their names.
+    pub pc_checks_seen: Vec<String>,
     pub keep_intro: bool,
     /// Release sources, tried in order. `https://` only.
     pub sources: Vec<String>,
@@ -109,6 +113,7 @@ impl Default for Config {
         Self {
             onboarded: false,
             first_full_screen: None,
+            first_recommended: None,
             theme: Theme::Dark,
             game_dir: String::new(),
             larp_root: String::new(),
@@ -119,6 +124,7 @@ impl Default for Config {
             cache_offer_declined: String::new(),
             profile: ConsoleProfile::SeriesX,
             small_card_declined: false,
+            pc_checks_seen: Vec::new(),
             keep_intro: false,
             sources: vec![DEFAULT_SOURCE.to_owned()],
             show_prereleases: true,

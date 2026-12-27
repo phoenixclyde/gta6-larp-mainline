@@ -1,15 +1,18 @@
-//! The performance panel, in a corner of the output: the title's frame rate and frame time over
+//! The performance panel, in a corner of the output. F9 (`larp_hle`'s gameinput) goes through its
+//! sizes: small (one line painted by [`super::painted`]: the rate, the frame time and the 1 % low),
+//! medium (a card painted there too: the rates, what runs, a graph of the frame times, the card's
+//! and the processor's time of a frame, the 1 % low and the card's memory), full (the panel here,
+//! as text) and off. Shown from the start with `LARP_PERF_OVERLAY` ([`Size::start`]).
+//!
+//! The full panel: the title's frame rate and frame time over
 //! the last second (with the rate frame generation presents at, while it runs, in brackets after
 //! the title's) and a graph of the last frames' times, the same pair for the slowest hundredth and
 //! thousandth of the last minute's frames and for its longest frame, how busy the card is and what
 //! a frame copies, the process's and the card's memory (use / system budget, the layer's
 //! target and the remaining system budget), what of the card's memory each pool holds
 //! (`crate::hostmem`), the host pipelines made and being made, and at the bottom the processor, the
-//! card and its driver, for a picture of the panel to say what it was taken on. F9 (`larp_hle`'s gameinput)
-//! goes through its sizes: small (one line painted by [`super::painted`]: the rate, the frame time
-//! and the 1 % low), medium (this panel, as text) and off. Shown from the start with
-//! `LARP_PERF_OVERLAY` (`mini`, or `1` or `medium`). The settings menu, in the middle, shows
-//! beside it.
+//! card and its driver, for a picture of the panel to say what it was taken on. The settings menu,
+//! in the middle, shows beside it.
 //!
 //! Hidden, a present reads one atomic here (and, at most every 50 ms, F9: [`poll_key`]). Shown, each of the title's frames at the host's present
 //! notes its time ([`frame`]), and twice a second the panel is made anew from counts kept
@@ -19,7 +22,7 @@
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
 // Cadence adapted from sousanamain/larp (f1febe15), GPL-3.0-or-later.
-// Both F9 modes sample every frame and refresh the picture twice a second.
+// Every F9 mode samples every frame and refreshes the picture twice a second.
 const REFRESH: std::time::Duration = std::time::Duration::from_millis(500);
 
 /// Samples reserved for one minute at up to 500 frames per second. Higher
@@ -30,25 +33,42 @@ pub(super) fn refresh_due(last: Option<std::time::Instant>, now: std::time::Inst
     last.is_none_or(|at| now.duration_since(at) >= REFRESH)
 }
 
-/// The panel's size: off, small or medium.
+/// The panel's size, in the order F9 goes through them. A saved choice is a word
+/// ([`Size::start`]), not this number.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Size {
     Off = 0,
     Small = 1,
     Medium = 2,
+    Full = 3,
 }
+
+/// How many sizes there are, off among them.
+const SIZES: u32 = 4;
 
 impl Size {
     pub fn of(n: u32) -> Size {
-        match n % 3 {
+        match n % SIZES {
             1 => Size::Small,
             2 => Size::Medium,
+            3 => Size::Full,
             _ => Size::Off,
+        }
+    }
+
+    /// The size `LARP_PERF_OVERLAY` asks for: `mini` or `small`, `1` or `medium` (as any word not
+    /// known here), `full`, `detailed` or `large`, and off without it or with `0` or `off`.
+    pub fn start(word: &str) -> Size {
+        match word.trim().to_ascii_lowercase().as_str() {
+            "" | "0" | "off" => Size::Off,
+            "mini" | "small" => Size::Small,
+            "full" | "detailed" | "large" => Size::Full,
+            _ => Size::Medium,
         }
     }
 }
 
-/// Presses of F9 so far (the size is this modulo 3, [`Size::of`]), with the environment's start
+/// Presses of F9 so far (the size is this modulo [`SIZES`], [`Size::of`]), with the environment's start
 /// size; [`UNREAD`] until the environment was read.
 static TOGGLES: AtomicU32 = AtomicU32::new(UNREAD);
 const UNREAD: u32 = u32::MAX;
@@ -59,11 +79,7 @@ fn toggles() -> u32 {
     if t != UNREAD {
         return t;
     }
-    let start = match std::env::var("LARP_PERF_OVERLAY").unwrap_or_default().trim().to_ascii_lowercase().as_str() {
-        "" | "0" | "off" => Size::Off,
-        "mini" | "small" => Size::Small,
-        _ => Size::Medium,
-    };
+    let start = Size::start(&std::env::var("LARP_PERF_OVERLAY").unwrap_or_default());
     let _ = TOGGLES.compare_exchange(UNREAD, start as u32, Ordering::AcqRel, Ordering::Acquire);
     TOGGLES.load(Ordering::Acquire)
 }
@@ -116,7 +132,7 @@ pub(crate) fn in_front() -> bool {
 /// The time between two readings of F9 by [`poll_key`].
 const POLL_EVERY_MS: u64 = 50;
 
-/// The next size: small, medium, off, and small again.
+/// The next size: small, medium, full, off, and small again.
 pub fn toggle() {
     toggles();
     // Under the sampler's lock, so that a panel being made as it is hidden
@@ -130,19 +146,24 @@ pub fn toggle() {
 pub fn set_size(size: Size) {
     let _sampler = sampler::lock();
     let t = toggles();
-    let ahead = (size as u32 + 3 - t % 3) % 3;
+    let ahead = presses(t, size);
     if ahead == 0 {
         return;
     }
-    TOGGLES.store(t + ahead, Ordering::Release);
+    TOGGLES.store(t.wrapping_add(ahead), Ordering::Release);
     super::painted::sized(size);
+}
+
+/// How many presses of F9 after `t` of them lead to `size`.
+fn presses(t: u32, size: Size) -> u32 {
+    (size as u32 + SIZES - t % SIZES) % SIZES
 }
 
 /// Sessions of the panel so far: one more each time it shows after being off, so that its history
 /// starts anew then but not from size to size.
 fn session(t: u32) -> u32 {
-    // Each round of three presses is one session; the start size counts as the first round's.
-    t / 3
+    // Each round through the sizes is one session; the start size counts as the first round's.
+    t / SIZES
 }
 
 /// Frame generation now: frames shown for each of the title's (0: off), its name, and whether it
@@ -194,9 +215,19 @@ pub(crate) fn presents() -> u64 {
 /// known), and the megabytes of title memory a frame copied.
 static BUSY: AtomicU32 = AtomicU32::new(u32::MAX);
 static COPIED: AtomicU32 = AtomicU32::new(u32::MAX);
+/// Of a frame of the title's in that second, in ms and as those (NaN while not known): the time
+/// the card had something of ours to run, and what is left of the frame without the longest wait
+/// measured of a thread that makes it: an estimate ([`super::waits`]), not execution time.
+static CARD_MS: AtomicU32 = AtomicU32::new(u32::MAX);
+static CPU_MS: AtomicU32 = AtomicU32::new(u32::MAX);
 
-/// The frame line's figures of the second just counted (`host`'s meter).
-pub(crate) fn second(busy_percent: Option<f64>, copied_mb: f64) {
+/// The frame line's figures of the second just counted (`host`'s meter): the title's `frames` in
+/// it, of `frame_ms` each.
+pub(crate) fn second(busy_percent: Option<f64>, copied_mb: f64, frames: f64, frame_ms: f64) {
+    let waited = super::waits::second(frames, size() == Size::Medium);
+    let [card, cpu] = shares(busy_percent, waited, frame_ms).map(|ms| (ms.unwrap_or(f64::NAN) as f32).to_bits());
+    CARD_MS.store(card, Ordering::Relaxed);
+    CPU_MS.store(cpu, Ordering::Relaxed);
     BUSY.store(
         (busy_percent.unwrap_or(f64::NAN) as f32).to_bits(),
         Ordering::Relaxed,
@@ -204,11 +235,22 @@ pub(crate) fn second(busy_percent: Option<f64>, copied_mb: f64) {
     COPIED.store((copied_mb as f32).to_bits(), Ordering::Relaxed);
 }
 
-pub(crate) use sampler::frame;
-pub(super) use sampler::PresentCount;
+/// The card's and the processor's part of a frame of `frame_ms`: of the first the busy share is
+/// given, of the second the wait in ms.
+fn shares(busy_percent: Option<f64>, waited_ms: Option<f64>, frame_ms: f64) -> [Option<f64>; 2] {
+    [busy_percent.map(|busy| busy / 100.0 * frame_ms), waited_ms.map(|waited| (frame_ms - waited).max(0.0))]
+}
 
-/// Frame times (ms) for the 1% low, 0.1% low, and longest frame. Both F9
-/// panels use the mean duration of the slowest fraction of title frames.
+/// The last second's [`CARD_MS`] and [`CPU_MS`].
+pub(super) fn frame_ms() -> [Option<f32>; 2] {
+    [&CARD_MS, &CPU_MS].map(|v| Some(f32::from_bits(v.load(Ordering::Relaxed))).filter(|ms| !ms.is_nan()))
+}
+
+pub(crate) use sampler::frame;
+pub(super) use sampler::{PresentCount, memory_usage_text};
+
+/// Frame times (ms) for the 1% low, 0.1% low, and longest frame. Every F9
+/// panel uses the mean duration of the slowest fraction of title frames.
 pub(super) fn frame_lows(times: impl ExactSizeIterator<Item = f32>) -> Option<[f32; 3]> {
     let count = times.len();
     if count < 100 {
@@ -383,14 +425,14 @@ mod sampler {
         if size == Size::Off {
             return;
         }
-        if size == Size::Small {
-            // (The small panel is painted: its record is `painted`'s.)
+        if size != Size::Full {
+            // (The small and the medium panel are painted: their record is `painted`'s.)
             super::super::painted::frame(PresentCount::sample(proxy_chain));
             return;
         }
         let mut held = lock();
         let t = TOGGLES.load(Ordering::Acquire);
-        if Size::of(t) != Size::Medium {
+        if Size::of(t) != Size::Full {
             return;
         }
         let now = Instant::now();
@@ -624,7 +666,7 @@ mod sampler {
         named.map(|(label, value)| line(label, value, Tone::Dim)).collect()
     }
 
-    fn memory_usage_text(used: u64, total: u64) -> String {
+    pub(in super::super) fn memory_usage_text(used: u64, total: u64) -> String {
         format!("{:.1} / {:.1} GB", gb(used), gb(total))
     }
 
@@ -982,5 +1024,57 @@ mod tests {
         assert_eq!(counter.load(Ordering::Relaxed), 1);
         add_generated(&counter, 2);
         assert_eq!(counter.load(Ordering::Relaxed), 1 + 2);
+    }
+
+    #[test]
+    fn f9_goes_from_off_through_the_three_panels_and_off_again() {
+        let sizes: Vec<Size> = (0..6).map(Size::of).collect();
+        assert_eq!(sizes, [Size::Off, Size::Small, Size::Medium, Size::Full, Size::Off, Size::Small]);
+        // The count of presses wraps between two rounds, not inside of one.
+        assert_eq!((Size::of(u32::MAX), Size::of(u32::MAX.wrapping_add(1))), (Size::Full, Size::Off));
+    }
+
+    /// A saved or given word keeps the panel it named: `1` and `medium` the medium one, whatever
+    /// else was added.
+    #[test]
+    fn the_start_word_names_a_size() {
+        for (words, size) in [
+            (&["", "0", "off", " OFF "][..], Size::Off),
+            (&["mini", "small", "Mini"], Size::Small),
+            (&["1", "medium", "on", "2"], Size::Medium),
+            (&["full", "detailed", "large", "Full "], Size::Full),
+        ] {
+            for word in words {
+                assert_eq!(Size::start(word), size, "{word:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_chosen_size_is_as_many_presses_ahead() {
+        assert_eq!([Size::Off, Size::Small, Size::Medium, Size::Full].map(|s| presses(8, s)), [0, 1, 2, 3]);
+        assert_eq!([Size::Off, Size::Small, Size::Medium, Size::Full].map(|s| presses(7, s)), [1, 2, 3, 0]);
+        for t in 0..8 {
+            for size in [Size::Off, Size::Small, Size::Medium, Size::Full] {
+                assert_eq!(Size::of(t + presses(t, size)), size, "{t}");
+            }
+        }
+    }
+
+    /// From size to size the history stays; after off it starts anew.
+    #[test]
+    fn a_session_lasts_until_the_panel_is_off() {
+        assert_eq!([1, 2, 3].map(session), [0, 0, 0]);
+        assert_eq!([4, 5, 6, 7, 8].map(session), [1, 1, 1, 1, 2]);
+    }
+
+    #[test]
+    fn the_cards_and_the_processors_part_of_a_frame() {
+        // 34 ms a frame, the card busy for 90 % of it, the longest waiting thread held up for 4 ms.
+        let [card, cpu] = shares(Some(90.0), Some(4.0), 34.0);
+        assert!((card.expect("known") - 30.6).abs() < 1e-9);
+        assert_eq!(cpu, Some(30.0));
+        assert_eq!(shares(None, None, 34.0), [None, None]);
+        assert_eq!(shares(Some(0.0), Some(40.0), 34.0), [Some(0.0), Some(0.0)]);
     }
 }

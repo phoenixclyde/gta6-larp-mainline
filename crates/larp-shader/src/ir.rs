@@ -2529,7 +2529,7 @@ fn remove_trivial_phis(blocks: &mut [Block], values: u32) {
 }
 
 /// Scheduling hints, performance counters and tracing: no effect on results.
-const DROPPED: &[&str] = &[
+pub(crate) const DROPPED: &[&str] = &[
     "s_nop",
     "s_waitcnt",
     "s_waitcnt_vscnt",

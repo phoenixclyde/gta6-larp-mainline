@@ -190,6 +190,7 @@ use larp_core::wine::on_wine;
 
 pub use sampler::{MIP_LOD_BIAS_MAX, MIP_LOD_BIAS_MIN, StaticSampler, lod_bias};
 pub use bary_gs::{barycentric_gs, hands_on_triangles, reads_emulated_barycentrics, solves_barycentrics};
+pub use lower::{folds_count_test, set_host_windows_rdna3};
 pub use lower::{heap_nonuniform_key, set_host_rdna2};
 pub use lower::{
     EMULATED_BARYCENTRICS, INTEL_COMMITTED_GUARD, INTEL_TABLE_ATOMICS, INTEL_LDS_WAVE_FENCE, INTEL_LIGHT_FORMS, INTEL_LDS_ANY_WIDTH, EMULATED_CORNER, barycentrics_emulated, bvh_fences_enabled,

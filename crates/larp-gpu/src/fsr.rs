@@ -466,6 +466,13 @@ static EVALUATED: AtomicU64 = AtomicU64::new(0);
 static FAILED: AtomicU64 = AtomicU64::new(0);
 static SKIPPED: AtomicU64 = AtomicU64::new(0);
 static RESETS: AtomicU64 = AtomicU64::new(0);
+
+/// Upscaled frames so far, FSR's and DittoSR's (a diagnostics build's reports begin the count
+/// anew).
+pub(crate) fn evaluated() -> u64 {
+    EVALUATED.load(Relaxed)
+}
+
 /// Diagnostics, since the last report: dispatches with a scalar replaced
 /// ([`sanitize_dispatch_scalars`]), and with an optional mask the title
 /// named that the runtime was not given, by [`OPTIONAL`] place.

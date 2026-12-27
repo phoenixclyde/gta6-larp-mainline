@@ -59,6 +59,7 @@ pub mod sunreach;
 pub mod modules;
 pub mod inputnames;
 pub mod input_gates;
+pub mod input_method;
 pub mod input_state;
 pub mod inputcontexts;
 mod firstbinding;

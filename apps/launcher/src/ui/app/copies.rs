@@ -22,6 +22,8 @@ struct Active {
 
 pub struct SaveCopies {
     active: Option<Active>,
+    /// The executable is still in use by the driver check.
+    waiting: Option<Job>,
     /// PLAY was pressed and waits for the copy since then.
     starting: Option<Instant>,
     pub patience: Duration,
@@ -37,6 +39,7 @@ impl Default for SaveCopies {
     fn default() -> Self {
         Self {
             active: None,
+            waiting: None,
             starting: None,
             patience: PATIENCE,
             status: Status::default(),
@@ -48,7 +51,7 @@ impl Default for SaveCopies {
 
 impl SaveCopies {
     pub fn busy(&self) -> bool {
-        self.active.is_some()
+        self.active.is_some() || self.waiting.is_some()
     }
     /// PLAY was pressed and the game has not started yet.
     pub fn starting(&self) -> bool {
@@ -82,6 +85,15 @@ impl App {
             when,
             now: timefmt::now_unix(),
         };
+        if self.waiting_for_driver() {
+            self.copies.waiting = Some(job);
+        } else {
+            self.begin_copy(job);
+        }
+        true
+    }
+
+    fn begin_copy(&mut self, job: Job) {
         let (tx, rx) = mpsc::channel();
         let cancel = Arc::new(AtomicBool::new(false));
         let (at, wake) = (cancel.clone(), self.wake.clone());
@@ -90,7 +102,6 @@ impl App {
             let _ = tx.send(savecopies::run(&job, &at));
             wake();
         });
-        true
     }
 
     /// PLAY: `true` when the game starts later, once the copy is made.
@@ -110,6 +121,14 @@ impl App {
 
     /// What finished since the last frame. Returns true while saves are copied.
     pub(super) fn poll_copies(&mut self) -> bool {
+        if self.copies.waiting.is_some() && self.waiting_for_driver() {
+            return true;
+        }
+        if let Some(job) = self.copies.waiting.take() {
+            self.copies.starting = self.copies.starting.map(|_| Instant::now());
+            self.begin_copy(job);
+            return true;
+        }
         let done = self.copies.active.as_ref().and_then(|a| match a.rx.try_recv() {
             Ok(result) => Some(result),
             Err(mpsc::TryRecvError::Empty) => None,
@@ -179,5 +198,29 @@ impl App {
         }
         active.cancel.store(true, Ordering::SeqCst);
         self.sync_next();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::core::{gpu::GpuInfo, net::Net, ziputil::temp_dir};
+    use crate::ui::app::shader_heap::Look;
+
+    #[test]
+    fn the_before_play_copy_waits_for_the_driver_check() {
+        let demo = crate::demo::build(&temp_dir("copies-driver"));
+        let mut app = App::new(demo.dirs.clone(), Net::new(true), GpuInfo::default());
+        let exe = app.larp_exe();
+        app.shader_heap = Some(Look::pending(exe.clone(), 1));
+        assert!(app.copy_before_play());
+        assert!(app.copies.busy() && app.copies.active.is_none(), "the check still owns the executable");
+        app.shader_heap_read(exe, 1, Err("no driver".into()));
+        app.copies.starting = None;
+        assert!(app.poll_copies());
+        let copy = app.copies.active.take().expect("the copy started after the check");
+        let result = copy.rx.recv_timeout(Duration::from_secs(10)).unwrap();
+        assert!(matches!(result, Ok(Outcome::Made(_))), "{result:?}");
+        std::fs::remove_dir_all(demo.home).unwrap();
     }
 }

@@ -40,6 +40,9 @@ pub(super) struct Start {
 
 const OFF_ON: &[(&str, &str)] = &[("0", "menu.choice.off"), ("1", "menu.choice.on")];
 const ON_OFF: &[(&str, &str)] = &[("1", "menu.choice.on"), ("0", "menu.choice.off")];
+/// The performance panel's sizes, in the order of [`larp_gpu::overlay::perf::Size`] and F9.
+const PANELS: &[(&str, &str)] =
+    &[("0", "menu.choice.off"), ("mini", "look.perf.small"), ("1", "look.perf.medium"), ("full", "look.perf.large")];
 
 /// Every start option, by its key in `LAYOUT` (`+key`).
 pub(super) const STARTS: &[Start] = &[
@@ -146,14 +149,14 @@ pub(super) const STARTS: &[Start] = &[
     Start {
         key: "perf_overlay",
         store: Store::Menu,
-        values: &[("0", "menu.choice.off"), ("mini", "look.perf.small"), ("1", "look.perf.medium")],
+        values: PANELS,
         first: Some("LARP_PERF_OVERLAY"),
     },
     Start { key: "advisor", store: Store::Menu, values: ON_OFF, first: Some("LARP_NO_ADVISOR") },
     Start {
         key: "panel_shown",
         store: Store::Menu,
-        values: &[("0", "menu.choice.off"), ("mini", "look.perf.small"), ("1", "look.perf.medium")],
+        values: PANELS,
         first: None,
     },
     Start {
@@ -420,6 +423,7 @@ fn match_first_value(o: &Start, raw: &str) -> Option<usize> {
         "perf_overlay" => match lower.as_str() {
             "medium" | "on" | "true" | "yes" => find("1"),
             "small" => find("mini"),
+            "detailed" | "large" => find("full"),
             "off" | "false" | "no" => find("0"),
             _ => None,
         },
@@ -1564,6 +1568,7 @@ mod tests {
         assert_eq!(val("mfg_unlocker", "true"), Some("1"));
         assert_eq!(val("perf_overlay", "medium"), Some("1"));
         assert_eq!(val("perf_overlay", "small"), Some("mini"));
+        assert_eq!(val("perf_overlay", "large"), Some("full"));
         assert_eq!(val("panel_scale", "120%"), Some("120"));
         assert_eq!(val("panel_corner", "top_right"), Some("top-right"));
         assert_eq!(val("sensitivity", "1.0"), Some("1"));
@@ -1582,6 +1587,18 @@ mod tests {
             cli_arg_value(args(&["larp", "run", "--card-budget", "8192"]), "--card-budget").as_deref(),
             Some("8192")
         );
+    }
+
+    /// The saved words keep the panels they were saved for, and the row for the panel shown now
+    /// counts them as F9 does.
+    #[test]
+    fn the_panels_words_and_places_are_the_overlays_sizes() {
+        use larp_gpu::overlay::perf::Size;
+        let words: Vec<_> = PANELS.iter().map(|p| (p.0, Size::start(p.0))).collect();
+        assert_eq!(words, [("0", Size::Off), ("mini", Size::Small), ("1", Size::Medium), ("full", Size::Full)]);
+        for (place, &(word, size)) in words.iter().enumerate() {
+            assert_eq!((size as usize, Size::of(place as u32)), (place, size), "{word}");
+        }
     }
 
     #[test]

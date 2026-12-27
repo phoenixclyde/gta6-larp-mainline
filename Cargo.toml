@@ -14,6 +14,7 @@ publish = false
 # Internal crates
 larp-core = { path = "crates/larp-core" }
 larp-archives = { path = "crates/larp-archives" }
+larp-pccheck = { path = "crates/larp-pccheck" }
 larp-pe = { path = "crates/larp-pe" }
 larp-recommend = { path = "crates/larp-recommend" }
 larp-loader = { path = "crates/larp-loader" }

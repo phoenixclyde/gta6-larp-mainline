@@ -1729,7 +1729,7 @@ static FUNCTIONS: Table<24> = {
 
 mod blobs;
 pub(crate) use blobs::{WindowsIdentity, set_windows_identity};
-pub(crate) use make::{CardWaitFeed, SinceReport, card_wait_feed, since_report, wake_workers};
+pub(crate) use make::{CardWaitFeed, SinceReport, card_wait_feed, parse_program_hashes, since_report, wake_workers};
 #[cfg(feature = "diagnostics")]
 pub(crate) use make::blocked_us;
 #[cfg(test)]
@@ -2252,6 +2252,27 @@ pub(crate) fn test_ready_pipeline_on(
     hash: &str,
     user_dwords: u32,
     stores_images: bool,
+    objects: (
+        windows::Win32::Graphics::Direct3D12::ID3D12PipelineState,
+        windows::Win32::Graphics::Direct3D12::ID3D12RootSignature,
+    ),
+) -> Box<Pipeline> {
+    test_ready_pipeline_of((compute, false), hash, user_dwords, stores_images, objects)
+}
+
+/// A mock mesh pipeline of the program `hash` that reads nothing.
+#[cfg(test)]
+pub(crate) fn test_ready_mesh_pipeline(hash: &str) -> Box<Pipeline> {
+    use crate::host::pix_test_support::{mock_pso, mock_root_signature};
+    test_ready_pipeline_of((false, true), hash, 0, false, (mock_pso(), mock_root_signature()))
+}
+
+#[cfg(test)]
+fn test_ready_pipeline_of(
+    (compute, mesh): (bool, bool),
+    hash: &str,
+    user_dwords: u32,
+    stores_images: bool,
     (pso, root): (
         windows::Win32::Graphics::Direct3D12::ID3D12PipelineState,
         windows::Win32::Graphics::Direct3D12::ID3D12RootSignature,
@@ -2295,7 +2316,11 @@ pub(crate) fn test_ready_pipeline_on(
         binding_plan: Mutex::default(),
     };
     let plan = Arc::new(host::Plan::of(&translated));
-    let stage_name = if compute { "compute" } else { "vertex" };
+    let stage_name = match (compute, mesh) {
+        (true, _) => "compute",
+        (_, true) => "mesh",
+        _ => "vertex",
+    };
     let shader = Shader::for_test(stage_name, hash, translated, None);
     let stage = host::Stage {
         shader: Arc::clone(&shader),
@@ -2314,7 +2339,7 @@ pub(crate) fn test_ready_pipeline_on(
         first_bind: Default::default(),
         compute,
         group_base: None,
-        mesh: false,
+        mesh,
         pso,
         root,
         stages: vec![stage],

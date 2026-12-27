@@ -34,7 +34,6 @@ use std::sync::{Arc, Mutex, RwLock};
 use std::sync::Weak;
 
 use windows::Win32::Graphics::Direct3D12::*;
-use windows::core::Interface;
 
 use crate::barriers::BufferBarrier;
 use crate::host::{Host, HostList};
@@ -585,21 +584,6 @@ pub(super) fn copies(host: &Host, runs: &[&HostList], number: u64) -> Vec<Copy> 
     out
 }
 
-/// Puts the barrier ahead of the copy of each buffer in `out`, once, given whether all its writers
-/// are known and its memory is its own. `false` where one's are not: the copies are then ordered
-/// with everything as well ([`crate::barriers::around_copy_reads`]).
-fn plan_barriers<'a>(copied: impl Iterator<Item = (bool, &'a ID3D12Resource)>, out: &mut Vec<BufferBarrier>) -> bool {
-    out.clear();
-    let mut known = true;
-    for (own, buffer) in copied {
-        known &= own;
-        if !out.iter().any(|b| b.pResource.as_ref().is_some_and(|r| r.as_raw() == buffer.as_raw())) {
-            out.push(crate::barriers::before_copy_read(buffer));
-        }
-    }
-    known
-}
-
 /// Records `copies` on `list`, behind what the submission's shaders wrote: the
 /// list goes to the card in one call with theirs, so nothing else orders the two.
 pub(super) fn record(list: &ID3D12GraphicsCommandList, copies: &[Copy]) {
@@ -611,7 +595,7 @@ pub(super) fn record(list: &ID3D12GraphicsCommandList, copies: &[Copy]) {
     }
     BARRIERS.with_borrow_mut(|batch| {
         let copied = copies.iter().map(|c| (c.tracked && c.shadow.exclusive_readback(), &c.shadow.buffer));
-        let known = plan_barriers(copied, batch);
+        let known = crate::barriers::plan_copy_reads(copied, batch);
         if !known {
             #[cfg(feature = "diagnostics")]
             add(GLOBAL_BATCHES, 1);

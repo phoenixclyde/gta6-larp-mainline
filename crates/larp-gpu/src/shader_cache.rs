@@ -104,6 +104,9 @@ struct SettingsKeyInputs<'a> {
     /// The programs whose heap indices are all marked non-uniform (`LARP_HEAP_NONUNIFORM`): the
     /// default follows the card.
     heap_nonuniform_key: Option<&'a str>,
+    /// Whether the ray tracing skinning program's second count test is decided in the
+    /// translation (`LARP_FOLD_COUNT_TEST`): the default follows the card.
+    folds_count_test: bool,
     /// The pixel programs whose killed lanes run on to the export (`LARP_KILLS_GO_ON`).
     kills_go_on: Option<&'a str>,
     host_float_bits: u32,
@@ -193,7 +196,8 @@ fn sources_digest_from<'a>(sources: impl IntoIterator<Item = &'a str>) -> [u8; 3
 ///   `LARP_PLAIN_WAVE_COUNTER`, `LARP_USER_DATA_DENSE`, `LARP_USER_TABLE_WORDS`,
 ///   `LARP_PROMOTE_SRVS` and `LARP_W32_BARRIER_OPT` are represented by typed
 ///   [`SettingsKeyInputs`] fields rather than raw strings.
-/// - `LARP_WIDE_JOINS_ANY_GROUP`, `LARP_HEAT_HAZE`, `LARP_LAMP_CONTACT_SHADOWS` and `LARP_DEPTH_OF_FIELD` are keyed by
+/// - `LARP_WIDE_JOINS_ANY_GROUP`, `LARP_HEAT_HAZE`, `LARP_LAMP_CONTACT_SHADOWS`,
+///   `LARP_LOW_LIGHT_HISTORY` and `LARP_DEPTH_OF_FIELD` are keyed by
 ///   [`emit::static_rules_for`] and
 ///   [`emit::rules_for_with_code`] only for the programs it affects.
 /// - Any other switch is omitted when unset (`None`), and otherwise included
@@ -223,7 +227,7 @@ fn collect_extra_switches<'a>(
             | "LARP_PROMOTE_SRVS"
             | "LARP_W32_BARRIER_OPT" => {}
             "LARP_WIDE_JOINS_ANY_GROUP" | "LARP_HEAT_HAZE" | "LARP_LAMP_CONTACT_SHADOWS" => {}
-            "LARP_DEPTH_OF_FIELD" => {}
+            "LARP_DEPTH_OF_FIELD" | "LARP_LOW_LIGHT_HISTORY" => {}
             _ => match lookup(name) {
                 Some(value) => {
                     extra.insert(name, value.as_encoded_bytes().to_vec());
@@ -259,6 +263,9 @@ fn hash_settings(hash: &mut blake3::Hasher, settings: &SettingsKeyInputs<'_>) {
     }
     if let Some(key) = settings.heap_nonuniform_key {
         hash_tagged(hash, b"opt", b"heap_nonuniform", key.as_bytes());
+    }
+    if settings.folds_count_test {
+        hash_tagged(hash, b"opt", b"folds_count_test", b"1");
     }
     if let Some(key) = settings.kills_go_on {
         hash_tagged(hash, b"opt", b"kills_go_on", key.as_bytes());
@@ -381,6 +388,7 @@ fn with_current_settings<R>(f: impl FnOnce(&SettingsKeyInputs<'_>) -> R) -> R {
         single_return: larp_shader::emit::single_return(),
         no_live_quads: quads.as_deref(),
         heap_nonuniform_key: heap_nonuniform.as_deref(),
+        folds_count_test: larp_shader::emit::folds_count_test(),
         kills_go_on: kills.as_deref(),
         loop_limit,
         view_heap_limit: larp_shader::emit::view_heap_limit(),

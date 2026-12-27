@@ -518,6 +518,12 @@ pub(crate) fn small_card_full() -> bool {
     last_figures().is_some_and(Figures::small_and_full)
 }
 
+/// Whether the card is over the target, by the last look at the system. As
+/// [`small_card_full`], of a card of any size.
+pub(crate) fn full() -> bool {
+    last_figures().is_some_and(Figures::over_target)
+}
+
 /// A card under this much memory of its own is a small one: the automatic
 /// stream budget (`crate::pager`) and the card's memory reservation
 /// ([`vram_reserve_for`]) apply under it. 4, 6 and 8 GB cards, and a 10 GB

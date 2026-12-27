@@ -563,6 +563,8 @@ fn main() -> Result<()> {
         std::process::exit(larp_loader::crash_dump_helper(words));
     }
     let is_run = matches!(cli.command, Command::Run { .. });
+    // Before anything can make a window or ask for a key.
+    let input_method = is_run.then(larp_hle::input_method::settle);
     // Wait for any relaunched predecessor before `own_log::keep()` or trace/log
     // startup so the child cannot race on `logs\play.log` or truncate a shared
     // `LARP_ZONE_TRACE` file; if exit is not confirmed, drop `LARP_ZONE_TRACE`.
@@ -586,6 +588,9 @@ fn main() -> Result<()> {
     }
     agility::choose();
     larp_core::logging::init();
+    if let Some(settled) = input_method {
+        settled.log();
+    }
     #[cfg(feature = "diagnostics")]
     let _trace = {
         struct Flush;
@@ -1539,6 +1544,34 @@ fn translate_requires_a_positive_worker_count() {
     assert_eq!(zero.err().unwrap().kind(), clap::error::ErrorKind::ValueValidation);
     assert!(Cli::try_parse_from(["larp", "translate", "--jobs", "1"]).is_ok());
     assert!(Cli::try_parse_from(["larp", "translate"]).is_ok());
+}
+
+/// Wine's driver reads the setting once, when the process first uses a
+/// window, so anything of ours that could do so comes later.
+#[cfg(test)]
+#[test]
+fn the_input_method_is_settled_before_anything_else_of_a_run() {
+    let main = include_str!("main.rs").split_once("\nfn main() ").expect("main").1;
+    let at = |call: &str| main.find(call).unwrap_or_else(|| panic!("{call} in main"));
+    let settled = at("input_method::settle)");
+    for later in ["prepare_relaunch(", "own_log::keep(", "agility::choose(", "logging::init(", "header::print("] {
+        assert!(settled < at(later), "{later}");
+    }
+}
+
+/// Under Wine a DLL that `larp.exe` imports and that needs `wined3d.dll`
+/// loads the driver before `main`. (`dxgi.dll` does so too, but Proton puts
+/// its own in the place of Wine's, and mods go by that name.)
+#[cfg(all(test, target_env = "msvc"))]
+#[test]
+fn no_import_loads_wines_driver_before_the_input_method_is_settled() {
+    let this = std::fs::read(std::env::current_exe().unwrap()).unwrap();
+    let image = larp_pe::ImageInfo::parse(&this).unwrap();
+    let has = |modules: &[larp_pe::ImportModule]| {
+        modules.iter().any(|module| module.dll.eq_ignore_ascii_case("d3dcompiler_47.dll"))
+    };
+    assert!(!has(&image.imports), "loaded with the program");
+    assert!(has(&image.delay_imports), "loaded at its first use");
 }
 
 /// Paths given on the command line, or the game directory (`LARP_GAME_DIR`).

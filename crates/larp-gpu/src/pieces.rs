@@ -878,7 +878,11 @@ impl State {
             // counted here. (With no list live this is told at once.)
             let end: ListsEnd = Arc::new(AtomicU64::new(LISTS_LIVE));
             self.held.push_back((end.clone(), rest));
-            crate::descriptor::stage::after_live_lists(Box::new(move || lists_ended(&end)));
+            let waiting = crate::descriptor::stage::Waiting::of(p.len);
+            crate::descriptor::stage::after_live_lists(Box::new(move || {
+                drop(waiting);
+                lists_ended(&end);
+            }));
             return;
         }
         let started = crate::host::submissions().0;

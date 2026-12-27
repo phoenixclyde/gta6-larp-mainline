@@ -989,6 +989,12 @@ pub fn plan(safe: bool, strict: bool, cache_dir: &Path, given: Given) -> Plan {
             value: "0".to_owned(),
             why: "keep the ordinary spare-pool retention policy",
         },
+        // It only saves card memory, so it is off while recovering.
+        Override {
+            var: "LARP_RT_LIVE_IDLE_TRIM",
+            value: "0".to_owned(),
+            why: "keep the ordinary ray tracing BLAS snapshot cache policy",
+        },
         Override {
             var: "LARP_OVERLAY_CARD_IDLE_TRIM",
             value: "0".to_owned(),
@@ -1052,6 +1058,11 @@ pub fn plan(safe: bool, strict: bool, cache_dir: &Path, given: Given) -> Plan {
             why: "keep the ordinary Streamline UI ring lifetime",
         },
         Override {
+            var: "LARP_SL_INPUT_IDLE_TRIM",
+            value: "0".to_owned(),
+            why: "keep the ordinary Streamline input copy lifetime",
+        },
+        Override {
             var: "LARP_MVFG_SCALED_DEPTH_TRIM",
             value: "0".to_owned(),
             why: "keep the ordinary MVFG scaled depth scratch lifetime",
@@ -1076,6 +1087,12 @@ pub fn plan(safe: bool, strict: bool, cache_dir: &Path, given: Given) -> Plan {
             var: "LARP_STAGING_CARD_CAP",
             value: "0".to_owned(),
             why: "restore uncapped staging and normal idle retirement while recovering",
+        },
+        // Completed manual FG retirement while its presenter steps aside.
+        Override {
+            var: "LARP_FG_ASIDE_RETIRE",
+            value: "0".to_owned(),
+            why: "keep the ordinary frame generation retirement cadence",
         },
         Override {
             var: "LARP_DISPLAY_MODE",
@@ -1361,12 +1378,14 @@ mod tests {
         assert_eq!(value(&plan, "LARP_FG_PARKED_MVFG_TRIM"), Some("0"));
         assert_eq!(value(&plan, "LARP_MFG_UNLOCKER_DLL"), Some(""));
         assert_eq!(value(&plan, "LARP_NIS_IDLE_COPY_TRIM"), Some("0"));
+        assert_eq!(value(&plan, "LARP_FG_ASIDE_RETIRE"), Some("0"));
         assert_eq!(value(&plan, "LARP_FRAME_GENERATION"), Some("off"));
         assert_eq!(value(&plan, "LARP_MVFG_HISTORY_MEMBER_REUSE"), Some("0"));
         assert_eq!(value(&plan, "LARP_FG_PICTURE_REUSE"), Some("0"));
         assert_eq!(value(&plan, "LARP_FG_HUDLESS_LAZY"), Some("0"));
         assert_eq!(value(&plan, "LARP_DISPLAY_MODE"), Some("windowed"));
         assert_eq!(value(&plan, "LARP_SL_UI_IDLE_SPARES"), Some("0"));
+        assert_eq!(value(&plan, "LARP_SL_INPUT_IDLE_TRIM"), Some("0"));
         assert_eq!(
             value(&plan, "LARP_PIPELINE_CACHE_DIR"),
             Some(cache().join("safe-pipelines").to_string_lossy().as_ref())
@@ -1405,6 +1424,18 @@ mod tests {
     }
 
     #[test]
+    fn safe_mode_forces_streamline_input_idle_trim_off() {
+        let normal = plan(false, false, &cache(), Given::default());
+        assert_eq!(value(&normal, "LARP_SL_INPUT_IDLE_TRIM"), None);
+        for (safe, strict) in [(true, false), (true, true), (false, true)] {
+            let mode = plan(safe, strict, &cache(), Given::default());
+            assert_eq!(value(&mode, "LARP_SL_INPUT_IDLE_TRIM"), Some("0"));
+        }
+        let marker = plan(true, false, &cache(), Given::default()).from_previous_crash(false);
+        assert_eq!(value(&marker, "LARP_SL_INPUT_IDLE_TRIM"), Some("0"));
+    }
+
+    #[test]
     fn strict_adds_no_upscaler_and_no_replacement_shaders() {
         let plan = plan(true, true, &cache(), Given::default());
         assert!(plan.strict);
@@ -1436,6 +1467,18 @@ mod tests {
     }
 
     #[test]
+    fn safe_recovery_disables_experimental_completed_aside_retirement() {
+        for (safe, strict) in [(true, false), (true, true), (false, true)] {
+            let p = plan(safe, strict, &cache(), Given::default());
+            for p in [p.clone(), p.clone().from_previous_crash(false), p.from_previous_crash(true)] {
+                assert_eq!(value(&p, "LARP_FG_ASIDE_RETIRE"), Some("0"));
+                assert_eq!(p.overrides.iter().filter(|o| o.var == "LARP_FG_ASIDE_RETIRE").count(), 1);
+            }
+        }
+        assert_eq!(value(&plan(false, false, &cache(), Given::default()), "LARP_FG_ASIDE_RETIRE"), None);
+    }
+
+    #[test]
     fn strict_alone_is_safe_too() {
         let plan = plan(false, true, &cache(), Given::default());
         assert!(plan.safe && plan.strict);
@@ -1443,6 +1486,18 @@ mod tests {
         assert_eq!(value(&plan, "LARP_BIND_SPARE_TRIM"), Some("0"));
         assert_eq!(value(&plan, "LARP_NO_MODS"), Some("1"));
         assert_eq!(value(&plan, "LARP_UPSCALER"), Some("off"));
+    }
+
+    #[test]
+    fn safe_recovery_disables_experimental_rt_live_idle_trim() {
+        for (safe, strict) in [(true, false), (true, true), (false, true)] {
+            let p = plan(safe, strict, &cache(), Given::default());
+            for p in [p.clone(), p.clone().from_previous_crash(false), p.from_previous_crash(true)] {
+                assert_eq!(value(&p, "LARP_RT_LIVE_IDLE_TRIM"), Some("0"));
+                assert_eq!(p.overrides.iter().filter(|o| o.var == "LARP_RT_LIVE_IDLE_TRIM").count(), 1);
+            }
+        }
+        assert_eq!(value(&plan(false, false, &cache(), Given::default()), "LARP_RT_LIVE_IDLE_TRIM"), None);
     }
 
     #[test]
@@ -1581,6 +1636,7 @@ mod tests {
             "LARP_MVFG_HISTORY_MEMBER_REUSE=0",
             "LARP_FG_PICTURE_REUSE=0",
             "LARP_FG_HUDLESS_LAZY=0",
+            "LARP_SL_INPUT_IDLE_TRIM=0",
             "LARP_DISPLAY_MODE=windowed",
             "LARP_STAGING_CARD_CAP=0",
             "safe-pipelines",

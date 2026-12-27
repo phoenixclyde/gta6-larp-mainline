@@ -8,6 +8,7 @@ use crate::core::savesync::decide::Why;
 use crate::core::savesync::places::{self, Place};
 use crate::core::savesync::{self, Choice, Gate, Job, Last, Outcome, Phase, Question, Report};
 use crate::core::timefmt;
+use std::collections::VecDeque;
 use std::path::Path;
 use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
@@ -42,8 +43,9 @@ pub struct Status {
 
 pub struct SaveSync {
     active: Option<Active>,
-    /// To run once `active` is done.
-    next: Option<Phase>,
+    /// Keep the session's folders and profile even if Settings changes during
+    /// its copy. A new PLAY goes behind the upload.
+    next: VecDeque<Job>,
     /// PLAY was pressed and waits for the sync folder since then.
     starting: Option<Instant>,
     pub patience: Duration,
@@ -61,7 +63,7 @@ impl Default for SaveSync {
     fn default() -> Self {
         Self {
             active: None,
-            next: None,
+            next: VecDeque::new(),
             starting: None,
             patience: PATIENCE,
             status: Status::default(),
@@ -77,7 +79,7 @@ impl Default for SaveSync {
 
 impl SaveSync {
     pub fn busy(&self) -> bool {
-        self.active.is_some() || self.next.is_some()
+        self.active.is_some() || !self.next.is_empty()
     }
     /// No sync is at work on the saves.
     pub(super) fn idle(&self) -> bool {
@@ -176,7 +178,7 @@ impl App {
         self.save_cfg();
         // Saves that are being put in place are finished; anything else ends here.
         self.sync.let_go();
-        self.sync.next = None;
+        self.sync.next.clear();
         self.sync.question = None;
         self.sync.dialog = None;
         self.sync.status = Status::default();
@@ -218,10 +220,6 @@ impl App {
         if !self.sync_on() {
             return;
         }
-        if self.sync.active.is_some() || self.copies.busy() {
-            self.sync.next = Some(phase);
-            return;
-        }
         let Some(profile) = self.profile() else {
             self.sync.status = Status {
                 text: "Choose your game folder first: LARP names the folder of the saves after the game.".into(),
@@ -237,9 +235,15 @@ impl App {
             backups: self.dirs.save_backups(),
             larp_exe: self.larp_root().join("bin").join("larp.exe"),
             pc_name: self.sync_pc_name(),
-            phase: phase.clone(),
+            phase,
             now: timefmt::now_unix(),
         };
+        self.sync.next.push_back(job);
+        self.sync_next();
+    }
+
+    fn begin_sync(&mut self, job: Job) {
+        let phase = job.phase.clone();
         let (tx, rx) = mpsc::channel();
         let gate = Arc::new(Gate::default());
         let (at, wake) = (gate.clone(), self.wake.clone());
@@ -272,7 +276,7 @@ impl App {
         if !self.sync.let_go() {
             return false;
         }
-        self.sync.next = None;
+        self.sync.next.clear();
         self.start_after_sync();
         true
     }
@@ -359,6 +363,10 @@ impl App {
             .sync
             .starting
             .is_some_and(|since| since.elapsed() > self.sync.patience)
+            // Time spent waiting for the driver or for the previous copy
+            // does not count against the sync folder.
+            && !self.waiting_for_driver()
+            && !self.sync.next.iter().any(|job| job.phase == Phase::AfterPlay)
             // The player's own choice is carried out, however long it takes.
             && !self.sync.answering()
             && self.start_without_sync()
@@ -377,10 +385,15 @@ impl App {
 
     /// Starts the sync that waited, if nothing is in its way any more.
     pub(super) fn sync_next(&mut self) {
-        if self.sync.active.is_none() && self.running.is_none() && !self.copies.busy() {
-            if let Some(phase) = self.sync.next.take() {
-                self.sync_in(phase);
+        if self.sync.active.is_none() && self.running.is_none() && !self.copies.busy()
+            && !self.waiting_for_driver()
+            && let Some(job) = self.sync.next.pop_front()
+        {
+            // Give the previous upload and the new check their own time.
+            if matches!(job.phase, Phase::BeforePlay | Phase::AfterPlay) && self.sync.starting() {
+                self.sync.starting = Some(Instant::now());
             }
+            self.begin_sync(job);
         }
     }
 
@@ -398,7 +411,7 @@ impl App {
         // An answer given at PLAY leads on to the game, any other sync does not: the
         // one for this start is still to come.
         let starting = self.sync.starting()
-            && self.sync.next.is_none()
+            && self.sync.next.is_empty()
             && matches!(active.phase, Phase::BeforePlay | Phase::Answer(..));
         let asked = matches!(active.phase, Phase::Asked | Phase::Answer(..));
         let say = |text: String, problem: bool| Status { text, problem };
@@ -534,6 +547,82 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    use crate::core::{gpu::GpuInfo, net::Net, ziputil::temp_dir};
+    use crate::ui::app::shader_heap::Look;
+    use std::fs;
+
+    fn player(tag: &str) -> (crate::demo::Demo, App) {
+        let demo = crate::demo::build(&temp_dir(tag));
+        let mut app = App::new(demo.dirs.clone(), Net::new(true), GpuInfo::default());
+        let shared = demo.home.join("shared");
+        fs::create_dir(&shared).unwrap();
+        app.cfg.sync_folder = shared.to_string_lossy().into_owned();
+        (demo, app)
+    }
+
+    fn finish(app: &mut App, phase: Phase) -> Report {
+        app.sync_next();
+        let active = app.sync.active.take().expect("a sync started");
+        assert_eq!(active.phase, phase);
+        active.rx.recv_timeout(Duration::from_secs(10)).unwrap()
+    }
+
+    #[test]
+    fn the_before_play_sync_waits_for_the_driver_then_checks_the_executable() {
+        let (demo, mut app) = player("sync-driver");
+        let exe = app.larp_exe();
+        app.shader_heap = Some(Look::pending(exe.clone(), 7));
+        app.sync_before_play();
+        assert!(app.sync.busy() && app.sync.idle(), "no worker until the driver answers");
+        app.shader_heap_read(exe.clone(), 6, Err("old reply".into()));
+        app.sync_next();
+        assert!(app.sync.idle());
+        app.shader_heap_read(exe.clone(), 7, Err("no driver".into()));
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            let game = fs::OpenOptions::new().read(true).share_mode(1).open(&exe).unwrap();
+            let report = finish(&mut app, Phase::BeforePlay);
+            assert!(report.outcome.is_err_and(|e| e.contains("game")), "a real game still blocks sync");
+            drop(game);
+            app.sync_before_play();
+        }
+        assert_eq!(finish(&mut app, Phase::BeforePlay).outcome, Ok(Outcome::Unsent));
+        fs::remove_dir_all(demo.home).unwrap();
+    }
+
+    #[test]
+    fn after_play_uses_the_session_folders_and_profile() {
+        let (demo, mut app) = player("sync-snapshot");
+        let (copy, _) = app.copies.hanging_for_test();
+        app.copy_after_play();
+        let elsewhere = demo.home.join("elsewhere");
+        fs::create_dir(&elsewhere).unwrap();
+        app.cfg.sync_folder = elsewhere.to_string_lossy().into_owned();
+        app.cfg.larp_root = elsewhere.to_string_lossy().into_owned();
+        app.game = None;
+        drop(copy);
+        assert!(!app.poll_copies());
+        assert_eq!(finish(&mut app, Phase::AfterPlay).outcome, Ok(Outcome::Sent));
+        assert!(demo.home.join("shared/LarpCity saves").join(crate::demo::PROFILE).is_dir());
+        assert!(!elsewhere.join("LarpCity saves").exists());
+        fs::remove_dir_all(demo.home).unwrap();
+    }
+
+    #[test]
+    fn play_during_the_last_copy_uploads_before_checking_again() {
+        let (demo, mut app) = player("sync-replay");
+        let (copy, _) = app.copies.hanging_for_test();
+        app.copy_after_play();
+        app.sync_before_play();
+        assert!(app.sync.idle() && app.sync.starting());
+        drop(copy);
+        assert!(!app.poll_copies());
+        assert_eq!(finish(&mut app, Phase::AfterPlay).outcome, Ok(Outcome::Sent));
+        assert_eq!(finish(&mut app, Phase::BeforePlay).outcome, Ok(Outcome::Same));
+        fs::remove_dir_all(demo.home).unwrap();
+    }
 
     fn running() -> (mpsc::Sender<Report>, Active) {
         let (tx, rx) = mpsc::channel();

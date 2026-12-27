@@ -524,6 +524,15 @@ void main(uint3 id : SV_GroupID, uint3 tid : SV_GroupThreadID)
         uint v539 = min(v536, NULL_SLOT);
         ByteAddressBuffer v541 = ResourceDescriptorHeap[v539];
         uint v542 = v538 + 384u;
+        // v543.x: the frame number. The title keeps its last three bits (`& 7u`) at the nine
+        // places that fade a reflection out by a noise per pixel (interleaved gradient noise,
+        // shifted by the frame): eight patterns, over and over. The camera's own shift per
+        // frame repeats every 8, 14, 18, 24 or 32 frames (by the upscaler's mode), so a point
+        // of the picture met one pattern of the eight, or four, and the fade stood as grain.
+        // Those nine places take the whole number here (its last eight bits, a step later),
+        // a difference from the title's program on purpose. Any eight frames in a row see the
+        // noise as before, only moved. `emit/by_hash/code.rs` does the same for the
+        // translation, which hosts with waves of 64 run.
         uint4 v543 = v541.Load4(v542);
         precise float v546 = -0.0f - v525;
         precise float v547 = asfloat(v516.y);
@@ -6021,7 +6030,7 @@ void main(uint3 id : SV_GroupID, uint3 tid : SV_GroupThreadID)
                                     if (v5435) {
                                         uint v5437 = v538 + 256u;
                                         uint4 v5438 = v541.Load4(v5437);
-                                        uint v5443 = v543.x & 7u;
+                                        uint v5443 = v543.x; // the whole frame number: see v543
                                         precise float v5444 = asfloat(v4509);
                                         precise float v5445 = v3621 * v5444;
                                         bool v5446 = v3621 == 0.0f;
@@ -6099,7 +6108,7 @@ void main(uint3 id : SV_GroupID, uint3 tid : SV_GroupThreadID)
                                 } else {
                                     uint v5500 = v538 + 256u;
                                     uint4 v5501 = v541.Load4(v5500);
-                                    uint v5506 = v543.x & 7u;
+                                    uint v5506 = v543.x; // the whole frame number: see v543
                                     precise float v5507 = asfloat(v4509);
                                     precise float v5508 = v3621 * v5507;
                                     bool v5509 = v3621 == 0.0f;
@@ -6184,7 +6193,7 @@ void main(uint3 id : SV_GroupID, uint3 tid : SV_GroupThreadID)
                             } else {
                                 uint v5578 = v538 + 256u;
                                 uint4 v5579 = v541.Load4(v5578);
-                                uint v5584 = v543.x & 7u;
+                                uint v5584 = v543.x; // the whole frame number: see v543
                                 uint v5585 = v5584 + 4u;
                                 uint v5586 = v5585 & 255u;
                                 precise float v5587 = float(v5586);
@@ -6398,7 +6407,7 @@ void main(uint3 id : SV_GroupID, uint3 tid : SV_GroupThreadID)
                                                 if (v4749) {
                                                     uint v4751 = v538 + 256u;
                                                     uint4 v4752 = v541.Load4(v4751);
-                                                    uint v4757 = v543.x & 7u;
+                                                    uint v4757 = v543.x; // the whole frame number: see v543
                                                     precise float v4758 = asfloat(v4509);
                                                     precise float v4759 = v3621 * v4758;
                                                     bool v4760 = v3621 == 0.0f;
@@ -6484,7 +6493,7 @@ void main(uint3 id : SV_GroupID, uint3 tid : SV_GroupThreadID)
                                             } else {
                                                 uint v4820 = v538 + 256u;
                                                 uint4 v4821 = v541.Load4(v4820);
-                                                uint v4826 = v543.x & 7u;
+                                                uint v4826 = v543.x; // the whole frame number: see v543
                                                 precise float v4827 = asfloat(v4509);
                                                 precise float v4828 = v3621 * v4827;
                                                 bool v4829 = v3621 == 0.0f;
@@ -6576,7 +6585,7 @@ void main(uint3 id : SV_GroupID, uint3 tid : SV_GroupThreadID)
                                         } else {
                                             uint v4897 = v538 + 256u;
                                             uint4 v4898 = v541.Load4(v4897);
-                                            uint v4903 = v543.x & 7u;
+                                            uint v4903 = v543.x; // the whole frame number: see v543
                                             precise float v4904 = asfloat(v4509);
                                             precise float v4905 = v3621 * v4904;
                                             bool v4906 = v3621 == 0.0f;
@@ -6833,7 +6842,7 @@ void main(uint3 id : SV_GroupID, uint3 tid : SV_GroupThreadID)
                                             if (v5132) {
                                                 uint v5134 = v538 + 256u;
                                                 uint4 v5135 = v541.Load4(v5134);
-                                                uint v5140 = v543.x & 7u;
+                                                uint v5140 = v543.x; // the whole frame number: see v543
                                                 precise float v5141 = asfloat(v4509);
                                                 precise float v5142 = v3621 * v5141;
                                                 bool v5143 = v3621 == 0.0f;
@@ -6915,7 +6924,7 @@ void main(uint3 id : SV_GroupID, uint3 tid : SV_GroupThreadID)
                                         } else {
                                             uint v5201 = v538 + 256u;
                                             uint4 v5202 = v541.Load4(v5201);
-                                            uint v5207 = v543.x & 7u;
+                                            uint v5207 = v543.x; // the whole frame number: see v543
                                             precise float v5208 = asfloat(v4509);
                                             precise float v5209 = v3621 * v5208;
                                             bool v5210 = v3621 == 0.0f;
@@ -7004,7 +7013,7 @@ void main(uint3 id : SV_GroupID, uint3 tid : SV_GroupThreadID)
                                     } else {
                                         uint v5283 = v538 + 256u;
                                         uint4 v5284 = v541.Load4(v5283);
-                                        uint v5289 = v543.x & 7u;
+                                        uint v5289 = v543.x; // the whole frame number: see v543
                                         uint v5290 = v5289 + 4u;
                                         uint v5291 = v5290 & 255u;
                                         precise float v5292 = float(v5291);

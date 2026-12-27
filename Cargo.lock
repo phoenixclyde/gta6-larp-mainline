@@ -225,6 +225,7 @@ dependencies = [
  "larp-gpu",
  "larp-hle",
  "larp-loader",
+ "larp-pccheck",
  "larp-pe",
  "larp-shader",
  "larp-tracy",
@@ -244,6 +245,7 @@ name = "larp-core"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "larp-pccheck",
  "thiserror",
  "tracing",
  "tracing-subscriber",
@@ -325,6 +327,13 @@ dependencies = [
  "larp-pe",
  "thiserror",
  "tracing",
+ "windows-sys",
+]
+
+[[package]]
+name = "larp-pccheck"
+version = "0.1.0"
+dependencies = [
  "windows-sys",
 ]
 

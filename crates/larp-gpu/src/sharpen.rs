@@ -54,7 +54,7 @@
 
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::Relaxed};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use windows::Win32::Graphics::Direct3D12::*;
 use windows::Win32::Graphics::Dxgi::Common::*;
@@ -62,6 +62,7 @@ use windows::core::Interface;
 
 use crate::barriers::{ACCESS_COPY_DEST, ACCESS_COPY_SOURCE, LAYOUT_COMMON, LAYOUT_UNORDERED_ACCESS};
 use crate::host::HostList;
+use crate::ring::RingState;
 
 /// The strength where the settings name none: light, so that DLSS's and
 /// FSR's pictures lose their softness without ringing at edges. Seen on an
@@ -93,10 +94,18 @@ const NIS_SCALER: &str = include_str!("nis/NIS_Scaler.h");
 const BLOCK: u32 = 32;
 const THREADS: u32 = 128;
 
-/// Views in our heap, used as a ring: a pass writes two (our texture's
-/// shader view, the output's unordered access view), which last until its
-/// list has run.
-const VIEWS: u32 = 64;
+/// A pair of views in our heap for each recording (our copy's shader view
+/// and the output's unordered access view). A retained list may run again;
+/// its pair is not reused until the recording is reset or given back.
+const PAIRS: usize = 32;
+const VIEWS: u32 = 2 * PAIRS as u32;
+
+/// The first descriptor of a free pair and the token that keeps the pair
+/// unchanged. The heap never grows; with all pairs held NIS is left out.
+fn take_views(ring: &Mutex<RingState<PAIRS>>) -> Option<(u32, Arc<()>)> {
+    let (pair, token) = ring.lock().unwrap_or_else(|e| e.into_inner()).acquire()?;
+    Some((pair as u32 * 2, token))
+}
 
 /// The first subresource, as a barrier's range.
 const FIRST: [u32; 6] = [0; 6];
@@ -111,6 +120,8 @@ static HDR: AtomicBool = AtomicBool::new(false);
 /// the start.
 static PASSES: AtomicU64 = AtomicU64::new(0);
 static MADE: AtomicU64 = AtomicU64::new(0);
+#[cfg(feature = "diagnostics")]
+static RING_FULL: AtomicU64 = AtomicU64::new(0);
 
 fn give_up(why: String) {
     if GIVEN_UP.set(why.clone()).is_ok() {
@@ -215,7 +226,7 @@ struct Pass {
     cpu: usize,
     gpu: u64,
     step: u32,
-    next: AtomicU32,
+    ring: Mutex<RingState<PAIRS>>,
     root: ID3D12RootSignature,
     pipelines: [OnceLock<Option<ID3D12PipelineState>>; 2],
     copy: Mutex<CopyCache<ID3D12Resource>>,
@@ -414,7 +425,7 @@ impl Pass {
                 gpu: views.GetGPUDescriptorHandleForHeapStart().ptr,
                 step: device.GetDescriptorHandleIncrementSize(kind),
                 views,
-                next: AtomicU32::new(0),
+                ring: Mutex::new(RingState::new()),
                 root,
                 pipelines: [OnceLock::new(), OnceLock::new()],
                 copy: Mutex::new(CopyCache::new()),
@@ -569,13 +580,19 @@ pub(crate) fn record(list: &HostList, state: &mut crate::draw::State, output: *m
     let Some(output) = (unsafe { ID3D12Resource::from_raw_borrowed(&output) }) else { return };
     let Some(host) = crate::host::host() else { return };
     let Some(pass) = pass(&host.device) else { return };
+    let Some((slot, token)) = take_views(&pass.ring) else {
+        // DLSS's result is already in the output. Do not copy or change
+        // descriptors when no pair has finished its recording lifetime.
+        #[cfg(feature = "diagnostics")]
+        RING_FULL.fetch_add(1, Relaxed);
+        return;
+    };
     let Some(pipeline) = pass.pipeline(&host.device, hdr) else { return };
     // SAFETY: a live resource.
     let desc = unsafe { output.GetDesc() };
     let Some(copy) = pass.copy(&host.device, &desc, hdr) else { return };
     let (width, height) = (desc.Width as u32, desc.Height);
     let constants = config(strength, width, height, hdr);
-    let slot = pass.next.fetch_add(1, Relaxed) % (VIEWS / 2) * 2;
     let cpu = |at: u32| D3D12_CPU_DESCRIPTOR_HANDLE { ptr: pass.cpu + ((slot + at) * pass.step) as usize };
     let read = D3D12_SHADER_RESOURCE_VIEW_DESC {
         Format: desc.Format,
@@ -621,6 +638,7 @@ pub(crate) fn record(list: &HostList, state: &mut crate::draw::State, output: *m
         l.Dispatch(width.div_ceil(BLOCK), height.div_ceil(BLOCK), 1);
     }
     list.keep(&copy);
+    list.hold(Box::new(token));
     state.after_foreign(list);
     PASSES.fetch_add(1, Relaxed);
 }
@@ -657,10 +675,11 @@ pub(crate) fn report(frames: f64) {
     }
     tracing::debug!(
         "  sharpening (NIS on DLSS's picture) per frame: {:.2} passes; strength {:.2}; since the start {} copies of the \
-         output made{}",
+         output made; {:.2} passes left out per frame with all view pairs held{}",
         PASSES.swap(0, Relaxed) as f64 / frames,
         strength(),
         MADE.load(Relaxed),
+        RING_FULL.swap(0, Relaxed) as f64 / frames,
         GIVEN_UP.get().map_or(String::new(), |why| format!("; given up: {why}")),
     );
 }
@@ -668,6 +687,38 @@ pub(crate) fn report(frames: f64) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn retained_recording_keeps_its_view_pair_across_many_short_recordings() {
+        let ring = Mutex::new(RingState::new());
+        let (first, retained) = take_views(&ring).expect("a pair");
+        assert_eq!(first, 0);
+        // A submission finishing need not reset its recording, which may
+        // run again. Other recordings may come and go around it.
+        for _ in 0..4 * PAIRS {
+            let (next, _short) = take_views(&ring).expect("another pair");
+            assert_ne!(next, first);
+            assert!(next % 2 == 0 && next + 1 < VIEWS);
+        }
+        // Only final retirement makes the pair available again.
+        drop(retained);
+        let all: Vec<_> = (0..PAIRS).map(|_| take_views(&ring).unwrap()).collect();
+        assert!(all.iter().any(|(slot, _)| *slot == first));
+        assert!(take_views(&ring).is_none());
+    }
+
+    #[test]
+    fn exhausted_pairs_are_reused_only_when_the_corresponding_recording_is_reset() {
+        let ring = Mutex::new(RingState::new());
+        let mut held: Vec<_> = (0..PAIRS).map(|_| take_views(&ring).unwrap()).collect();
+        assert_eq!(held.iter().map(|(slot, _)| *slot).collect::<Vec<_>>(), (0..VIEWS).step_by(2).collect::<Vec<_>>());
+        assert!(take_views(&ring).is_none());
+        let (index, token) = held.remove(7);
+        drop(token);
+        let (again, _live) = take_views(&ring).unwrap();
+        assert_eq!(again, index);
+        assert!(take_views(&ring).is_none());
+    }
 
     #[test]
     fn only_super_resolution_frames_outside_ray_reconstruction_are_sharpened() {

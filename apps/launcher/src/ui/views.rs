@@ -14,6 +14,7 @@ mod onboarding;
 mod overlays;
 mod own_folder;
 mod pages;
+mod pc_checks;
 mod recommend;
 mod settings;
 mod verify;
@@ -108,7 +109,7 @@ impl Shell {
             // Until the game is over, also when its start script has ended before it.
             ctx.request_repaint_after(Duration::from_secs(1));
         }
-        if ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::K)) && self.app.cfg.onboarded {
+        if ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::K)) && !self.app.in_setup() {
             self.app.search_open = !self.app.search_open;
             self.app.search_query.clear();
             self.app.search_selected = 0;
@@ -121,7 +122,7 @@ impl Shell {
         let p = theme::palette(self.app.cfg.theme);
         let art = self.art.get_or_insert_with(|| Art::load(ctx));
         let app = &mut self.app;
-        if app.cfg.onboarded {
+        if !app.in_setup() {
             if app.page == Page::Mods {
                 let dropped: Vec<PathBuf> = ctx.input(|i| {
                     i.raw
@@ -160,6 +161,7 @@ impl Shell {
                             Page::Settings => padded(ui, |ui| settings::page(ui, app, &p)),
                             Page::Console => padded(ui, |ui| pages::console(ui, app, &p)),
                             Page::Versions => padded(ui, |ui| pages::versions(ui, app, &p)),
+                            Page::PcChecks => padded(ui, |ui| pc_checks::page(ui, app, &p)),
                             Page::About => padded(ui, |ui| pages::about(ui, app, art, &p)),
                         }
                     });
@@ -171,6 +173,7 @@ impl Shell {
             overlays::confirm(ctx, app, &p);
             overlays::save_sync(ctx, app, &p);
             overlays::unfinished_saves(ctx, app, &p);
+            pc_checks::question(ctx, app, &p);
             recommend::review(ctx, app, &p);
         } else {
             self.shown = None;
@@ -428,7 +431,7 @@ fn footer(ui: &mut Ui, rect: egui::Rect, app: &mut App, p: &Palette) {
         }
         ui.spacing_mut().item_spacing.x = 4.0;
         // Page links, words only.
-        for page in [Page::About, Page::Versions] {
+        for page in [Page::About, Page::PcChecks, Page::Versions] {
             if w::nav_tab(ui, p, app.page == page, "", page.label(), page.label()).clicked() {
                 app.run_action(Action::Go(page));
             }

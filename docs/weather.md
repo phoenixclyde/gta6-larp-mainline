@@ -50,7 +50,7 @@ preset (the field at +0x28 of the type's record) of a type without rain. Their c
 empty: the sky clouds over and the ground gets wet, but little or no rain falls, while a mission's rain (type 36)
 rains. Two switches, **off by default**, independent of `weather_fix` (either, both or none can be on):
 
-- **Rain sky**: the `F10` `weather_rain_sky` row, `weather_rain_sky = on` in `settings.ini`, or
+- **Rain clouds**: the `F10` `weather_rain_sky` row, `weather_rain_sky = on` in `settings.ini`, or
   `LARP_WEATHER_RAIN_SKY=1` (the variable wins). Those types draw the sky preset of the base type of their name
   (heavy rain takes rain's, the tropical storm the thunderstorm's). `LARP_WEATHER_RAIN_SKY=<type>` (2-167, the
   variable only) gives all of them that type's preset instead; `36` is a mission's rain. Read once at start; memory

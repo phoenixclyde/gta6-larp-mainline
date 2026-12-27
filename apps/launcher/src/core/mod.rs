@@ -21,6 +21,7 @@ pub mod larp;
 pub mod links;
 pub mod logs;
 pub mod own_folder;
+pub mod pccheck;
 pub(crate) mod preflight;
 pub mod mods;
 pub mod net;

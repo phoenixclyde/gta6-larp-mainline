@@ -967,7 +967,8 @@ static C: [AtomicU64; C_PREBUILD_ZERO + Refusal::ALL.len()] = [const { AtomicU64
 
 /// Per program of the site table (`larp_shader::emit::sites::program`): its structure
 /// views bound to a host top level, to the empty one, its dispatches dropped before the host
-/// side was ready, and its dispatches bound with its walks.
+/// side was ready or a top level they trace was built ([`unbuilt`]), and its dispatches bound with
+/// its walks.
 const P_BOUND_HOST: usize = 0;
 const P_BOUND_EMPTY: usize = 1;
 const P_DROPPED: usize = 2;
@@ -1319,10 +1320,53 @@ pub(crate) fn size_copied(l: &HostList, to: usize, from: usize, len: u64) -> boo
     let Some((post, at)) = SLOTS.lock().unwrap_or_else(|e| e.into_inner()).get(&(from as u64)).cloned() else {
         return false;
     };
+    // The size is read from the buffer when the list has run, and the buffer is
+    // the list's to hold: the list is not given up.
+    l.rely();
     l.defer_write(to as *mut u8, crate::queue::Written::Mapped(at), 8);
     l.hold(Box::new(post));
     C[C_POST_GIVEN].fetch_add(1, Ordering::Relaxed);
     true
+}
+
+#[cfg(test)]
+mod size_copied_tests {
+    use super::*;
+
+    /// The title's copy of a compacted size is stored from a buffer the list
+    /// holds, when the list has run. Left out, the list would let the buffer go
+    /// and the title would read no size: it says that others go by it, and is
+    /// not given up.
+    #[test]
+    fn a_list_that_stores_a_compacted_size_is_one_others_go_by() {
+        let (size, to) = (AtomicU64::new(0x1234), AtomicU64::new(0));
+        let post = Arc::new(PostBuild {
+            resource: crate::host::pix_test_support::mock_resource(),
+            data: size.as_ptr().cast(),
+        });
+        // (A slot no other test has: the address of a word of this one's.)
+        let slot = AtomicU64::new(0);
+        let from = slot.as_ptr() as usize;
+        SLOTS.lock().unwrap_or_else(|e| e.into_inner()).insert(from as u64, (post.clone(), size.as_ptr() as usize));
+        let (list, _log) = crate::host::pix_test_support::mock_host_list();
+        assert!(!size_copied(&list, to.as_ptr() as usize, from, 4), "not a size");
+        assert!(!size_copied(&list, to.as_ptr() as usize, from + 8, 8), "not a slot");
+        assert!(!list.relied_on() && list.deferred_writes().is_empty());
+        assert!(size_copied(&list, to.as_ptr() as usize, from, 8));
+        SLOTS.lock().unwrap_or_else(|e| e.into_inner()).remove(&(from as u64));
+        assert!(list.relied_on(), "it must run if it is submitted");
+        assert_eq!(Arc::strong_count(&post), 2, "held by the list");
+        let writes = list.deferred_writes();
+        assert!(matches!(writes[..], [(_, crate::queue::Written::Mapped(_), 8)]), "{writes:?}");
+        for (at, what, bytes) in writes {
+            what.write(at as *mut u8, bytes);
+        }
+        assert_eq!(to.load(Ordering::Relaxed), 0x1234);
+        // Until the list is reset.
+        list.release();
+        assert!(!list.relied_on());
+        assert_eq!(Arc::strong_count(&post), 1);
+    }
 }
 
 fn map() -> std::sync::RwLockWriteGuard<'static, Option<BTreeMap<u64, Structure>>> {
@@ -1526,6 +1570,8 @@ impl LivePage {
 struct KeptLive {
     live: Option<(u64, Arc<Live>)>,
     pages: BTreeMap<u64, LivePage>,
+    /// When a sweep first found stale pages that nothing else holds, with no [`live`] since.
+    idle_since: Option<u64>,
 }
 
 /// [`Live`]s made, for the report.
@@ -1536,7 +1582,92 @@ static TABLES: AtomicU64 = AtomicU64::new(0);
 static EARLIER_BOUND: AtomicU64 = AtomicU64::new(0);
 static UNSEEN: AtomicU64 = AtomicU64::new(0);
 
-static LIVE: Mutex<KeptLive> = Mutex::new(KeptLive { live: None, pages: BTreeMap::new() });
+impl KeptLive {
+    fn note_checkout(&mut self) {
+        if self.idle_since.is_some() {
+            self.idle_since = None;
+        }
+    }
+}
+
+static LIVE: Mutex<KeptLive> = Mutex::new(KeptLive { live: None, pages: BTreeMap::new(), idle_since: None });
+
+const STALE_LIVE_IDLE_MS: u64 = 5_000;
+
+/// The most stale pages let go in one sweep: 64 MiB of title addresses a second.
+const STALE_LIVE_PAGES: usize = 16;
+
+/// What [`take_idle_dirty_page`] took out, dropped once both locks are let go.
+type StaleLive = (Option<Arc<Live>>, Vec<LivePage>);
+
+/// The stale pages of a snapshot that only this cache holds, up to [`STALE_LIVE_PAGES`], once
+/// no [`live`] came for [`STALE_LIVE_IDLE_MS`]. A top level, a heap slot or a list that holds
+/// the snapshot or a page keeps it here too.
+///
+/// The marks stay in `dirty`: the next [`live`] makes these pages again from the map, as it
+/// would have with the old ones still here. So nothing is made twice for letting them go, and
+/// the age is one for all pages.
+fn take_idle_dirty_page(kept: &mut KeptLive, dirty: &BTreeSet<u64>, now: u64, pressure: bool) -> Option<StaleLive> {
+    // What holds a page here: the page itself, and the snapshot.
+    let refs = match &kept.live {
+        Some((_, live)) if Arc::strong_count(live) == 1
+            && Arc::strong_count(&live.holds) == 1
+            && Arc::strong_count(&live.ranges) == 1 => 2,
+        None => 1,
+        Some(_) => {
+            kept.idle_since = None;
+            return None;
+        }
+    };
+    let stale = |id: &&u64| kept.pages.get(*id).is_some_and(|p|
+        Arc::strong_count(&p.holds) == refs && Arc::strong_count(&p.ranges) == refs);
+    let ids: Vec<u64> = dirty.iter().filter(stale).take(STALE_LIVE_PAGES).copied().collect();
+    if ids.is_empty() {
+        kept.idle_since = None;
+        return None;
+    }
+    let since = *kept.idle_since.get_or_insert(now);
+    if !pressure || now.saturating_sub(since) < STALE_LIVE_IDLE_MS {
+        return None;
+    }
+    // The snapshot still holds the old pages, and is of a count of `BOTTOMS` gone by.
+    let live = kept.live.take().map(|(_, live)| live);
+    let pages = ids.iter().filter_map(|id| kept.pages.remove(id)).collect();
+    Some((live, pages))
+}
+
+fn stale_live_pressure(figures: Option<crate::cardmem::Figures>) -> bool {
+    figures.is_some_and(crate::cardmem::Figures::over_target)
+}
+
+fn detach_idle_dirty_page(
+    cache: &Mutex<KeptLive>,
+    changed: &Mutex<BTreeSet<u64>>,
+    now: u64,
+    pressure: bool,
+) -> Option<StaleLive> {
+    let mut kept = cache.try_lock().ok()?;
+    let dirty = changed.try_lock().ok()?;
+    let released = take_idle_dirty_page(&mut kept, &dirty, now, pressure);
+    drop(dirty);
+    drop(kept);
+    released
+}
+
+/// Optional stale-cache retirement, not a release of mapped structures or
+/// top-level ownership. No MAP acquisition, driver query or blocked lock.
+pub(crate) fn reclaim_idle_live(now: u64) {
+    static ON: OnceLock<bool> = OnceLock::new();
+    if !*ON.get_or_init(|| larp_core::switch::asked("LARP_RT_LIVE_IDLE_TRIM").unwrap_or(false)) {
+        return;
+    }
+    let pressure = stale_live_pressure(crate::cardmem::last_figures());
+    if let Some((live, pages)) = detach_idle_dirty_page(&LIVE, &CHANGED, now, pressure) {
+        let count = pages.len();
+        drop((live, pages));
+        tracing::info!(pages = count, "host ray tracing: let go of what an unused table of bottom levels still held");
+    }
+}
 
 /// The bottom levels alive now ([`Live`]): the one made last while no bottom level changed
 /// since, else joined here from its pages, of which those that changed are made again (the
@@ -1544,6 +1675,7 @@ static LIVE: Mutex<KeptLive> = Mutex::new(KeptLive { live: None, pages: BTreeMap
 fn live() -> Arc<Live> {
     let mut kept = LIVE.lock().unwrap_or_else(|e| e.into_inner());
     let kept = &mut *kept;
+    kept.note_checkout();
     let at = {
         let m = map_read();
         let at = BOTTOMS.load(Ordering::Relaxed);
@@ -1559,21 +1691,25 @@ fn live() -> Arc<Live> {
         }
         at
     };
-    let count = kept.pages.values().map(|p| p.offsets.len()).sum();
-    let (mut table, mut offsets) = (Vec::with_capacity(count * 2), Vec::with_capacity(count));
-    for page in kept.pages.values() {
-        table.extend_from_slice(&page.table);
-        offsets.extend_from_slice(&page.offsets);
-    }
-    let live = Arc::new(Live {
-        table,
-        offsets,
-        ranges: Arc::new(kept.pages.values().map(|p| p.ranges.clone()).collect()),
-        holds: Arc::new(Holds { pages: kept.pages.values().map(|p| p.holds.clone()).collect() }),
-    });
+    let live = assemble_live(&kept.pages);
     TABLES.fetch_add(1, Ordering::Relaxed);
     kept.live = Some((at, live.clone()));
     live
+}
+
+fn assemble_live(pages: &BTreeMap<u64, LivePage>) -> Arc<Live> {
+    let count = pages.values().map(|p| p.offsets.len()).sum();
+    let (mut table, mut offsets) = (Vec::with_capacity(count * 2), Vec::with_capacity(count));
+    for page in pages.values() {
+        table.extend_from_slice(&page.table);
+        offsets.extend_from_slice(&page.offsets);
+    }
+    Arc::new(Live {
+        table,
+        offsets,
+        ranges: Arc::new(pages.values().map(|p| p.ranges.clone()).collect()),
+        holds: Arc::new(Holds { pages: pages.values().map(|p| p.holds.clone()).collect() }),
+    })
 }
 
 /// What a top level holds of the bottom levels alive when it was built ([`Live`]): the buffers
@@ -1752,9 +1888,9 @@ pub(crate) fn released(at: usize, len: usize) {
 }
 
 /// The host GPU address of the top level a structure view names, for a translated query
-/// (`draw.rs`): the host structure mapped at `title`, else our empty one; kept alive with
-/// what it holds until `list` is reset. `None` before [`Ready`] is made: the dispatch is
-/// dropped. Counted for the program `hash` (as logs name it), whose structure view `view`
+/// (`draw.rs`): the host structure mapped at `title`, else our empty one (a dispatch [`unbuilt`]
+/// leaves out does not come here); kept alive with what it holds until `list` is reset. `None`
+/// before [`Ready`] is made: the dispatch is dropped. Counted for the program `hash` (as logs name it), whose structure view `view`
 /// (its slot: `sites::view_slot` for a program of the table, the `k` a replacement's
 /// declaration gives otherwise) this is.
 ///
@@ -1853,6 +1989,90 @@ pub(crate) fn structure(list: &HostList, title: Option<u64>, hash: &str, view: u
     count(hash, P_BOUND_EMPTY);
     Some((ready.empty_gpu, pool))
 }
+
+// ---- dispatches that trace a top level still to be built ----
+
+/// The program that never ends on the empty structure on some Radeon cards.
+const ENDLESS_ON_EMPTY: &str = "3592426e3e9142d8";
+
+/// Whether a dispatch of the program `hash` that traces a top level the title has not built yet is
+/// left out: [`ENDLESS_ON_EMPTY`] on AMD cards under Windows; `LARP_DROP_UNBUILT_RT` decides for
+/// every program and card.
+///
+/// Right after a new shader cache the title records its first top levels some seconds after the
+/// first dispatches that trace them. [`structure`] gives those the empty one, on which every ray
+/// misses, and [`ENDLESS_ON_EMPTY`] never ends: the device is lost (0x887A0006) while the world
+/// loads. The other programs end on it, so they run and write their outputs as before. Found by
+/// Olivia in SousaTrashBin's fork (747eec1693) and taken over by VGLALALA (48c2cb4d7a).
+pub(crate) fn leaves_unbuilt_out(hash: &str) -> bool {
+    static ASKED: OnceLock<Option<bool>> = OnceLock::new();
+    let asked = *ASKED.get_or_init(|| larp_core::switch::asked("LARP_DROP_UNBUILT_RT"));
+    leaves_out_for(asked, hash, crate::host::host_vendor(), larp_core::wine::on_wine())
+}
+
+/// [`leaves_unbuilt_out`] for a value of the switch, a card's vendor id and whether Wine runs us.
+fn leaves_out_for(asked: Option<bool>, hash: &str, vendor: u32, wine: bool) -> bool {
+    const AMD: u32 = 0x1002;
+    asked.unwrap_or(hash == ENDLESS_ON_EMPTY && vendor == AMD && !wine)
+}
+
+/// Whether a dispatch of the program `hash` that traces the top level at `title` is to be left
+/// out ([`leaves_unbuilt_out`]): the address lies in the title's structure memory, where a top
+/// level is still to come, and none is built there. A build counts from its recording on, so one
+/// earlier in the same list does. At any other address no build of the title's can follow: the
+/// empty one is traced there.
+pub(crate) fn unbuilt(title: u64, hash: &str) -> bool {
+    say_left_out();
+    // (The two locks one after the other: a top level is there nearly always.)
+    let built = map_read().as_ref().and_then(|m| m.get(&title)).is_some_and(|s| s.top);
+    if built || !in_blocks(&blocks().by_gpu, title, |b| b.len) {
+        return false;
+    }
+    count(hash, P_DROPPED);
+    LEFT_OUT_IN.store(crate::frame::current(), Ordering::Relaxed);
+    if LEFT_OUT.fetch_add(1, Ordering::Relaxed) == 0 {
+        tracing::warn!(
+            hash,
+            structure = format_args!("{title:#x}"),
+            "host ray tracing: a dispatch traces a structure the title has not built yet; such dispatches are left out \
+             until it is built (LARP_DROP_UNBUILT_RT=0 runs them on an empty structure)"
+        );
+    }
+    true
+}
+
+/// Whether `at` lies in one of `blocks` (by address, `len` bytes each).
+fn in_blocks<T>(blocks: &BTreeMap<u64, T>, at: u64, len: impl Fn(&T) -> u64) -> bool {
+    blocks.range(..=at).next_back().is_some_and(|(&from, b)| at - from < len(b))
+}
+
+/// Dispatches left out by [`unbuilt`], the frame of the last one, and how many the log has told.
+static LEFT_OUT: AtomicU64 = AtomicU64::new(0);
+static LEFT_OUT_IN: AtomicU64 = AtomicU64::new(0);
+static LEFT_OUT_TOLD: AtomicU64 = AtomicU64::new(0);
+
+/// Says how many dispatches were left out, once the frame of the last one is over.
+fn say_left_out() {
+    let (n, told) = (LEFT_OUT.load(Ordering::Relaxed), LEFT_OUT_TOLD.load(Ordering::Relaxed));
+    if tells_left_out(n, told, LEFT_OUT_IN.load(Ordering::Relaxed), crate::frame::current())
+        && LEFT_OUT_TOLD.compare_exchange(told, n, Ordering::Relaxed, Ordering::Relaxed).is_ok()
+    {
+        tracing::info!(
+            dispatches = n,
+            "host ray tracing: dispatches left out so far because the title had not built the structure they trace"
+        );
+    }
+}
+
+/// Whether [`say_left_out`] has a line to write: some were left out in a frame before `frame`, and
+/// at least twice as many as the log has told, so a long run of them makes few lines.
+fn tells_left_out(n: u64, told: u64, last: u64, frame: u64) -> bool {
+    n != 0 && n >= told.saturating_mul(2) && n != told && last != frame
+}
+
+#[cfg(test)]
+#[path = "rt/unbuilt_tests.rs"]
+pub(crate) mod unbuilt_tests;
 
 // ---- the prebuilt structures' buffers ----
 
@@ -2253,7 +2473,7 @@ pub(crate) fn freed(at: u64) -> bool {
             // Dropping Sparse schedules tile unmaps for the next submission.
             crate::host::retire_held((block.resource, sparse), crate::host::retire);
         } else {
-            crate::host::retire_held(block.resource, crate::host::retire_reference);
+            crate::host::retire_held_of(block.width, block.resource, crate::host::retire_reference);
         }
         return false;
     }
@@ -2461,6 +2681,14 @@ const H_UNREADY: usize = 2;
 const H_DISPATCHES: usize = 3;
 const H_NONE_SHOWN: usize = 4;
 static H: [AtomicU64; 5] = [const { AtomicU64::new(0) }; 5];
+
+/// How often so far a dispatch of the title's was given a structure to trace rays in: a view of a
+/// host top level or its walks for a listed program ([`P`]), or the heap's structures ([`H`]).
+/// (A diagnostics build's reports begin the counts anew.)
+pub(crate) fn traced() -> u64 {
+    let listed: u64 = P.iter().flat_map(|p| [&p[P_BOUND_HOST], &p[P_WALKS_BOUND]]).map(|n| n.load(Ordering::Relaxed)).sum();
+    listed + H[H_DISPATCHES].load(Ordering::Relaxed)
+}
 
 /// Makes the host slot at `at` for the title slot `handle`, which holds a structure view of the
 /// top level at `title`: a structure view of the newest top level built there, else of our empty
@@ -9339,7 +9567,7 @@ pub(crate) fn report(frames: f64) {
         let per = |i: usize| n[i] as f64 / frames;
         programs.push(format!(
             "{hash:016x}: structure views bound to a host top level {:.2}, to the empty one {:.2}, dispatches \
-             dropped before the host side was ready {:.2}, bound with its walks {:.2}; sites with a candidate \
+             dropped before the host side or a structure was ready {:.2}, bound with its walks {:.2}; sites with a candidate \
              body (lanes over these frames): {}",
             per(P_BOUND_HOST),
             per(P_BOUND_EMPTY),
@@ -9352,7 +9580,7 @@ pub(crate) fn report(frames: f64) {
         let per = |i: usize| n[i] as f64 / frames;
         programs.push(format!(
             "{hash}: (a replacement with declared structure views) structure views bound to a host top level \
-             {:.2}, to the empty one {:.2}, dispatches dropped before the host side was ready {:.2}",
+             {:.2}, to the empty one {:.2}, dispatches dropped before the host side or a structure was ready {:.2}",
             per(P_BOUND_HOST),
             per(P_BOUND_EMPTY),
             per(P_DROPPED),
@@ -13417,4 +13645,167 @@ mod top_lease_tests {
             },
         );
     }
+}
+
+#[cfg(test)]
+mod stale_live_cache_tests {
+    use super::*;
+
+    fn page(id: u64) -> LivePage {
+        LivePage {
+            table: vec![id * LIVE_PAGE, id * LIVE_PAGE],
+            offsets: vec![0],
+            holds: Arc::new(PageHolds { buffers: Vec::new(), leases: Vec::new(), spans: Vec::new() }),
+            ranges: Arc::new(Vec::new()),
+        }
+    }
+
+    fn cache() -> KeptLive {
+        let pages = [1, 2, 3].into_iter().map(|id| (id, page(id))).collect();
+        let live = Some((1, assemble_live(&pages)));
+        KeptLive { live, pages, idle_since: None }
+    }
+
+    #[test]
+    fn idle_dirty_cache_releases_stale_pages_and_preserves_rebuild_marks() {
+        let mut kept = cache();
+        let dirty = BTreeSet::from([1, 3]);
+        let old_page = Arc::downgrade(&kept.pages[&1].holds);
+        let old_ranges = Arc::downgrade(&kept.pages[&1].ranges);
+        let clean_page = Arc::downgrade(&kept.pages[&2].holds);
+        let other_page = Arc::downgrade(&kept.pages[&3].holds);
+        assert!(take_idle_dirty_page(&mut kept, &dirty, 10, true).is_none());
+        assert!(take_idle_dirty_page(&mut kept, &dirty, 5_009, true).is_none());
+        assert!(take_idle_dirty_page(&mut kept, &dirty, 5_010, false).is_none());
+        let release = take_idle_dirty_page(&mut kept, &dirty, 5_010, true).unwrap();
+        assert!(kept.live.is_none());
+        assert_eq!(kept.pages.keys().copied().collect::<Vec<_>>(), vec![2]);
+        assert!(old_page.upgrade().is_some() && old_ranges.upgrade().is_some());
+        // Caller owns the removal until both locks have been unlocked.
+        drop(release);
+        assert!(old_page.upgrade().is_none() && old_ranges.upgrade().is_none());
+        assert!(clean_page.upgrade().is_some() && other_page.upgrade().is_none());
+        assert_eq!(dirty, BTreeSet::from([1, 3]));
+        // A subsequent lookup rebuilds only dirty pages. Page 1 was removed
+        // from the title's map; page 3 changes, clean page 2 retains its Arc.
+        let map = BTreeMap::from([(2 * LIVE_PAGE, 2), (3 * LIVE_PAGE, 33)]);
+        remake_pages(&mut kept.pages, &map, dirty, |mut entries| entries.next().map(|(_, id)| page(*id)));
+        let new = assemble_live(&kept.pages);
+        assert_eq!(new.table, vec![2 * LIVE_PAGE, 2 * LIVE_PAGE, 33 * LIVE_PAGE, 33 * LIVE_PAGE]);
+        assert!(clean_page.upgrade().is_some());
+    }
+
+    #[test]
+    fn idle_dirty_cache_never_retires_snapshot_or_page_held_by_an_older_top() {
+        let mut kept = cache();
+        let dirty = BTreeSet::from([1]);
+        let recording = kept.live.as_ref().unwrap().1.clone();
+        assert!(take_idle_dirty_page(&mut kept, &dirty, 0, true).is_none());
+        assert!(take_idle_dirty_page(&mut kept, &dirty, 20_000, true).is_none());
+        let top_holds = recording.holds.clone();
+        drop(recording);
+        assert!(take_idle_dirty_page(&mut kept, &dirty, 30_000, true).is_none());
+        drop(top_holds);
+        let prior_page = kept.pages[&1].holds.clone();
+        let prior_ranges = kept.pages[&1].ranges.clone();
+        assert!(take_idle_dirty_page(&mut kept, &dirty, 40_000, true).is_none());
+        drop(prior_page);
+        assert!(take_idle_dirty_page(&mut kept, &dirty, 50_000, true).is_none());
+        drop(prior_ranges);
+        assert!(take_idle_dirty_page(&mut kept, &dirty, 60_000, true).is_none());
+        assert!(take_idle_dirty_page(&mut kept, &dirty, 64_999, true).is_none());
+        assert!(take_idle_dirty_page(&mut kept, &dirty, 65_000, true).is_some());
+    }
+
+    #[test]
+    fn idle_dirty_cache_does_not_invalidate_clean_snapshot_and_restarts_age_on_checkout() {
+        let mut kept = cache();
+        let empty = BTreeSet::new();
+        assert!(take_idle_dirty_page(&mut kept, &empty, 10_000, true).is_none());
+        assert!(kept.live.is_some());
+        let dirty = BTreeSet::from([1, 3]);
+        assert!(take_idle_dirty_page(&mut kept, &dirty, 20_000, true).is_none());
+        // live() calls this on identity reuse too.
+        kept.note_checkout();
+        assert!(take_idle_dirty_page(&mut kept, &dirty, 24_999, true).is_none());
+        assert!(take_idle_dirty_page(&mut kept, &dirty, 29_998, true).is_none());
+        drop(take_idle_dirty_page(&mut kept, &dirty, 29_999, true).unwrap());
+        assert_eq!(kept.pages.keys().copied().collect::<Vec<_>>(), vec![2]);
+        // A page that goes stale later has a wait of its own.
+        let dirty = BTreeSet::from([1, 2, 3]);
+        assert!(take_idle_dirty_page(&mut kept, &empty, 30_000, true).is_none());
+        assert!(take_idle_dirty_page(&mut kept, &dirty, 31_000, true).is_none());
+        drop(take_idle_dirty_page(&mut kept, &dirty, 36_000, true).unwrap());
+        assert!(kept.pages.is_empty());
+    }
+
+    #[test]
+    fn idle_dirty_cache_skips_contended_locks_and_releases_off_lock() {
+        let pool = Mutex::new(cache());
+        let dirty = Mutex::new(BTreeSet::from([1]));
+        let watch = Arc::downgrade(&pool.lock().unwrap().pages[&1].holds);
+        let busy = pool.lock().unwrap();
+        assert!(detach_idle_dirty_page(&pool, &dirty, 0, true).is_none());
+        drop(busy);
+        let busy = dirty.lock().unwrap();
+        assert!(detach_idle_dirty_page(&pool, &dirty, 10_000, true).is_none());
+        drop(busy);
+        assert!(detach_idle_dirty_page(&pool, &dirty, 20_000, true).is_none());
+        let released = detach_idle_dirty_page(&pool, &dirty, 25_000, true).unwrap();
+        assert!(pool.try_lock().is_ok() && dirty.try_lock().is_ok());
+        assert!(watch.upgrade().is_some());
+        drop(released);
+        assert!(watch.upgrade().is_none());
+    }
+
+    #[test]
+    fn idle_dirty_cache_requires_positive_known_local_debt() {
+        use crate::cardmem::{Figures, SMALL_CARD};
+        let mk = |budget, used| Some(Figures { budget, used, system: budget });
+        let small = 4 << 30;
+        let target = mk(small, 0).unwrap().target();
+        assert!(!stale_live_pressure(None));
+        assert!(!stale_live_pressure(mk(0, 1)));
+        assert!(!stale_live_pressure(mk(small, target - 1)));
+        assert!(!stale_live_pressure(mk(small, target)));
+        assert!(stale_live_pressure(mk(small, target + 1)));
+        // A larger card over its target as well: letting the pages go costs nothing there either.
+        assert!(stale_live_pressure(mk(SMALL_CARD, SMALL_CARD)));
+        assert!(stale_live_pressure(mk(16 << 30, 18 << 30)));
+        assert!(!stale_live_pressure(mk(16 << 30, 12 << 30)));
+    }
+
+    #[test]
+    fn idle_dirty_cache_lets_go_of_a_world_at_a_bounded_rate_and_never_of_a_held_page() {
+        let ids = 0..STALE_LIVE_PAGES as u64 * 2 + 3;
+        let pages: BTreeMap<_, _> = ids.clone().map(|id| (id, page(id))).collect();
+        // A top level of before still holds page 5, though not the snapshot.
+        let top = pages[&5].holds.clone();
+        let mut kept = KeptLive { live: Some((1, assemble_live(&pages))), pages, idle_since: None };
+        let dirty: BTreeSet<u64> = ids.collect();
+        assert!(take_idle_dirty_page(&mut kept, &dirty, 0, true).is_none());
+        let mut sweep = |now| take_idle_dirty_page(&mut kept, &dirty, now, true).map_or(0, |(_, pages)| pages.len());
+        assert_eq!(sweep(5_000), STALE_LIVE_PAGES);
+        assert_eq!(sweep(6_000), STALE_LIVE_PAGES, "the next sweep goes on, with no wait of its own");
+        assert_eq!(sweep(7_000), 2);
+        assert_eq!(sweep(8_000), 0);
+        assert_eq!(kept.pages.keys().copied().collect::<Vec<_>>(), vec![5]);
+        drop(top);
+        assert!(take_idle_dirty_page(&mut kept, &dirty, 9_000, true).is_none());
+        assert!(take_idle_dirty_page(&mut kept, &dirty, 14_000, true).is_some());
+        assert!(kept.pages.is_empty());
+    }
+
+    #[test]
+    fn idle_dirty_cache_has_one_age_for_all_its_stale_pages() {
+        let mut kept = cache();
+        let mut dirty = BTreeSet::from([3]);
+        assert!(take_idle_dirty_page(&mut kept, &dirty, 0, true).is_none());
+        dirty.insert(1);
+        assert!(take_idle_dirty_page(&mut kept, &dirty, 4_999, true).is_none());
+        // Page 1 is made again at the next lookup whether it is here or not: no wait of its own.
+        drop(take_idle_dirty_page(&mut kept, &dirty, 5_000, true).unwrap());
+        assert!(!kept.pages.contains_key(&1) && !kept.pages.contains_key(&3));
+    }
+
 }

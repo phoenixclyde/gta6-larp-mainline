@@ -122,9 +122,17 @@ mod probe {
     use windows::Win32::Graphics::Dxgi::*;
     use windows::core::Interface;
 
+    /// Whether `file` is a Linux program, as CI's `DXC` is under Wine: started from there it cannot read our
+    /// files, and its error lands in the middle of the harness's output.
+    fn is_linux_program(file: &std::path::Path) -> bool {
+        let mut start = [0; 4];
+        std::fs::File::open(file).and_then(|mut f| std::io::Read::read_exact(&mut f, &mut start)).is_ok()
+            && start == *b"\x7fELF"
+    }
+
     /// The dxc named in `DXC`, else the newest of the Windows SDKs.
     fn dxc() -> Option<PathBuf> {
-        if let Some(named) = std::env::var_os("DXC").filter(|v| !v.is_empty()) {
+        if let Some(named) = std::env::var_os("DXC").filter(|v| !v.is_empty() && !is_linux_program(v.as_ref())) {
             return Some(named.into());
         }
         let kits = std::fs::read_dir(r"C:\Program Files (x86)\Windows Kits\10\bin").ok()?;

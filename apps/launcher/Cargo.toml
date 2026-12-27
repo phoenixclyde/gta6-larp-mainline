@@ -38,6 +38,9 @@ serde_json = "1"
 sha2 = "0.10"
 zip = { version = "2.4", default-features = false, features = ["deflate"] }
 roxmltree = "0.20"
+# What Windows says about memory, page files and drives, as larp.exe reads it at the
+# start.
+larp-pccheck = { path = "../../crates/larp-pccheck" }
 larp-recommend = { path = "../../crates/larp-recommend" }
 
 [target.'cfg(windows)'.dependencies]

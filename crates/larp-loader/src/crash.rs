@@ -606,6 +606,11 @@ pub(crate) unsafe extern "system" fn handler(info: *mut EXCEPTION_POINTERS) -> i
     if unsafe { emulate_amd_only(info) } {
         return -1; // EXCEPTION_CONTINUE_EXECUTION
     }
+    // SAFETY: as above; both pointers were checked, and nothing else uses the
+    // context while this handler runs.
+    if unsafe { crate::entry_type::answer(&*(*info).ExceptionRecord, &mut *(*info).ContextRecord) } {
+        return -1; // EXCEPTION_CONTINUE_EXECUTION
+    }
     // SAFETY: as above.
     let fault = unsafe { &*(*info).ExceptionRecord };
     if FATAL.contains(&fault.ExceptionCode) {

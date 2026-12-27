@@ -223,6 +223,11 @@ pub fn sysfs_name(vendor: Vendor, device: &str, vram: u64) -> String {
     }
 }
 
+/// Where Windows keeps an entry for every graphics card it has a driver for.
+#[cfg(windows)]
+pub(crate) const DISPLAY_CLASS: &str =
+    r"SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}";
+
 /// Detected once; later calls return the cached answer.
 pub fn detect() -> &'static GpuInfo {
     static INFO: OnceLock<GpuInfo> = OnceLock::new();
@@ -238,9 +243,7 @@ pub fn detect_now() -> GpuInfo {
 fn read_adapters() -> Vec<Adapter> {
     use winreg::RegKey;
     use winreg::enums::HKEY_LOCAL_MACHINE;
-    const CLASS: &str =
-        r"SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}";
-    let Ok(class) = RegKey::predef(HKEY_LOCAL_MACHINE).open_subkey(CLASS) else {
+    let Ok(class) = RegKey::predef(HKEY_LOCAL_MACHINE).open_subkey(DISPLAY_CLASS) else {
         return Vec::new();
     };
     class

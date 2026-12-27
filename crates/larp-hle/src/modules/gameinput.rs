@@ -1985,7 +1985,7 @@ mod connection_tests {
     extern "system" fn ignore(_: u64, _: *mut c_void, _: *const Device, _: u64, _: u32, _: u32) {}
 
     /// A hub's state with the title registered for gamepad connections.
-    fn state() -> State {
+    pub(super) fn state() -> State {
         State {
             mapped: true,
             drop_pause: Default::default(),
@@ -2039,6 +2039,31 @@ mod connection_tests {
         // never connects.
         let mut s = state();
         assert_eq!(told(&mut s, &devices, [pad, None, None, None]), [(0, true)]);
+    }
+}
+
+#[cfg(test)]
+mod held_key_tests {
+    use super::*;
+
+    /// The title walks from its last reading to the newest: a key held over
+    /// many polls must not put anything in front of its release.
+    #[test]
+    fn a_held_key_is_one_reading_and_its_release_is_the_next() {
+        let devices: [Device; DEVICES] = std::array::from_fn(Device::new);
+        let mut s = connection_tests::state();
+        let mut poll = |keys: &[u8]| {
+            let keys = keys.iter().map(|&virtual_key| KeyState { virtual_key, ..Default::default() }).collect();
+            s.update(&devices, KEYBOARD, Some(Value::Keys(keys)), 0, &mut Vec::new());
+            let newest = s.slots[KEYBOARD].history.back().expect("a reading");
+            let Value::Keys(held) = &newest.value else { panic!("the keyboard reads keys") };
+            (newest.sequence, held.iter().map(|key| key.virtual_key).collect::<Vec<_>>())
+        };
+        let (idle, _) = poll(b"");
+        for _ in 0..800 {
+            assert_eq!(poll(b"W "), (idle + 1, b"W ".to_vec()));
+        }
+        assert_eq!(poll(b"W"), (idle + 2, b"W".to_vec()), "the release, at the poll that saw it");
     }
 }
 

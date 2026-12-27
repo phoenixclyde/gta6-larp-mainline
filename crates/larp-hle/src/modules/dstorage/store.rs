@@ -44,6 +44,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering::{Acquire, Relaxed, Release}};
 use std::sync::{Arc, Condvar, Mutex, OnceLock, RwLock, Weak};
 
+use super::past_cache::Beside;
 use super::{BCPACK, MEMORY_SOURCE, Request, ZLIB};
 
 /// `LARP_DSTORAGE_CACHE_CHECK`, diagnostics builds: a hit is decoded
@@ -911,8 +912,47 @@ fn wanted_in<'a>(
 
 /// Per-thread reader handle and reusable scratch buffer for cache hits.
 struct Reader {
-    open: Option<(PathBuf, std::fs::File)>,
+    open: Option<Open>,
     scratch: Vec<u8>,
+}
+
+fn reopen_past_cache(file: &std::fs::File) -> std::io::Result<std::fs::File> {
+    use windows_sys::Win32::Storage::FileSystem::FILE_FLAG_NO_BUFFERING;
+    super::file_io::reopen(file, FILE_SHARE_READ | FILE_SHARE_WRITE, FILE_FLAG_NO_BUFFERING)
+}
+
+/// The data file as one thread reads it.
+struct Open {
+    path: PathBuf,
+    file: std::fs::File,
+    /// The same file past Windows' file cache.
+    past_cache: Beside,
+}
+
+impl Open {
+    fn new(path: &Path, past_cache: bool) -> std::io::Result<Self> {
+        let file = OpenOptions::new().read(true).share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE).open(path)?;
+        let past_cache = Beside::of(&file, past_cache);
+        Ok(Self { path: path.to_path_buf(), file, past_cache })
+    }
+
+    fn read(&mut self, out: &mut [u8], at: u64) -> std::io::Result<()> {
+        use super::io_tally::{Kind, measure};
+        if let Some(file) = self.past_cache.get(|| reopen_past_cache(&self.file)) {
+            match measure(Kind::StoreRecord, |tally| super::past_cache::read(file, out, at, tally)) {
+                Ok(()) => return Ok(()),
+                // (The file grows: its length as it is now.)
+                Err(error) => {
+                    if super::past_cache::refused_read(&error, at, out.len(), || Ok(self.file.metadata()?.len())) {
+                        self.past_cache.stop(&error);
+                    }
+                }
+            }
+        }
+        measure(Kind::StoreRecord, |tally| {
+            read_all_at_with(out, at, |buf, at| tally.read(buf, |buf| self.file.seek_read(buf, at)))
+        })
+    }
 }
 
 impl Reader {
@@ -923,17 +963,12 @@ impl Reader {
         }
     }
 
-    fn file_for(&mut self, path: &Path) -> Option<&std::fs::File> {
-        let matches = self.open.as_ref().is_some_and(|(p, _)| p == path);
+    fn file_for(&mut self, path: &Path) -> Option<&mut Open> {
+        let matches = self.open.as_ref().is_some_and(|open| open.path == path);
         if !matches {
-            self.open = OpenOptions::new()
-                .read(true)
-                .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
-                .open(path)
-                .ok()
-                .map(|file| (path.to_path_buf(), file));
+            self.open = Open::new(path, super::past_cache::on()).ok();
         }
-        self.open.as_ref().map(|(_, file)| file)
+        self.open.as_mut()
     }
 
     fn return_scratch(&mut self, buf: Vec<u8>) {
@@ -1143,11 +1178,7 @@ impl Wanted<'_> {
             if record.len() < need {
                 record.resize(need, 0);
             }
-            let ok = super::io_tally::measure(super::io_tally::Kind::StoreRecord, |tally| {
-                read_all_at_with(&mut record[..need], loc.offset, |buf, at| {
-                    tally.read(buf, |buf| file.seek_read(buf, at))
-                })
-            }).is_ok();
+            let ok = file.read(&mut record[..need], loc.offset).is_ok();
             (record, Some(ok))
         });
         let Some(read) = read else {
@@ -1376,7 +1407,7 @@ mod tests {
         fn drop(&mut self) {
             let _ = READER.try_with(|cell| {
                 if let Ok(mut reader) = cell.try_borrow_mut()
-                    && reader.open.as_ref().is_some_and(|(p, _)| p.starts_with(&self.0))
+                    && reader.open.as_ref().is_some_and(|open| open.path.starts_with(&self.0))
                 {
                     reader.open = None;
                 }
@@ -1873,6 +1904,63 @@ mod tests {
         append_entry(&store, &mut files, &entry, &mut write_buf).expect("write entry");
         let stored = wanted.get_from(&store, false).expect("reader must recover and hit");
         assert_eq!(stored.bytes(), payload.as_slice());
+    }
+
+    /// Records the writer has just written, and still holds open for writing,
+    /// come the same past the file cache and, once a read of that kind is
+    /// refused, through it.
+    #[test]
+    fn records_are_read_past_the_cache_and_through_it_after_a_refusal() {
+        let dir = TempDir::new("past-cache");
+        let store = Store::new(&dir.0, 64 << 20);
+        let mut files = load(&store, &dir.0).expect("load store");
+        let file = fake_file("G:\\data\\past.rpf");
+        let mut write_buf = Vec::new();
+        let mut open = Open::new(&store.data, true).expect("open the data file");
+        let expected = super::super::seek_penalty(&open.file) == Some(false);
+        assert_eq!(matches!(open.past_cache, Beside::Wanted), expected, "only on a drive known not to seek");
+        assert!(matches!(Open::new(&store.data, false).unwrap().past_cache, Beside::No));
+        let mut records = Vec::new();
+        for (i, len) in [100usize, 4096, 300 << 10].into_iter().enumerate() {
+            let payload: Vec<u8> = (0..len).map(|b| (b * 7 + i) as u8).collect();
+            let entry = make_entry(&file, 0x100 * (i as u64 + 1), payload.clone());
+            append_entry(&store, &mut files, &entry, &mut write_buf).expect("write");
+            let loc = store.index.read().unwrap()[&entry.key];
+            records.push((loc, payload));
+        }
+        let check = |open: &mut Open| {
+            for (loc, payload) in &records {
+                let mut record = vec![0; loc.record_len() as usize];
+                open.read(&mut record, loc.offset).expect("a whole record");
+                assert_eq!(&record[record.len() - payload.len()..], payload.as_slice());
+            }
+        };
+        check(&mut open);
+        assert_eq!(matches!(open.past_cache, Beside::Open(_)), expected, "nothing was refused");
+        // On any drive here, so that such reads run wherever the test does.
+        open.past_cache = Beside::Wanted;
+        check(&mut open);
+        assert!(matches!(open.past_cache, Beside::Open(_)), "nothing was refused");
+        // A record that is not all there says nothing of how the file is read.
+        for at in [files.data_end, files.data_end - 4, files.data_end + (1 << 20)] {
+            assert!(open.read(&mut [0; 8], at).is_err());
+            assert!(matches!(open.past_cache, Beside::Open(_)), "{at}");
+        }
+        check(&mut open);
+        // A handle that can't be read: what it did not give comes through the cache.
+        let refuses = OpenOptions::new().append(true).create(true).open(dir.0.join("refuses")).unwrap();
+        open.past_cache = Beside::Open(refuses);
+        check(&mut open);
+        assert!(matches!(open.past_cache, Beside::No));
+        // The handle itself: asked for again after a bad moment, not after a refusal.
+        let os = std::io::Error::from_raw_os_error;
+        open.past_cache = Beside::Wanted;
+        assert!(open.past_cache.get(|| Err(os(1450))).is_none());
+        assert!(open.past_cache.get(|| reopen_past_cache(&open.file)).is_some());
+        open.past_cache = Beside::Wanted;
+        assert!(open.past_cache.get(|| Err(os(87))).is_none());
+        assert!(open.past_cache.get(|| panic!("asked again after a refusal")).is_none());
+        assert!(open.read(&mut [0; 8], files.data_end).is_err());
     }
 
     #[test]

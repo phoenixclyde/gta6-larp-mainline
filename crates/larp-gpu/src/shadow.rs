@@ -3164,7 +3164,10 @@ mod return_tests {
 /// thread waits for, so the reaper does it; charged whole, whoever else holds
 /// the copy.
 fn retire_copy(shadow: Arc<Shadow>) {
-    crate::host::retire_held(shadow, |shadow| crate::host::retire_release(retained_bytes(&shadow) as usize, shadow));
+    let bytes = retained_bytes(&shadow);
+    crate::host::retire_held_of(bytes, shadow, |shadow| {
+        crate::host::retire_release(retained_bytes(&shadow) as usize, shadow)
+    });
 }
 
 fn retained_bytes(shadow: &Shadow) -> u64 {

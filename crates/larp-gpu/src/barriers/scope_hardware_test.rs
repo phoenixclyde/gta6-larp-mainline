@@ -228,7 +228,13 @@ impl Callback<Mutex<Vec<i32>>> {
     }
 
     pub(crate) fn assert_no_warnings(&self) {
-        let messages = self.2.lock().unwrap().clone();
+        self.assert_nothing_but(&[]);
+    }
+
+    /// No warnings or errors of other numbers than `known`.
+    pub(crate) fn assert_nothing_but(&self, known: &[i32]) {
+        let mut messages = self.2.lock().unwrap().clone();
+        messages.retain(|id| !known.contains(id));
         assert!(messages.is_empty(), "D3D12 warning/error IDs: {messages:?}");
         eprintln!("D3D12 Debug Layer: 0 warnings/errors");
     }
@@ -1189,6 +1195,13 @@ fn a_pooled_texture_discarded_for_shaders_reads_zero_on_hardware() {
             true,
         ),
         (
+            "volume, unordered only, on a card that takes more for a target",
+            shaped(true, typed, ua),
+            UNORDERED,
+            DISCARD,
+            true,
+        ),
+        (
             "typeless, unordered only",
             shaped(false, typeless, ua),
             UNORDERED,
@@ -1196,6 +1209,9 @@ fn a_pooled_texture_discarded_for_shaders_reads_zero_on_hardware() {
             true,
         ),
     ] {
+        // (Made without the flag there, and given its zeros by copies.)
+        let grown = what.ends_with("for a target");
+        resource::TEST_ALLOCATION.set(grown.then_some(resource::twice_for_a_target as _));
         // The title's pool is placed anew, and its members made, before one is used.
         place_pool(base, 2);
         let [first, second] = TitleTexture::in_pool([(base, &filler), (base + HALF, &desc)]);
@@ -1203,6 +1219,10 @@ fn a_pooled_texture_discarded_for_shaders_reads_zero_on_hardware() {
             first.1.pooled() && second.1.pooled(),
             "placed in the pool's heap"
         );
+        if grown {
+            // SAFETY: a plain query on a live resource.
+            assert_eq!(unsafe { second.1.texture.GetDesc() }.Flags, ua, "{what}");
+        }
 
         let mut list = host.new_list().unwrap();
         list.mark_title();

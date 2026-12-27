@@ -1697,6 +1697,16 @@ fn show(s: &mut State) {
     show_classic(s);
 }
 
+/// Borrow list rows for long descriptions so the panel still fits at 720p.
+/// Keep the selection in view without changing the saved scroll position.
+fn option_window(top: usize, at: usize, about: &mut Vec<String>) -> std::ops::Range<usize> {
+    let budget = VISIBLE + ABOUT_ROWS;
+    about.resize_with(about.len().clamp(ABOUT_ROWS, budget - 1), String::new);
+    let visible = budget - about.len();
+    let first = top.min(at).max(at.saturating_sub(visible - 1));
+    first..first + visible
+}
+
 /// The classic panel for the menu as it stands.
 fn show_classic(s: &State) {
     let page = s.menu.page;
@@ -1725,12 +1735,22 @@ fn show_classic(s: &State) {
         ],
     ));
     rows.push(rule());
-    for slot in 0..VISIBLE {
-        let Some(&o) = list.get(top + slot) else {
+    let special_row = list.get(at).copied().filter(|&o| special(o));
+    let selected = list.get(at).filter(|&&o| !special(o)).map(|&o| &s.opts[o]);
+    let mut about = match (selected, special_row) {
+        (Some(o), _) => wrap(setting_about(o.def), (COLUMNS - 2) as usize),
+        (None, Some(STYLE_ROW)) => wrap(larp_core::i18n::text("look.menu_style.about"), (COLUMNS - 2) as usize),
+        (None, Some(EXPORT_ROW)) => wrap(&larp_core::i18n::format("look.share.export.about", &[&share::FILE_NAME]), (COLUMNS - 2) as usize),
+        (None, Some(RECOMMEND_ROW)) => wrap(larp_core::i18n::text("recommend.row.about"), (COLUMNS - 2) as usize),
+        (None, Some(_)) => wrap(larp_core::i18n::text("look.share.import.about"), (COLUMNS - 2) as usize),
+        (None, None) => Vec::new(),
+    };
+    for index in option_window(top, at, &mut about) {
+        let Some(&o) = list.get(index) else {
             rows.push(row(Band::Plain, Vec::new()));
             continue;
         };
-        let selected = top + slot == at;
+        let selected = index == at;
         if special(o) {
             let tone = if selected { Tone::Heading } else { Tone::Text };
             let (label, value, when) = match o {
@@ -1787,18 +1807,7 @@ fn show_classic(s: &State) {
         ));
     }
     rows.push(rule());
-    let special_row = list.get(at).copied().filter(|&o| special(o));
-    let selected = list.get(at).filter(|&&o| !special(o)).map(|&o| &s.opts[o]);
-    let mut about = match (selected, special_row) {
-        (Some(o), _) => wrap(setting_about(o.def), (COLUMNS - 2) as usize),
-        (None, Some(STYLE_ROW)) => wrap(larp_core::i18n::text("look.menu_style.about"), (COLUMNS - 2) as usize),
-        (None, Some(EXPORT_ROW)) => wrap(&larp_core::i18n::format("look.share.export.about", &[&share::FILE_NAME]), (COLUMNS - 2) as usize),
-        (None, Some(RECOMMEND_ROW)) => wrap(larp_core::i18n::text("recommend.row.about"), (COLUMNS - 2) as usize),
-        (None, Some(_)) => wrap(larp_core::i18n::text("look.share.import.about"), (COLUMNS - 2) as usize),
-        (None, None) => Vec::new(),
-    };
-    about.resize(ABOUT_ROWS, String::new());
-    for line in about.into_iter().take(ABOUT_ROWS) {
+    for line in about {
         rows.push(row(Band::Plain, vec![span(1, line, Tone::Text)]));
     }
     let (effect, effect_tone, state_line) = match selected {
@@ -1850,8 +1859,29 @@ fn show_classic(s: &State) {
 }
 
 #[cfg(test)]
-mod page_name_tests {
-    use super::PAGE_NAMES;
+mod classic_page_tests {
+    use super::*;
+
+    #[test]
+    fn classic_help_keeps_every_line_and_the_selected_option() {
+        let mut longest = 0;
+        for (tag, _) in larp_core::i18n::languages() {
+            for def in larp_game::settings::SETTINGS {
+                let key = format!("setting.{}.about", def.key);
+                let text = larp_core::i18n::lookup_for(tag, &key).unwrap_or(def.about);
+                let lines = wrap(text, (COLUMNS - 2) as usize);
+                longest = longest.max(lines.len());
+                for at in [4, 4 + VISIBLE - 1] {
+                    let mut shown = lines.clone();
+                    let window = option_window(4, at, &mut shown);
+                    assert!(shown.starts_with(&lines), "{tag} {key} needs {} lines", lines.len());
+                    assert!(window.contains(&at), "{tag} {key} hides the selection");
+                    assert_eq!(window.len() + shown.len(), VISIBLE + ABOUT_ROWS);
+                }
+            }
+        }
+        assert!(longest > ABOUT_ROWS);
+    }
 
     #[test]
     fn every_tab_name_is_a_message_the_locales_have() {

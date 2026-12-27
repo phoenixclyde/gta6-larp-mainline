@@ -62,8 +62,11 @@
 
 use std::hash::{Hash, Hasher};
 
+mod closing_count;
 #[path = "d2.rs"]
 mod d2;
+mod count_test;
+mod even_meetings;
 mod guarded_facts;
 mod meetings;
 mod road;
@@ -1206,6 +1209,10 @@ impl Module {
                         tree = None;
                     }
                     changed |= simplified;
+                    // The next round's `prune` takes the branch away.
+                    if passes & FACTS != 0 && crate::emit::lower::folds_count_test_here() {
+                        changed |= self.fold_count_test();
+                    }
                 } else if changed {
                     dead_clean = false;
                 }

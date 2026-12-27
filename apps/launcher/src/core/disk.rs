@@ -7,7 +7,7 @@
 //! - `pipelines\blobs-windows-v1-<card>-<driver>-<mode>` of a driver that is not
 //!   installed, when the same card has a folder for one that is.
 //! - `pipelines\blobs` and `pipelines\blobs-pix` on Windows, from before each driver had
-//!   a folder, when there is one for a driver that is installed.
+//!   a folder, only in the usual cache and with a folder for an installed driver.
 //! - What a clearing that was cut short had already moved aside.
 //!
 //! The rest of the cache stays: a compiled shader does not say which version made it. On
@@ -103,10 +103,12 @@ pub struct Line {
 }
 
 /// What [`clear`] would delete.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Leftovers {
     pub folders: usize,
     pub bytes: u64,
+    /// Resolved paths in name order, so confirmation stays with this count.
+    pub paths: Vec<PathBuf>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -169,8 +171,13 @@ impl Folders {
             leftovers: Leftovers {
                 folders: found.len(),
                 bytes: found.iter().map(|dir| size_of(dir).bytes).sum(),
+                paths: found,
             },
         }
+    }
+
+    fn usual_pipelines(&self) -> bool {
+        self.shaders.pipelines == self.cache.join("pipelines")
     }
 
     /// The folders nothing here uses. None when the cache is reached through a link: the
@@ -181,8 +188,11 @@ impl Folders {
         if !own_folder(pipelines) || !pipelines.parent().is_none_or(own_folder) {
             return Vec::new();
         }
+        let Ok(root) = fs::canonicalize(pipelines) else {
+            return Vec::new();
+        };
         // The type is that of the entry itself: a link to a folder is not one.
-        let mut names: Vec<String> = fs::read_dir(pipelines)
+        let mut names: Vec<String> = fs::read_dir(&root)
             .into_iter()
             .flatten()
             .flatten()
@@ -190,9 +200,11 @@ impl Folders {
             .filter_map(|e| e.file_name().into_string().ok())
             .collect();
         names.sort();
+        let usual = self.usual_pipelines();
         left_over(&names, self.os, &self.drivers)
             .into_iter()
-            .map(|name| pipelines.join(name))
+            .filter(|name| usual || name.starts_with(DRIVER_FOLDER))
+            .map(|name| root.join(name))
             .collect()
     }
 }
@@ -235,16 +247,20 @@ fn left_over<'a>(names: &'a [String], os: Os, drivers: &[String]) -> Vec<&'a str
         .collect()
 }
 
-/// Deletes what is left over and returns how much that was. Looked up anew, as a count
-/// can be old. `free` is asked before each folder: an error from it (the game was
-/// started) stops there. Each folder is first moved aside in one step, which Windows
-/// refuses while a file in it is open, so none is ever half there under its own name.
+/// Deletes what was confirmed. None means the count changed and must be shown again.
+/// `free` is asked before each folder: an error from it (the game was
+/// started) stops there. In the usual cache each folder is first moved aside in one step,
+/// which Windows refuses while a file in it is open, so none is ever half there under its
+/// own name. In a folder of the player's choice nothing says whose a folder with another
+/// name is: there it keeps its name, and whatever stops the clearing, the next one finds
+/// the rest.
 pub fn clear(
     folders: &Folders,
+    approved: &Leftovers,
     free: &dyn Fn() -> Result<(), String>,
     progress: &dyn Fn(u64, u64),
     cancel: &AtomicBool,
-) -> Result<u64, String> {
+) -> Result<Option<u64>, String> {
     free()?;
     let _held = Held::of(&folders.shaders)?;
     let found: Vec<(PathBuf, u64)> = folders
@@ -256,14 +272,27 @@ pub fn clear(
         })
         .collect();
     let total: u64 = found.iter().map(|f| f.1).sum();
-    let aside = folders.shaders.pipelines.join(ASIDE);
+    if found.len() != approved.folders
+        || total != approved.bytes
+        || found.iter().map(|(dir, _)| dir).ne(&approved.paths)
+    {
+        return Ok(None);
+    }
+    let Some(root) = found.first().and_then(|(dir, _)| dir.parent()) else {
+        return Ok(Some(0));
+    };
+    let usual = folders.usual_pipelines();
+    let aside = root.join(ASIDE);
+    if usual && !approved.paths.contains(&aside) {
+        fs::create_dir(&aside).map_err(|e| format!("Could not clear {}: {e}", root.display()))?;
+    }
     let mut done = 0;
     let result = (|| -> Result<u64, String> {
         for (dir, bytes) in found {
             free()?;
             let error = |e: io::Error| format!("Could not clear {}: {e}", dir.display());
-            let gone = if dir == aside {
-                aside.clone()
+            let gone = if !usual || dir == aside {
+                dir.clone()
             } else {
                 fs::create_dir_all(&aside).map_err(error)?;
                 let to = (0..).map(|n: u32| aside.join(n.to_string())).find(|to| fs::symlink_metadata(to).is_err());
@@ -291,9 +320,11 @@ pub fn clear(
         }
         Ok(done)
     })();
-    // Only when it is empty.
-    let _ = fs::remove_dir(&aside);
-    result
+    if usual {
+        // Only when it is empty.
+        let _ = fs::remove_dir(&aside);
+    }
+    result.map(Some)
 }
 
 #[cfg(test)]
@@ -327,6 +358,16 @@ mod tests {
             own: AppDirs { root: root.join("own") },
             drivers: vec!["32.0.15.7270".into()],
         }
+    }
+
+    fn clear(
+        folders: &Folders,
+        free: &dyn Fn() -> Result<(), String>,
+        progress: &dyn Fn(u64, u64),
+        cancel: &AtomicBool,
+    ) -> Result<u64, String> {
+        super::clear(folders, &folders.count().leftovers, free, progress, cancel)
+            .map(|result| result.expect("just counted"))
     }
 
     /// A cache with folders of two drivers, an old one without a driver, and saves beside it.
@@ -397,6 +438,86 @@ mod tests {
     }
 
     #[test]
+    fn custom_pipelines_only_lose_obsolete_driver_folders() {
+        let dir = temp_dir("disk-custom");
+        let mut f = folders(&dir);
+        let p = dir.join("shared");
+        f.shaders.pipelines = p.clone();
+        for name in ["blobs", "blobs-pix", ASIDE] {
+            put(&p.join(name).join("mine"), 5);
+        }
+        let old = p.join(folder(CARD, OLD, "plain"));
+        put(&old.join("entry"), 10);
+        put(&p.join(folder(CARD, NEW, "plain")).join("entry"), 20);
+        let count = f.count().leftovers;
+        let cleared = clear(&f, &|| Ok(()), &|_, _| {}, &AtomicBool::new(false));
+        assert_eq!((count.folders, count.bytes, cleared), (1, 10, Ok(10)));
+        assert!(!old.exists());
+        for name in ["blobs", "blobs-pix", ASIDE] {
+            assert!(p.join(name).join("mine").is_file(), "{name}");
+        }
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn cancelled_custom_cleanup_can_resume_without_claiming_unrelated_folders() {
+        let dir = temp_dir("disk-custom-cancel");
+        let mut f = folders(&dir);
+        let p = dir.join("shared");
+        f.shaders.pipelines = p.clone();
+        let old = p.join(folder(CARD, OLD, "plain"));
+        put(&old.join("00/entry"), 5);
+        put(&old.join("01/entry"), 5);
+        put(&p.join(folder(CARD, NEW, "plain")).join("entry"), 20);
+        put(&p.join(ASIDE).join("mine"), 7);
+        let cancel = AtomicBool::new(false);
+        let stop = |_, _| cancel.store(true, Ordering::Relaxed);
+        assert_eq!(clear(&f, &|| Ok(()), &stop, &cancel), Err(CANCELLED.into()));
+        assert_eq!(f.count().leftovers.bytes, 5);
+        assert_eq!(clear(&f, &|| Ok(()), &|_, _| {}, &AtomicBool::new(false)), Ok(5));
+        assert!(p.join(ASIDE).join("mine").is_file());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_custom_cleanup_that_meets_an_open_file_can_resume() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let dir = temp_dir("disk-custom-open");
+        let mut f = folders(&dir);
+        let p = dir.join("shared");
+        f.shaders.pipelines = p.clone();
+        let old = p.join(folder(CARD, OLD, "plain"));
+        for part in ["00", "01", "02"] {
+            put(&old.join(part).join("entry"), 5);
+        }
+        put(&p.join(folder(CARD, NEW, "plain")).join("entry"), 20);
+        // Empty and somebody else's.
+        fs::create_dir_all(p.join(ASIDE)).unwrap();
+        // Another program opens a file once the first subfolder is gone.
+        let open = Cell::new(None);
+        let lock = |_, _| {
+            let entry = || ["00", "01", "02"].map(|part| old.join(part).join("entry")).into_iter().find(|e| e.is_file());
+            let alone = |e| fs::OpenOptions::new().read(true).share_mode(0).open(e).unwrap();
+            open.set(open.take().or_else(|| entry().map(alone)));
+        };
+        let failed = clear(&f, &|| Ok(()), &lock, &AtomicBool::new(false));
+        assert!(failed.is_err_and(|e| e.contains("Could not clear")));
+        let left = f.count().leftovers;
+        assert!(left.folders == 1 && left.bytes >= 5, "{left:?}");
+        // The file is still open.
+        assert!(clear(&f, &|| Ok(()), &|_, _| {}, &AtomicBool::new(false)).is_err());
+        drop(open.take());
+        let left = f.count().leftovers;
+        assert!(left.folders == 1 && left.bytes >= 5, "{left:?}");
+        assert_eq!(clear(&f, &|| Ok(()), &|_, _| {}, &AtomicBool::new(false)), Ok(left.bytes));
+        assert!(!old.exists() && p.join(ASIDE).is_dir());
+        let folders = fs::read_dir(&p).unwrap().flatten().filter(|e| e.path().is_dir());
+        assert_eq!(folders.count(), 2, "nothing is left beside the others");
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn each_folder_is_counted_once() {
         let dir = temp_dir("disk-count");
         let usage = seed(&dir).count();
@@ -413,7 +534,7 @@ mod tests {
             ]
         );
         assert!(usage.lines.iter().all(|l| !l.size.at_least));
-        assert_eq!(usage.leftovers, Leftovers { folders: 2, bytes: 5230 });
+        assert_eq!((usage.leftovers.folders, usage.leftovers.bytes), (2, 5230));
         fs::remove_dir_all(dir).unwrap();
     }
 
@@ -462,7 +583,8 @@ mod tests {
             if asked.get() < 3 { Ok(()) } else { runs() }
         };
         assert!(clear(&f, &later, &|_, _| {}, &AtomicBool::new(false)).is_err());
-        assert_eq!(f.count().leftovers, Leftovers { folders: 1, bytes: 230 });
+        let left = f.count().leftovers;
+        assert_eq!((left.folders, left.bytes), (1, 230));
         fs::remove_dir_all(dir).unwrap();
     }
 

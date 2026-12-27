@@ -3749,6 +3749,8 @@ fn progress() {
         let mut empty_since: Option<Instant> = None;
         let mut batch_clock = BatchClock::new(Instant::now());
         let mut shown = None;
+        let mut time_left = crate::timeleft::TimeLeft::default();
+        let mut refill_left = crate::timeleft::TimeLeft::default();
         let started = Instant::now();
         let mut warm_at: Option<Instant> = None;
         let mut last_commit_sample = Instant::now();
@@ -3923,17 +3925,23 @@ fn progress() {
                     batch_from = finished;
                     batch_shaders_from = FINISHED_SHADERS.load(Ordering::Relaxed);
                     previous = totals;
+                    time_left = Default::default();
                     // Nothing waits for those created for the driver, but at
                     // the menu the player can choose to.
                     if let Some((made, of)) = super::refill::shown() {
                         let counts = CacheCounts { loaded: made, ..CacheCounts::default() };
                         let filled = progress_filled(made, of, 0, 0, 0, true);
-                        if of >= SHOWN_FROM && shown != Some((made, of, counts, filled)) {
-                            shown = Some((made, of, counts, filled));
-                            crate::overlay::show_at_top(progress_panel(made, of, counts, filled));
+                        let queue = crate::timeleft::Queue { made, of, shaders_made: 0, shaders_of: 0 };
+                        let left = refill_left.update(Instant::now(), queue, 0);
+                        if of >= SHOWN_FROM && shown != Some((made, of, counts, filled, left)) {
+                            shown = Some((made, of, counts, filled, left));
+                            crate::overlay::show_at_top(progress_panel(made, of, counts, filled, left));
                         }
-                    } else if shown.take().is_some() {
-                        crate::overlay::hide_top();
+                    } else {
+                        refill_left = Default::default();
+                        if shown.take().is_some() {
+                            crate::overlay::hide_top();
+                        }
                     }
                     continue;
                 }
@@ -3942,9 +3950,17 @@ fn progress() {
             }
             let weight = progress_shader_weight(MAKE_TIMES.read().shader_weight());
             let filled = progress_filled(made, of, shaders_made, shaders_of, weight, loading_cache);
-            if (hold || of >= SHOWN_FROM) && shown != Some((made, of, counts, filled)) {
-                shown = Some((made, of, counts, filled));
-                crate::overlay::show_at_top(progress_panel(made, of, counts, filled));
+            // Until the whole list is queued nobody knows how much there is to do.
+            let left = if hold && !listed {
+                time_left = Default::default();
+                None
+            } else {
+                let queue = crate::timeleft::Queue { made, of, shaders_made, shaders_of };
+                time_left.update(Instant::now(), queue, if loading_cache { 0 } else { weight })
+            };
+            if (hold || of >= SHOWN_FROM) && shown != Some((made, of, counts, filled, left)) {
+                shown = Some((made, of, counts, filled, left));
+                crate::overlay::show_at_top(progress_panel(made, of, counts, filled, left));
             }
         }
     });
@@ -4101,9 +4117,16 @@ impl CacheCounts {
     }
 }
 
-/// The progress panel: the count, the cache outcomes and a bar filled by
+/// The progress panel: the count, the cache outcomes, how much of the work is
+/// done with the time `left` if it is known, and a bar filled by
 /// [`progress_filled`].
-fn progress_panel(made: u64, of: u64, counts: CacheCounts, filled: u16) -> crate::overlay::Panel {
+fn progress_panel(
+    made: u64,
+    of: u64,
+    counts: CacheCounts,
+    filled: u16,
+    left: Option<crate::timeleft::Left>,
+) -> crate::overlay::Panel {
     use crate::overlay::{Band, Panel, Row, Span, Tone};
     use larp_core::i18n::{display_width, text};
     let title = text("overlay.preparing_pipelines");
@@ -4115,9 +4138,19 @@ fn progress_panel(made: u64, of: u64, counts: CacheCounts, filled: u16) -> crate
         text("overlay.pipelines_new"), counts.new,
     );
     let count_w = display_width(&count) as u16;
+    // The bar's own share; the count beside the title is of pipelines, which
+    // do not all take the same time.
+    let percent = format!("{}%", u32::from(filled) * 100 / u32::from(u16::MAX));
+    let mut work = vec![Span { column: 0, text: percent, tone: Tone::Value }];
+    let left = left.map(|left| left.text());
+    let left_w = left.as_ref().map_or(0, |text| display_width(text) as u16);
     let columns = 40
+        .max("100%".len() as u16 + 2 + left_w)
         .max(display_width(&detail) as u16)
         .max(display_width(title) as u16 + 2 + count_w);
+    if let Some(text) = left {
+        work.push(Span { column: columns - left_w, text, tone: Tone::Text });
+    }
     Panel {
         columns,
         rows: vec![
@@ -4132,6 +4165,7 @@ fn progress_panel(made: u64, of: u64, counts: CacheCounts, filled: u16) -> crate
                 band: Band::Plain,
                 spans: vec![Span { column: 0, text: detail, tone: Tone::Text }],
             },
+            Row { band: Band::Plain, spans: work },
             Row { band: Band::Meter { parts: vec![(filled, [120, 170, 255])], mark: None, thick: 4 }, spans: Vec::new() },
         ],
     }
@@ -5893,8 +5927,9 @@ fn say_drained() {
 /// `LARP_AMD_GLASS_PREPASS=1`; `0` skips it on any card.
 const AMD_GLASS_PREPASS: &str = "cad3ecfdcdcf2a7d";
 
-/// Parses `LARP_LEAVE_OUT` hashes (with an optional `0x` prefix) and invalid entries.
-fn parse_leave_out(value: Option<&str>) -> (Vec<String>, Vec<String>) {
+/// The program hashes of a comma-separated list (`LARP_LEAVE_OUT`, `LARP_MESH_FENCE`), with an
+/// optional `0x` prefix, and its invalid entries.
+pub(crate) fn parse_program_hashes(value: Option<&str>) -> (Vec<String>, Vec<String>) {
     let mut hashes = Vec::new();
     let mut invalid = Vec::new();
     for raw in value.unwrap_or_default().split(',') {
@@ -5923,7 +5958,7 @@ fn leave_out() -> &'static [String] {
     static HASHES: OnceLock<Vec<String>> = OnceLock::new();
     HASHES.get_or_init(|| {
         let value = std::env::var("LARP_LEAVE_OUT").ok();
-        let (hashes, invalid) = parse_leave_out(value.as_deref());
+        let (hashes, invalid) = parse_program_hashes(value.as_deref());
         if !invalid.is_empty() {
             tracing::warn!(
                 invalid = ?invalid,
@@ -6735,6 +6770,9 @@ pub(crate) mod testing {
 
 #[cfg(all(test, feature = "diagnostics"))]
 mod window_visibility_test;
+
+#[cfg(test)]
+mod unbuilt_structures_test;
 
 #[cfg(test)]
 mod tests {
@@ -7813,7 +7851,7 @@ mod tests {
             CacheCounts { loaded: 100, skipped: 1900, new: 58000 },
         ] {
             let filled = progress_filled(51000, 82000, 0, 0, NVIDIA_REFERENCE_WEIGHT, false);
-            let panel = progress_panel(51000, 82000, counts, filled);
+            let panel = progress_panel(51000, 82000, counts, filled, None);
             assert_eq!(panel.rows[0].spans[0].text, text("overlay.preparing_pipelines"));
             assert_eq!(panel.rows[0].spans[1].text, "51000 / 82000");
             let detail = &panel.rows[1].spans[0].text;
@@ -7825,6 +7863,27 @@ mod tests {
         assert_eq!(warm.since(warm), CacheCounts::default());
         let next = CacheCounts { new: 3, ..warm };
         assert_eq!(next.since(warm), CacheCounts { new: 3, ..Default::default() });
+    }
+
+    #[test]
+    fn progress_says_the_share_of_the_bar_and_the_time_left_once_known() {
+        use crate::timeleft::Left;
+        use larp_core::i18n::display_width;
+        let row = |filled, left| {
+            let panel = progress_panel(10, 100, CacheCounts::default(), filled, left);
+            (panel.columns, panel.rows[2].spans.clone())
+        };
+        for (filled, percent) in [(0, "0%"), (u16::MAX / 2, "49%"), (u16::MAX - 1, "99%"), (u16::MAX, "100%")] {
+            let (_, spans) = row(filled, None);
+            assert_eq!(spans.len(), 1, "no time while it is not known");
+            assert_eq!(spans[0].text, percent);
+        }
+        for left in [Left::UnderAMinute, Left::Minutes(4)] {
+            let (columns, spans) = row(u16::MAX, Some(left));
+            assert_eq!(spans[1].text, left.text());
+            assert_eq!(usize::from(spans[1].column) + display_width(&spans[1].text), usize::from(columns));
+            assert!(spans[1].column >= 6, "clear of the share");
+        }
     }
 
     #[test]
@@ -12040,11 +12099,11 @@ mod guard_and_glass_tests {
 
 #[cfg(test)]
 mod leave_out_tests {
-    use super::parse_leave_out;
+    use super::parse_program_hashes;
 
     #[test]
     fn parses_prefixed_and_unprefixed_hashes_case_insensitively() {
-        let (hashes, invalid) = parse_leave_out(Some(
+        let (hashes, invalid) = parse_program_hashes(Some(
             " 0xC10E7D95D8266D2A, 0X43FC2AF1F70920F1, c10e7d95d8266d2a, ",
         ));
         assert_eq!(hashes, [
@@ -12056,10 +12115,10 @@ mod leave_out_tests {
 
     #[test]
     fn reports_non_hash_tokens_and_ignores_empty_entries() {
-        let (hashes, invalid) = parse_leave_out(Some(" , all,not-a-hash,0x,1234, "));
+        let (hashes, invalid) = parse_program_hashes(Some(" , all,not-a-hash,0x,1234, "));
         assert!(hashes.is_empty());
         assert_eq!(invalid, ["all", "not-a-hash", "0x", "1234"]);
-        assert_eq!(parse_leave_out(None), (Vec::new(), Vec::new()));
-        assert_eq!(parse_leave_out(Some(" , ")), (Vec::new(), Vec::new()));
+        assert_eq!(parse_program_hashes(None), (Vec::new(), Vec::new()));
+        assert_eq!(parse_program_hashes(Some(" , ")), (Vec::new(), Vec::new()));
     }
 }

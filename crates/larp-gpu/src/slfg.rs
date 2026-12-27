@@ -357,10 +357,24 @@ impl<T: Clone> HudlessState<T> {
         if self.ring.is_empty() { 0 } else { self.format as u32 }
     }
 
+    /// Takes slot `idx` for the present about to be made. One taken before in
+    /// it (a frame drawn from the title's own picture, for which
+    /// [`draw_stand_in`] then stands in) was drawn into as well, so it waits for
+    /// the same signal as this one ([`HudlessState::finish_signal`]).
     fn claim_slot(&mut self, idx: usize) -> T {
         self.next = (idx + 1) % self.ring.len();
+        self.hold_pending_slot();
         self.pending_slot = Some(idx);
         self.ring[idx].texture.clone()
+    }
+
+    /// The slot drawn into and not signalled yet, if any, is busy until the next
+    /// signal that succeeds.
+    fn hold_pending_slot(&mut self) {
+        if let Some(slot) = self.pending_slot.take().and_then(|i| self.ring.get_mut(i)) {
+            slot.busy_until = QUARANTINED;
+            slot.present_busy_until = QUARANTINED;
+        }
     }
 
     /// Moves all ring slots into `retired` when no draw/signal is in flight so
@@ -626,13 +640,13 @@ fn acquire_ring_texture(
                 if held.device_removed {
                     (None, created)
                 } else if held.size != size || held.format != format.0 || held.ring.is_empty() {
+                    held.hold_pending_slot();
                     let old: Vec<_> = held
                         .ring
                         .drain(..)
                         .map(|s| (s.texture, s.busy_until, s.present_busy_until))
                         .collect();
                     held.retired.extend(old);
-                    held.pending_slot = None;
                     held.generation = held.generation.saturating_add(1);
                     for t in created {
                         held.ring.push(RingSlot {
@@ -1069,6 +1083,33 @@ fn hudless_ring_grows_or_skips_until_both_fences_complete() {
         select_or_grow_slot(&quarantined, 0, 9, None, 3),
         SlotAction::Unavailable
     );
+}
+
+#[cfg(test)]
+#[test]
+fn both_textures_drawn_for_one_present_outlive_it() {
+    use std::sync::Arc;
+
+    let texture = |n: u32| RingSlot { texture: Arc::new(n), busy_until: 0, present_busy_until: 0 };
+    let mut state: HudlessState<Arc<u32>> = HudlessState::new();
+    state.ring = (0..3).map(texture).collect();
+    // The frame from the title's own picture, then the one that stands in for it.
+    let first = Arc::downgrade(&state.claim_slot(0));
+    let second = Arc::downgrade(&state.claim_slot(1));
+    assert!(slot_is_busy(state.ring[0].busy_until, state.ring[0].present_busy_until, 100, Some(100)));
+    let (generation, idx, val) = state.prepare_signal_state(0).unwrap();
+    assert_eq!((idx, val), (Some(1), 1));
+    state.finish_signal(generation, idx, val, 7, true);
+    let busy: Vec<_> = state.ring.iter().map(|s| (s.busy_until, s.present_busy_until)).collect();
+    assert_eq!(busy, [(1, 7), (1, 7), (0, 0)]);
+    // Frame generation goes off while the card still draws that frame.
+    assert!(state.retire_idle_ring().is_some());
+    for (completed, present) in [(0, 0), (1, 6), (0, 7)] {
+        drop(state.age_retired_at(completed, Some(present)));
+        assert!(first.upgrade().is_some() && second.upgrade().is_some(), "{completed} {present}");
+    }
+    drop(state.age_retired_at(1, Some(7)));
+    assert!(first.upgrade().is_none() && second.upgrade().is_none());
 }
 
 #[cfg(test)]
@@ -2590,6 +2631,7 @@ pub(crate) fn swap_chain_factory(factory: &IDXGIFactory2) -> Option<(IDXGIFactor
 }
 
 pub(crate) fn swap_chain_made(proxied: bool, error: Option<&windows::core::Error>) {
+    reset_input_off_trim();
     SWAP_CHAIN_PROXIED.store(proxied, Release);
     // Release: pairs with the Acquire load in `own_present`. Made through
     // `swap_chain_factory`, which hands out the present queue's proxy
@@ -2609,6 +2651,7 @@ pub(crate) fn swap_chain_made(proxied: bool, error: Option<&windows::core::Error
 /// The swap chain was let go: nothing presents on the present queue until
 /// [`swap_chain_made`] says so of the next one.
 pub(crate) fn swap_chain_retired() {
+    reset_input_off_trim();
     if ui_idle_trim_on() {
         if let Some(state) = STATE.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
             state.ui_idle_run = 0;
@@ -2831,6 +2874,7 @@ struct State {
     last_rejected: Option<(bool, u32, bool, i32)>,
     /// Confirmed consecutive presents without a UI output in the Copy route.
     ui_idle_run: u32,
+    input_off_trim: InputOffTrim,
     /// The input copies tagged last: kept until a later present.
     kept: std::collections::VecDeque<Box<dyn std::any::Any + Send>>,
     /// Render, motion-vector and output sizes of the last usable present.
@@ -3612,6 +3656,103 @@ fn shown_per_frame_from(is_live: bool, fg_per: &AtomicU32) -> u32 {
     if is_live { fg_per.load(Relaxed).max(1) } else { 1 }
 }
 
+/// Five seconds of observed explicit Streamline off before the first
+/// input-copy retirement; subsequent attempts at most once a second.
+/// Missing presents, failures and re-enable restart the idle interval.
+#[derive(Default)]
+struct InputOffTrim {
+    since: Option<u64>,
+    last_seen: Option<u64>,
+    last_trim: Option<u64>,
+    off_signal: u64,
+}
+
+impl InputOffTrim {
+    fn due(&mut self, now: u64, qualifying: bool, signalled: u64) -> Option<u64> {
+        if !qualifying || signalled == 0 {
+            *self = Self::default();
+            return None;
+        }
+        if self.last_seen.and_then(|last| now.checked_sub(last)).is_none_or(|gap| gap >= 2_000) {
+            *self = Self::default();
+        }
+        self.last_seen = Some(now);
+        let since = *self.since.get_or_insert(now);
+        if self.off_signal == 0 {
+            self.off_signal = signalled;
+        }
+        if now.saturating_sub(since) < 5_000
+            || self.last_trim.is_some_and(|last| now.saturating_sub(last) < 1_000)
+        {
+            return None;
+        }
+        self.last_trim = Some(now);
+        Some(self.off_signal)
+    }
+}
+
+fn input_off_qualifies(wanted: u32, accepted_off: bool, presented: bool, signals_ok: bool,
+    live: bool, own_present: bool, signalled: u64) -> bool
+{
+    wanted == 0 && accepted_off && presented && signals_ok && live && own_present && signalled != 0
+}
+
+fn detach_idle_input_holds<T>(
+    idle: &mut InputOffTrim,
+    kept: &mut std::collections::VecDeque<T>,
+    now: u64,
+    qualifying: bool,
+    signalled: u64,
+) -> Option<(u64, std::collections::VecDeque<T>)> {
+    idle.due(now, qualifying, signalled).map(|off_signal| (off_signal, std::mem::take(kept)))
+}
+
+#[cfg(test)]
+#[test]
+fn explicit_off_requires_successful_observations_before_retiring_tag_holds() {
+    let mut idle = InputOffTrim::default();
+    let mut kept = std::collections::VecDeque::from([1, 2]);
+    for now in (0..5_000).step_by(1_000) {
+        assert!(detach_idle_input_holds(&mut idle, &mut kept, now, true, now + 1).is_none());
+    }
+    // A failed signal breaks the idle run; the old holds are still there.
+    assert!(detach_idle_input_holds(&mut idle, &mut kept, 5_000, false, 0).is_none());
+    assert_eq!(kept.len(), 2);
+    for now in (6_000..11_000).step_by(1_000) {
+        assert!(detach_idle_input_holds(&mut idle, &mut kept, now, true, now + 1).is_none());
+    }
+    let (first_off, old) = detach_idle_input_holds(&mut idle, &mut kept, 11_000, true, 11_001).unwrap();
+    assert_eq!(first_off, 6_001);
+    assert_eq!(old, std::collections::VecDeque::from([1, 2]));
+    assert!(kept.is_empty());
+    assert!(idle.due(11_999, true, 12_000).is_none());
+    // Re-enable (or an unsuccessful present/unknown signal) starts anew.
+    assert!(idle.due(12_000, false, 0).is_none());
+    assert!(idle.due(12_001, true, 12_002).is_none());
+    assert!(idle.due(17_001, true, 17_002).is_none(), "gap in observed off presents");
+    assert!(!input_off_qualifies(1, true, true, true, true, true, 9));
+    assert!(!input_off_qualifies(0, false, true, true, true, true, 9));
+    assert!(!input_off_qualifies(0, true, false, true, true, true, 9));
+    assert!(!input_off_qualifies(0, true, true, false, true, true, 9));
+    assert!(!input_off_qualifies(0, true, true, true, false, true, 9));
+    assert!(!input_off_qualifies(0, true, true, true, true, false, 9));
+    assert!(!input_off_qualifies(0, true, true, true, true, true, 0));
+}
+
+fn input_off_trim_on() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| larp_core::switch::asked("LARP_SL_INPUT_IDLE_TRIM").unwrap_or(false))
+}
+
+/// A skipped present is not an observed successful off present.
+pub(crate) fn reset_input_off_trim() {
+    if input_off_trim_on() {
+        if let Some(state) = STATE.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
+            state.input_off_trim = InputOffTrim::default();
+        }
+    }
+}
+
 fn ui_idle_trim_on() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| larp_core::switch::asked("LARP_SL_UI_IDLE_SPARES").unwrap_or(false))
@@ -3683,6 +3824,30 @@ pub(crate) fn after_present(host: &crate::host::Host, own_present: bool, signall
         if index == 0 { hudless_signalled = ok; }
     }
     stamp_present(signalled);
+    if input_off_trim_on() {
+        let kept = {
+            let mut held = STATE.lock().unwrap_or_else(|e| e.into_inner());
+            held.as_mut().and_then(|state| {
+                let accepted_off = !state.on && state.generated == 0 && state.last_rejected.is_none()
+                    && !state.restart_pending && crate::dlssfg::generated_each() == 0;
+                let qualifies = input_off_qualifies(crate::dlssfg::asked_count(), accepted_off,
+                    presented, signals_ok, live(), own_present, signalled);
+                detach_idle_input_holds(&mut state.input_off_trim, &mut state.kept,
+                    crate::host::now_ms(), qualifies, signalled)
+            })
+        };
+        if let Some((off_signal, kept)) = kept {
+            // The dedicated presenting queue waits for graphics and compute,
+            // then Present, then this signal. Streamline's D3D12 queue mode
+            // holds that queue until FG work is done. Reuse the same
+            // fence-plus-host-retire path as retire_kept, using the *new*
+            // successful signal (not a possibly older signal after failure).
+            for object in kept {
+                retire_after_present(signalled, object);
+            }
+            crate::dlssfg::trim_idle_streamline_inputs(off_signal);
+        }
+    }
     if ui_idle_trim_on() {
         let trim = {
             let mut held = STATE.lock().unwrap_or_else(|e| e.into_inner());
@@ -3793,7 +3958,13 @@ fn resizing_with(
     quiet: &AtomicU32,
     set_options: impl FnOnce(&abi::DlssgOptions) -> Option<i32>,
 ) -> bool {
-    let Some(s) = state.filter(|s| s.on) else { return true };
+    let Some(s) = state else { return true };
+    // A replacement or retry is not one continuous interval of successful
+    // off presents, even if the vendor is already disabled.
+    s.input_off_trim = InputOffTrim::default();
+    if !s.on {
+        return true;
+    }
     if !live {
         once!(warn, "Streamline: frame generation is still on but Streamline is unavailable, retrying the swap chain change at the next present (said once)");
         return false;
@@ -3974,6 +4145,26 @@ pub(super) mod tests {
         assert_eq!(enables, [1, 4]);
         assert!(!enabled_without_dispatch);
         assert_eq!(history_after_skip, None);
+    }
+
+    #[test]
+    fn resize_restarts_input_off_interval_even_when_already_disabled_or_rejected() {
+        let fg_per = AtomicU32::new(1);
+        let quiet = AtomicU32::new(0);
+        for was_on in [false, true] {
+            let mut s = State::default();
+            for now in (0..5_000).step_by(1_000) {
+                assert!(s.input_off_trim.due(now, true, now + 1).is_none());
+            }
+            assert_eq!(s.input_off_trim.due(5_000, true, 5_001), Some(1));
+            s.on = was_on;
+            assert_eq!(resizing_with(true, Some(&mut s), &fg_per, &quiet, |_| Some(-1)), !was_on);
+            assert_eq!(s.on, was_on, "rejected resize retains accepted mode");
+            for now in (6_000..11_000).step_by(1_000) {
+                assert!(s.input_off_trim.due(now, true, now + 1).is_none());
+            }
+            assert_eq!(s.input_off_trim.due(11_000, true, 11_001), Some(6_001));
+        }
     }
 
     #[test]

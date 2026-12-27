@@ -35,9 +35,11 @@ Confidence: **high** = 6 or more independent reports or larp's own measurements;
 | Card memory | Console profile | Output size | Upscaler mode | Texture detail | Frame generation | Stream budget | Shader heap (NVIDIA, advice) |
 |---|---|---|---|---|---|---|---|
 | **under 6 GB / 6 GB** (RTX 2060, 3060 laptop) | Series S — *low*, 3 reports + docs | 4K → 1080p | left at default (performance) | 2 levels down — *low* | left off (base rate under 20) | default — *high* | 1024 |
-| **8 GB** (RTX 3060 Ti, 3070, 4060, 5060, RX 6600, 9060 XT 8 GB) | Series S — *high*, 10+ reports; Series X gives 2 to 12 fps | 4K → 1080p — *medium* | balanced — *high*, pinned preset + 6 confirmations + 4 | 1 level down — *high* | left as it is (2 reports of a lower base rate with it) | default — *high* (larp findings) | 1024 — *high*, 5 reports, 2 fixed crashes |
+| **8 GB** (RTX 3060 Ti, 3070, 4060, 5060, RX 6600, 9060 XT 8 GB) | Series S — *high*, 10+ reports; Series X gives 2 to 12 fps | 4K → 1080p — *medium* | balanced — *high*, pinned preset + 6 confirmations + 4 | 1 level down — *high* | left as it is; on an RTX 40, 2x in place of 3x to 6x (each further generated picture takes card memory; DLSS stops at 2x there without an unlocker) | default — *high* (larp findings) | 1024 — *high*, 5 reports, 2 fixed crashes |
 | **10–12 GB** (RTX 3080, 3080 Ti, 3060 12 GB, 4070, RX 6700 XT) | Series S — *medium*, 5 reports (2 run Series X on an RTX 4070) | 1440p on a 16:9 1440p+ display — *high*, 7 reports | quality — *high*, 8 reports | left as it is | 2x on RTX 40/50 and Radeon, if not set — *medium*, 6 reports | default if above half the card or below 2500 MB | 1024 below 11000 MiB reported, else 2048 — *low* |
 | **16 GB and more** (RTX 4070 Ti Super, 4080, 4090, 5070 Ti, 5080, RX 7800 XT, 9070 XT) | left as it is (reports split) | 1440p on a 16:9 1440p+ display (keeps explicit 4K on 4K displays; default still gets 1440p) | quality | left as it is | 2x on RTX 40/50 and Radeon, if not set | default if above half the card or below 3000 MB — *medium*, 3 logs | 2048 — *low*, 2 reports |
+
+On cards with 8 GB or less, the recommendation also sets texture_level_bias to 0 when it is default or negative. The title's default currently resolves to -1.5, which requests finer mips and can cancel the texture_detail reduction. The small-card profile sets it to 0 as well. For 8 GB cards, an already more conservative performance upscaler or two-level texture reduction is left alone rather than raised to balanced or one level down.
 
 Rows that are the same for every class:
 
@@ -46,7 +48,7 @@ Rows that are the same for every class:
 | Frame-rate cap | none | reports split between 30 (3) and 60 (pinned preset, 5) |
 | Motion blur | none | preference; 5 shared configs turn it off |
 | Reflex | none (default on) | disputed |
-| VRAM limit (`card_budget`) | default, if set above the card's memory | v1.3.0 release notes |
+| Card memory limit (`card_budget`) | default, if set above the card's memory | v1.3.0 release notes |
 | Global illumination | high, only if set to *ultra* on an RX 9000 | v1.3.0 release notes (triangle artifacts on cars) — *low*, 1 source |
 | Frame generator | none (the default picks DLSS where the card has it, else FSR) | — |
 | RTX 20 / 30 | no frame generation proposed | no DLSS frame generation of their own; reports of the built-in 2x at a base under 25 are poor |
@@ -61,10 +63,11 @@ Rows that are the same for every class:
 | Output size | 1280x720 |
 | Upscaler mode | performance |
 | Texture detail | 2 levels down |
+| Texture sharpness | 0 |
 | Draw distance | 80% |
 | Cars | about half |
 | Frame generation, Ray Reconstruction | off |
-| Stream budget, VRAM limit | larp's own, sized to the card (one set in F10 or `options.ini` is left out) |
+| Memory for textures, card memory limit | larp's own, sized to the card (one set in F10 or `options.ini` is left out) |
 
 It is off until you switch it on, and it takes effect at the next start. Your own settings are not overwritten: F10 shows these rows as set by the profile, and when you switch it off everything is as you left it. A variable you set yourself, for example `LARP_RESOLUTION`, still goes first.
 

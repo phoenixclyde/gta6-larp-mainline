@@ -192,6 +192,7 @@ mod texlevels;
 pub mod nvheap;
 pub mod tdr;
 mod texture;
+mod timeleft;
 mod titleviews;
 mod twinsides;
 pub mod planes;
