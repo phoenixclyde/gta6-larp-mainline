@@ -154,7 +154,7 @@ pub fn report_crashes() {
 /// handler only copies the exception record and context into a free slot and
 /// wakes the reporter, which calls [`report`] on its own copy.
 mod first_chance_reporter {
-    use super::{CONTEXT, EXCEPTION_POINTERS, report};
+    use super::{CONTEXT, EXCEPTION_POINTERS, GetCurrentThreadStackLimits, report};
     use windows_sys::Win32::System::Diagnostics::Debug::EXCEPTION_RECORD;
     use std::cell::UnsafeCell;
     use std::mem::MaybeUninit;
@@ -170,6 +170,10 @@ mod first_chance_reporter {
         state: AtomicU8,
         record: UnsafeCell<MaybeUninit<EXCEPTION_RECORD>>,
         context: UnsafeCell<MaybeUninit<CONTEXT>>,
+        /// The faulting thread's stack bounds and TLS array pointer
+        /// (`gs:[0x58]`): the reporter runs on another thread, whose own
+        /// bounds and TLS block are not the ones the report is about.
+        thread: UnsafeCell<[usize; 3]>,
     }
 
     // SAFETY: one thread at a time touches a slot's payload: a producer
@@ -182,6 +186,7 @@ mod first_chance_reporter {
             state: AtomicU8::new(FREE),
             record: UnsafeCell::new(MaybeUninit::uninit()),
             context: UnsafeCell::new(MaybeUninit::uninit()),
+            thread: UnsafeCell::new([0; 3]),
         };
     }
 
@@ -222,11 +227,24 @@ mod first_chance_reporter {
             {
                 continue;
             }
+            let mut thread = [0usize; 3];
+            let tls_array: usize;
+            // SAFETY: reads this thread's stack bounds and its TEB; no lock.
+            unsafe {
+                GetCurrentThreadStackLimits(&mut thread[0], &mut thread[1]);
+                std::arch::asm!(
+                    "mov {}, gs:[0x58]",
+                    out(reg) tls_array,
+                    options(nostack, readonly, preserves_flags)
+                );
+            }
+            thread[2] = tls_array;
             // SAFETY: the slot is ours until READY is stored; `record` and
             // `context` are the live records of the dispatch being handled.
             unsafe {
                 *slot.record.get() = MaybeUninit::new(std::ptr::read(record));
                 *slot.context.get() = MaybeUninit::new(std::ptr::read(context));
+                *slot.thread.get() = thread;
             }
             slot.state.store(READY, Ordering::Release);
             reporter.unpark();
@@ -254,8 +272,18 @@ mod first_chance_reporter {
                     ContextRecord: slot.context.get().cast::<CONTEXT>(),
                 }
             };
-            // SAFETY: `pointers` names the live copy held by this slot.
-            unsafe { report("first-chance exception", &pointers, false) };
+            // SAFETY: `pointers` names the live copy held by this slot; the
+            // bounds and TLS array pointer were taken on the faulting thread.
+            let thread = unsafe { *slot.thread.get() };
+            unsafe {
+                report(
+                    "first-chance exception",
+                    &pointers,
+                    false,
+                    Some((thread[0], thread[1])),
+                    thread[2],
+                )
+            };
             slot.state.store(FREE, Ordering::Release);
         }
         let dropped = DROPPED.swap(0, Ordering::Relaxed);
@@ -265,6 +293,7 @@ mod first_chance_reporter {
     }
 
     /// First-chance reports dropped because every slot was taken.
+    #[cfg(test)]
     pub(super) fn dropped() -> u64 {
         DROPPED.load(Ordering::Relaxed)
     }
@@ -564,7 +593,7 @@ pub(crate) unsafe extern "system" fn handler(info: *mut EXCEPTION_POINTERS) -> i
             let context = unsafe { &*pointers.ContextRecord };
             if !first_chance_reporter::defer(fault, context) {
                 // SAFETY: as above.
-                unsafe { report("first-chance exception", info, false) };
+                unsafe { report("first-chance exception", info, false, None, 0) };
             }
         }
         // SAFETY: as above.
@@ -700,7 +729,7 @@ pub fn unhandled_reported() -> bool {
 pub unsafe fn report_unhandled(info: *const EXCEPTION_POINTERS) {
     UNHANDLED.store(true, std::sync::atomic::Ordering::Release);
     // SAFETY: forwarded from the caller.
-    unsafe { report("unhandled exception", info, true) };
+    unsafe { report("unhandled exception", info, true, None, 0) };
     // SAFETY: as above.
     unsafe { dump(info) };
 }
@@ -892,7 +921,13 @@ fn access_violation_detail(
 
 /// # Safety
 /// See [`report_unhandled`].
-unsafe fn report(what: &str, info: *const EXCEPTION_POINTERS, to_file: bool) {
+unsafe fn report(
+    what: &str,
+    info: *const EXCEPTION_POINTERS,
+    to_file: bool,
+    bounds: Option<(usize, usize)>,
+    tls_array: usize,
+) {
     if info.is_null() {
         let text = format!("larp: {what}: null exception pointers\n");
         eprint!("{text}");
@@ -982,7 +1017,16 @@ unsafe fn report(what: &str, info: *const EXCEPTION_POINTERS, to_file: bool) {
         context.R14,
         context.R15
     ));
-    for (i, pc) in unwind(*context).into_iter().enumerate() {
+    // The stack bounds to walk: the faulting thread's when the report was
+    // deferred (the reporter thread's stack is not the one reported on).
+    let (mut low, mut high) = bounds.unwrap_or((0, 0));
+    if bounds.is_none() {
+        // SAFETY: writes the current thread's stack bounds.
+        unsafe { GetCurrentThreadStackLimits(&mut low, &mut high) };
+    }
+    let mut frames = Vec::with_capacity(MAX_FRAMES);
+    unwind_into(*context, low, high, &mut frames);
+    for (i, pc) in frames.into_iter().enumerate() {
         line(format!("  #{i:<2} {}", locate(pc as usize)));
     }
     // A breakpoint is a title assertion. One of them fires on a pointer
@@ -992,9 +1036,20 @@ unsafe fn report(what: &str, info: *const EXCEPTION_POINTERS, to_file: bool) {
     if code as u32 == 0x8000_0003
         && let Some(index) = crate::tls::title_tls_index()
     {
-        let array: usize;
-        // SAFETY: the thread's TLS array pointer, a plain load.
-        unsafe { std::arch::asm!("mov {}, gs:[0x58]", out(reg) array, options(nostack, readonly, preserves_flags)) };
+        let array: usize = if tls_array != 0 {
+            tls_array
+        } else {
+            let current: usize;
+            // SAFETY: the thread's TLS array pointer, a plain load.
+            unsafe {
+                std::arch::asm!(
+                    "mov {}, gs:[0x58]",
+                    out(reg) current,
+                    options(nostack, readonly, preserves_flags)
+                )
+            };
+            current
+        };
         if let Some((block, words)) = read_tls_block_words(array, index) {
             let formatted: Vec<String> = words.iter().map(|w| format!("{w:#x}")).collect();
             line(format!(
