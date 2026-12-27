@@ -90,6 +90,15 @@ fn records(kind: u32) -> bool {
 /// Bytes of `XMemAllocDefault` blocks not freed yet (outside 32-bit
 /// memory, which is a reservation above).
 static HEAP_BYTES: AtomicUsize = AtomicUsize::new(0);
+/// A block this allocator handed out: its layout, and whether it is a
+/// whole `VirtualAlloc` reservation [`alloc_default`]'s fallback made
+/// when the host heap refused (`XMemFreeDefault` releases it as one).
+#[derive(Clone, Copy, Debug)]
+struct Block {
+    layout: Layout,
+    fallback: bool,
+}
+
 /// The layout of every live `XMemAllocDefault` block, by the user pointer
 /// handed out: the trusted record a free is checked against (the header
 /// below the pointer is the title's to corrupt and proves nothing). This
@@ -103,9 +112,9 @@ static HEAP_BYTES: AtomicUsize = AtomicUsize::new(0);
 /// short locked hash operation per pair and no allocation on the free
 /// path, which is the trade for never trusting the title-writable
 /// header to choose a deallocation.
-static REGISTRY: std::sync::OnceLock<Mutex<HashMap<usize, Layout>>> = std::sync::OnceLock::new();
+static REGISTRY: std::sync::OnceLock<Mutex<HashMap<usize, Block>>> = std::sync::OnceLock::new();
 
-fn registry() -> &'static Mutex<HashMap<usize, Layout>> {
+fn registry() -> &'static Mutex<HashMap<usize, Block>> {
     REGISTRY.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
@@ -118,10 +127,11 @@ fn registry() -> &'static Mutex<HashMap<usize, Layout>> {
 /// reserve is injectable so the failure path is testable without forcing
 /// a real allocation failure.
 fn register_block(
-    registry: &Mutex<HashMap<usize, Layout>>,
+    registry: &Mutex<HashMap<usize, Block>>,
     user: usize,
     layout: Layout,
-    reserve: impl FnOnce(&mut HashMap<usize, Layout>) -> Result<(), std::collections::TryReserveError>,
+    fallback: bool,
+    reserve: impl FnOnce(&mut HashMap<usize, Block>) -> Result<(), std::collections::TryReserveError>,
 ) -> bool {
     let mut registry = registry.lock().unwrap_or_else(|e| e.into_inner());
     if reserve(&mut registry).is_err() {
@@ -129,7 +139,7 @@ fn register_block(
     }
     // Cannot allocate: the reserve above made room for this entry while
     // holding this same lock.
-    registry.insert(user, layout);
+    registry.insert(user, Block { layout, fallback });
     true
 }
 /// Bytes of physical pages allocated and not freed yet.
@@ -653,6 +663,7 @@ fn virtual_alloc_with(
                 log_low4g_map();
             }
         }
+        ALLOC_NULLS.fetch_add(1, Ordering::Relaxed);
         // SAFETY: diagnostics may have overwritten the calling thread's error.
         unsafe { SetLastError(code) };
         return at;
@@ -793,6 +804,52 @@ const ALLOC_32BIT: u64 = 1 << 33;
 /// pointer handed out.
 const HEADER: usize = 2 * size_of::<usize>();
 
+/// Allocations handed to the title as null, and allocations the host heap
+/// refused that the fallback below served instead. A title built for a
+/// console whose memory is simply there does not check every allocation:
+/// a title thread writing through a null pointer at one offset is what
+/// constructing an object in a failed allocation looks like. These
+/// counters, with the warning at each null, are how the next such crash is
+/// told apart from a null the layer never handed out.
+static ALLOC_NULLS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static ALLOC_FALLBACKS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// System commit in use and its limit, in MiB, if Windows says (the
+/// shared cached query, not a fresh `K32GetPerformanceInfo` per null).
+fn commit_mb() -> Option<(u64, u64)> {
+    larp_core::commit::system_commit_mib().map(|c| (c.committed_mib, c.limit_mib))
+}
+
+/// Counts an allocation handed to the title as null and says so, with
+/// what was asked and how much commit was left: the evidence a later
+/// null-write crash in title code is matched against.
+fn note_alloc_null(what: &str, size: usize, attributes: u64) {
+    let count = ALLOC_NULLS.fetch_add(1, Ordering::Relaxed) + 1;
+    // (An allocator that answers so again and again is not written each time.)
+    if count > 32 && !count.is_power_of_two() {
+        return;
+    }
+    let (commit, limit) = commit_mb().unwrap_or((0, 0));
+    tracing::warn!(
+        what,
+        size,
+        attributes = format_args!("{attributes:#x}"),
+        count,
+        commit_mb = commit,
+        commit_limit_mb = limit,
+        "xmem: allocation handed to the title as null"
+    );
+}
+
+/// Whether the fallback can serve `align`: a `VirtualAlloc` reservation
+/// starts 64 KiB-aligned, so the user pointer a whole alignment into it
+/// is aligned for any alignment up to that, and the reservation's base
+/// is the user pointer less the alignment, which is all
+/// [`XMemFreeDefault`] needs to release it.
+fn fallback_serves(align: usize) -> bool {
+    align <= 64 << 10
+}
+
 fn layout(size: usize, attributes: u64) -> Option<Layout> {
     // An alignment of at least 16 leaves room for the header.
     let align = 1usize << (attributes >> ALIGNMENT_SHIFT & 0x1f).max(4);
@@ -841,7 +898,12 @@ pub extern "system" fn XMemAlloc(size: usize, attributes: u64) -> *mut c_void {
         hook => {
             // SAFETY: the title's own routine of this type.
             let alloc: AllocRoutine = unsafe { std::mem::transmute(hook) };
-            alloc(size, attributes)
+            let at = alloc(size, attributes);
+            if at.is_null() && size != 0 {
+                // (A null for zero bytes is an ordinary answer.)
+                note_alloc_null("title allocator hook", size, attributes);
+            }
+            at
         }
     }
 }
@@ -869,8 +931,8 @@ pub extern "system" fn XMemAllocDefault(size: usize, attributes: u64) -> *mut c_
             PAGE_READWRITE,
         );
     }
-    alloc_default(size, attributes, |user, layout| {
-        register_block(registry(), user, layout, |registry| registry.try_reserve(1))
+    alloc_default(size, attributes, |user, layout, fallback| {
+        register_block(registry(), user, layout, fallback, |registry| registry.try_reserve(1))
     })
 }
 
@@ -883,9 +945,13 @@ pub extern "system" fn XMemAllocDefault(size: usize, attributes: u64) -> *mut c_
 fn alloc_default(
     size: usize,
     attributes: u64,
-    register: impl FnOnce(usize, Layout) -> bool,
+    register: impl FnOnce(usize, Layout, bool) -> bool,
 ) -> *mut c_void {
     let Some(layout) = layout(size, attributes) else {
+        // No layout satisfies the ask (a size/alignment pair that
+        // overflows): nothing can serve it, but it is still a null
+        // handed to the title, so it is counted and logged as one.
+        note_alloc_null("default allocator, unsatisfiable layout", size, attributes);
         return std::ptr::null_mut();
     };
     // shortcut: the host heap's addresses lie above 2^40, unlike the
@@ -893,17 +959,53 @@ fn alloc_default(
     // (the title uses its GPU heap). Sub-allocate from a
     // reservation below 2^40 if one does.
     // SAFETY: the layout has a non-zero size.
-    let block = unsafe { alloc(layout) };
+    let mut block = unsafe { alloc(layout) };
+    let mut fallback = false;
+    if block.is_null() && fallback_serves(layout.align()) {
+        // The host heap refused (commit pressure is the usual reason).
+        // Before the title is handed a null it may not check, the same
+        // bytes are asked of `VirtualAlloc` directly. The block is a whole
+        // reservation then; the registry says so, and `XMemFreeDefault`
+        // releases it as one.
+        // SAFETY: a fresh reservation of the layout's size, committed.
+        let at = unsafe { VirtualAlloc(std::ptr::null(), layout.size(), MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE) };
+        if !at.is_null() {
+            block = at.cast();
+            fallback = true;
+            let count = ALLOC_FALLBACKS.fetch_add(1, Ordering::Relaxed) + 1;
+            if count == 1 || count % 256 == 0 {
+                tracing::warn!(
+                    size,
+                    count,
+                    "xmem: the host heap refused an allocation; served from a reservation instead"
+                );
+            }
+        }
+    }
     if block.is_null() {
-        return block.cast();
+        // The null the title gets, and whether the layer handed it out:
+        // the evidence a null-write crash in title code is matched against.
+        note_alloc_null("default allocator", size, attributes);
+        return std::ptr::null_mut();
     }
     // SAFETY: the block holds the alignment (at least the header) and then
-    // `size` bytes.
+    // `size` bytes; a fallback reservation is 64 KiB-aligned and the
+    // alignment it serves is no more than that, so the user pointer a
+    // whole alignment in is aligned as asked either way.
     let user = unsafe { block.add(layout.align()) };
-    if !register(user as usize, layout) {
-        // SAFETY: `block` came from `alloc(layout)` above and was never
-        // published or counted.
-        unsafe { dealloc(block, layout) };
+    if !register(user as usize, layout, fallback) {
+        // SAFETY: `block` came from `alloc(layout)` above (or a fresh
+        // reservation) and was never published or counted.
+        unsafe {
+            if fallback {
+                VirtualFree(block.cast(), 0, MEM_RELEASE);
+            } else {
+                dealloc(block, layout);
+            }
+        }
+        // Still a null handed to the title, and at the moment it is most
+        // likely: the registry could not grow under memory pressure.
+        note_alloc_null("default allocator, registry full", size, attributes);
         return std::ptr::null_mut();
     }
     counter_add(&HEAP_BYTES, layout.size());
@@ -941,16 +1043,23 @@ pub extern "system" fn XMemFreeDefault(address: *mut c_void, attributes: u64) {
         // wrong base): only the layout recorded at allocation, keyed by
         // this exact pointer, may free the block. Anything else — an
         // interior or foreign pointer, a double free — frees nothing.
-        let layout = registry().lock().unwrap_or_else(|e| e.into_inner()).remove(&(user as usize));
-        let Some(layout) = layout else {
+        let block = registry().lock().unwrap_or_else(|e| e.into_inner()).remove(&(user as usize));
+        let Some(block) = block else {
             tracing::warn!(
                 "xmem: free of {:#x}, which is no live block of this allocator; nothing is freed",
                 user as usize
             );
             return;
         };
+        let layout = block.layout;
         counter_sub(&HEAP_BYTES, layout.size());
-        dealloc(user.sub(layout.align()), layout);
+        if block.fallback {
+            // A whole reservation: its base is a whole alignment below the
+            // user pointer (see `fallback_serves`).
+            VirtualFree(user.sub(layout.align()).cast(), 0, MEM_RELEASE);
+        } else {
+            dealloc(user.sub(layout.align()), layout);
+        }
     }
 }
 
@@ -1647,12 +1756,14 @@ pub extern "system" fn XMemMapPhysicalPages(
     }
     if let Some(&bad) = pages.iter().find(|&&page| physical.placed(page).is_none()) {
         tracing::warn!(page = bad, "XMemMapPhysicalPages: unknown page");
+        note_alloc_null("map physical pages, unknown page", n * PAGE, 0);
         return std::ptr::null_mut();
     }
     let mut i = 0;
     while i < n {
         let Some(first) = physical.placed(pages[i]) else {
             tracing::warn!(page = pages[i], "XMemMapPhysicalPages: unknown page");
+            note_alloc_null("map physical pages, unknown page", n * PAGE, 0);
             if i > 0 {
                 unmap(&mut physical, base, i * PAGE);
             }
@@ -1677,6 +1788,10 @@ pub extern "system" fn XMemMapPhysicalPages(
             larp_gpu::title_memory_view_short(why, 1);
         }
         if !map_joined(&mut physical, base + i * PAGE, run * PAGE, first) {
+            // The mapping failure itself is logged where it happens; this
+            // counts the null the title is handed for it, the same evidence
+            // as an allocation null.
+            note_alloc_null("map physical pages, host mapping failed", n * PAGE, 0);
             // Unwind every earlier run mapped in this request (cutting back
             // any left-hand neighbour that run 0 coalesced with).
             if i > 0 {
@@ -3851,19 +3966,68 @@ mod tests {
         assert_eq!(HEAP_BYTES.load(Ordering::Relaxed), before);
     }
 
+    /// A fallback block (a whole `VirtualAlloc` reservation recorded with
+    /// `fallback: true`) is released with `VirtualFree` and counted out of
+    /// `HEAP_BYTES`, not passed to `dealloc`.
+    #[test]
+    fn a_fallback_reservation_is_released_as_one() {
+        let _guard = heap_bytes_guard();
+        // SAFETY: a fresh reservation of one page.
+        let base = unsafe { VirtualAlloc(std::ptr::null(), 4096, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE) };
+        assert!(!base.is_null());
+        let align = 16usize;
+        let user = (base as usize) + align;
+        let layout = Layout::from_size_align(64, align).unwrap();
+        registry().lock().unwrap().insert(user, Block { layout, fallback: true });
+        counter_add(&HEAP_BYTES, 64);
+        let before = HEAP_BYTES.load(Ordering::Relaxed);
+        XMemFreeDefault(user as *mut c_void, 0);
+        assert!(!registry().lock().unwrap().contains_key(&user));
+        assert_eq!(HEAP_BYTES.load(Ordering::Relaxed), before - 64);
+    }
+
+    /// The fallback serves only alignments a `VirtualAlloc` reservation
+    /// (64 KiB-aligned) can guarantee.
+    #[test]
+    fn fallback_serves_only_alignments_a_reservation_guarantees() {
+        assert!(fallback_serves(16));
+        assert!(fallback_serves(64 << 10));
+        assert!(!fallback_serves(128 << 10));
+    }
+
+    /// Layouts that cannot be satisfied are refused (and the allocator
+    /// counts and logs the null it hands out).
+    #[test]
+    fn layout_refuses_unsatisfiable_asks() {
+        let huge_align = 31u64 << ALIGNMENT_SHIFT;
+        assert!(layout(usize::MAX, huge_align).is_none());
+        let ordinary = layout(64, 4 << ALIGNMENT_SHIFT).expect("64 bytes at 16 alignment");
+        assert_eq!(ordinary.align(), 16);
+        assert!(ordinary.size() >= 64 + HEADER);
+    }
+
+    /// A null handed to the title is counted, with what was asked.
+    #[test]
+    fn null_allocations_are_counted() {
+        let before = ALLOC_NULLS.load(Ordering::Relaxed);
+        note_alloc_null("test", 64, 0);
+        assert!(ALLOC_NULLS.load(Ordering::Relaxed) >= before + 1);
+    }
+
     /// A registration whose reserve fails records nothing (and the caller
     /// in `alloc_default` rolls the block back); a successful reserve
-    /// records the layout.
+    /// records the layout and its fallback flag.
     #[test]
     fn a_failed_registry_reserve_records_nothing() {
         let registry = Mutex::new(HashMap::new());
         let layout = layout(1000, 0).expect("a plain block's layout");
-        let failed = register_block(&registry, 42, layout, |map| map.try_reserve(usize::MAX));
+        let failed = register_block(&registry, 42, layout, false, |map| map.try_reserve(usize::MAX));
         assert!(!failed, "an impossible reserve fails");
         assert!(registry.lock().unwrap().is_empty(), "nothing is recorded on failure");
-        let recorded = register_block(&registry, 42, layout, |map| map.try_reserve(1));
+        let recorded = register_block(&registry, 42, layout, true, |map| map.try_reserve(1));
         assert!(recorded);
-        assert_eq!(registry.lock().unwrap().get(&42), Some(&layout));
+        let got = registry.lock().unwrap().get(&42).map(|b| (b.layout, b.fallback));
+        assert_eq!(got, Some((layout, true)));
     }
 
     /// When registration fails, the allocation comes back null and the
@@ -3874,9 +4038,11 @@ mod tests {
     fn an_allocation_whose_registration_fails_is_null_and_uncounted() {
         let _guard = heap_bytes_guard();
         let before = HEAP_BYTES.load(Ordering::Relaxed);
-        let block = alloc_default(1000, 0, |_, _| false);
+        let nulls = ALLOC_NULLS.load(Ordering::Relaxed);
+        let block = alloc_default(1000, 0, |_, _, _| false);
         assert!(block.is_null());
         assert_eq!(HEAP_BYTES.load(Ordering::Relaxed), before);
+        assert!(ALLOC_NULLS.load(Ordering::Relaxed) >= nulls + 1, "a null handed out is counted");
     }
 
     /// Byte counters saturate instead of wrapping: adding past the top
