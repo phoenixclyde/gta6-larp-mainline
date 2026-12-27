@@ -22236,6 +22236,7 @@ impl Host {
             if !seen.insert(key) {
                 continue;
             }
+            u.host.note_drawn();
             let (there, from) = crate::barriers::bracket(&u.host, crate::barriers::ACCESS_COPY_DEST);
             let none = |side: usize, of: &[crate::barriers::Texture]| of.iter().any(|b| b.sync[side] == crate::barriers::SYNC_NONE);
             pre.named.push((key, [none(0, &there), none(1, &from)]));
@@ -26653,6 +26654,7 @@ impl HostList {
     /// write after a read or another write, a read after a write, or the
     /// first ([`Named::last`]).
     pub(crate) fn uses(&self, resource: crate::object::This, copy: &std::sync::Arc<crate::resource::HostTexture>, wanted: u32) -> bool {
+        copy.note_drawn();
         let legal = legal_for(copy.flags(), wanted);
         if copy.rest().is_some() {
             self.own_use(copy, wanted);

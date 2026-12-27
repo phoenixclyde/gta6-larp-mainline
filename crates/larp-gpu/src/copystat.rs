@@ -849,6 +849,7 @@ fn log_memory() {
     let textures_now = crate::resource::census();
     let census = textures_now.counts;
     let copies_made = crate::resource::COPIES_MADE.load(Relaxed);
+    let [idle_lowered, idle_raised, idle_max_us] = crate::resource::priority_counts();
     let card = crate::host::host_if_initialized()
         .and_then(|h| h.video_memory())
         .unwrap_or_default();
@@ -880,9 +881,13 @@ fn log_memory() {
         mb(kept[3]),
     );
     tracing::debug!(
+        idle_lowered,
+        idle_raised,
+        idle_max_us,
         "memory of textures: {} title textures have no host copy yet ({:.0} MB of title memory); \
          host copies the host renders to or writes: {} alive {:.0} MB; host copies the title \
-         fills: {} alive {:.0} MB ({} of them placed); {} host copies made in all; the card: \
+         fills: {} alive {:.0} MB ({} of them placed); {} host copies made in all; idle priorities: \
+         {} lowered, {} restored, slowest call {} us; the card: \
          {:.0} MB in use of a budget of {:.0} MB, {:.0} MB of the PC's memory shared with it in use",
         census[2],
         mb(census[3]),
@@ -892,6 +897,9 @@ fn log_memory() {
         mb(census[5]),
         census[6],
         copies_made,
+        idle_lowered,
+        idle_raised,
+        idle_max_us,
         mb(card[1]),
         mb(card[0]),
         mb(card[3]),

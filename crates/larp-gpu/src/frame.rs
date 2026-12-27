@@ -511,6 +511,9 @@ pub(crate) extern "system" fn wait(
         // The title's frame as it begins one: the origin event's new token.
         larp_tracy::frame_mark_named!("title frame (origin event)");
         crate::host::tick();
+        if crate::resource::idle_low() {
+            crate::resource::residency_tick();
+        }
         crate::cardmem::pressure_tick(frame);
         crate::rr::tick(frame);
         crate::stall::start();
