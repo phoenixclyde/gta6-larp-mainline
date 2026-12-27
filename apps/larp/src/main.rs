@@ -549,6 +549,12 @@ fn require_relaunch_ready(state: RelaunchState) -> Result<()> {
 
 fn main() -> Result<()> {
     let cli = Cli::parse();
+    // The title's 32-bit graphics heap needs 185 MB in one piece below 4 GB.
+    // Keep its place before the log's thread, the mods, the title's images
+    // and the drivers can take it. Nothing but a run that starts the title
+    // needs it; the result is logged once the log exists.
+    let low_memory = matches!(cli.command, Command::Run { execute: true, .. })
+        .then(larp_hle::modules::xmem::reserve_low4g_cushion);
     if let Command::PrepareShaders { paths, dry_run: true, .. } = &cli.command {
         return translate::discover_preparable_shaders(paths);
     }
@@ -588,6 +594,9 @@ fn main() -> Result<()> {
     }
     agility::choose();
     larp_core::logging::init();
+    if let Some(low_memory) = low_memory {
+        low_memory.log("at the start");
+    }
     if let Some(settled) = input_method {
         settled.log();
     }
@@ -1556,6 +1565,60 @@ fn the_input_method_is_settled_before_anything_else_of_a_run() {
     let settled = at("input_method::settle)");
     for later in ["prepare_relaunch(", "own_log::keep(", "agility::choose(", "logging::init(", "header::print("] {
         assert!(settled < at(later), "{later}");
+    }
+}
+
+/// The title's 32-bit graphics heap needs its 185 MiB in one piece below
+/// 4 GiB; only a run that starts the title reserves that place.
+#[cfg(test)]
+#[test]
+fn only_a_run_of_the_title_reserves_low_memory() {
+    let starts = |args: &[&str]| {
+        let mut argv = vec!["larp"];
+        argv.extend_from_slice(args);
+        Cli::try_parse_from(argv)
+            .is_ok_and(|cli| matches!(cli.command, Command::Run { execute: true, .. }))
+    };
+    assert!(starts(&["run", "game.exe", "--execute"]));
+    assert!(starts(&["run", "game.exe", "--execute", "--console", "series-s", "--", "-skip"]));
+    for other in [
+        &["run", "game.exe"][..],
+        &["run", "game.exe", "--", "--execute"],
+        &["run", "--execute"],
+        &["translate"],
+        &["inspect", "game.exe"],
+        &["--version"],
+        &["--help"],
+        &[],
+    ] {
+        assert!(!starts(other), "{other:?}");
+    }
+}
+
+/// The cushion is taken first of all in `main`, and tried again before the
+/// device and its drivers are made.
+#[cfg(test)]
+#[test]
+fn low_memory_is_reserved_before_anything_is_loaded_or_started() {
+    let main = include_str!("main.rs").split_once("\nfn main() ").expect("main").1;
+    let at = |text: &str| main.find(text).unwrap_or_else(|| panic!("{text} in main"));
+    let reserved = at("xmem::reserve_low4g_cushion");
+    for later in [
+        "input_method::settle",
+        "prepare_relaunch(",
+        "own_log::keep(",
+        "agility::choose(",
+        "logging::init(",
+        "header::print(",
+    ] {
+        assert!(reserved < at(later), "{later}");
+    }
+    let run = include_str!("run.rs");
+    let again = run
+        .find("reserve_low4g_cushion().log(\"before device creation\")")
+        .expect("the second try is in run.rs");
+    for before_device in ["placement::start(", "settings::load("] {
+        assert!(again < run.find(before_device).unwrap(), "{before_device}");
     }
 }
 

@@ -257,8 +257,9 @@ pub fn run(
     larp_gpu::on_allocator_commit(crate::mimalloc_commit);
     // Reserve a virtual-only cushion below 4 GiB before the host D3D12 device
     // (e.g. AMD `amdxc64.dll`) is created, so the title's 32-bit descriptor
-    // heap reservation always fits.
-    larp_hle::modules::xmem::reserve_low4g_cushion();
+    // heap reservation always fits. `main` reserved its place first of all;
+    // this is the second try.
+    larp_hle::modules::xmem::reserve_low4g_cushion().log("before device creation");
     // Create the diagnostics worker here, not lazily from the first present.
     if !larp_gpu::start_memory_diagnostics() {
         tracing::warn!("memory diagnostics: background worker could not start");
