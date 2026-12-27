@@ -80,14 +80,36 @@ pub fn log_crash(text: &str) {
 }
 
 fn append_to_log(text: &str) {
-    use std::io::Write;
     let Some(file) = LOG.get() else { return };
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_secs());
-    let opened = std::fs::OpenOptions::new().create(true).append(true).open(file);
-    if let Ok(mut f) = opened {
-        let _ = write!(f, "unix time {now}, process {}\n{text}\n", std::process::id());
+    append_record(file, now, std::process::id(), text);
+}
+
+// Several threads can fail at once (a removed device fails every list
+// reset). Writing the header and text separately let records of different
+// threads interleave ("unix time unix time 1717...") and the launcher could
+// no longer find this run's record. Build the record first and append it in
+// one write: an append-only handle places each write whole at the end.
+fn append_record(file: &std::path::Path, now: u64, process: u32, text: &str) {
+    use std::io::Write;
+    let record = format!("unix time {now}, process {process}\n{text}\n");
+    if let Ok(mut f) = open_crash_log(file) {
+        let _ = f.write_all(record.as_bytes());
+    }
+}
+
+/// Opens the log for appending, creating it if missing. Concurrent first
+/// opens race to create the file: one wins (`create_new`) and the others open
+/// the one it made, instead of failing.
+fn open_crash_log(path: &std::path::Path) -> std::io::Result<std::fs::File> {
+    use std::fs::OpenOptions;
+    match OpenOptions::new().append(true).create_new(true).open(path) {
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+            OpenOptions::new().append(true).open(path)
+        }
+        other => other,
     }
 }
 
@@ -2071,6 +2093,39 @@ mod path_name_tests {
         assert_eq!(path_name(&buf, 300).len(), 260);
         assert_eq!(path_name(&buf, 260).len(), 260);
         assert_eq!(path_name(&buf, 0).len(), 0);
+    }
+}
+
+#[cfg(test)]
+mod record_tests {
+    use super::append_record;
+
+    #[test]
+    fn concurrent_records_keep_whole_headers() {
+        let file = std::env::temp_dir().join(format!("larp-crash-records-{}.log", std::process::id()));
+        let _ = std::fs::remove_file(&file);
+        let body = "larp: host GPU failure: a host command list did not reset\n  title said: loading";
+        std::thread::scope(|s| {
+            for t in 0..8u32 {
+                let file = &file;
+                s.spawn(move || {
+                    for i in 0..50u64 {
+                        append_record(file, 1_797_353_951 + i, 21_032 + t, body);
+                    }
+                });
+            }
+        });
+        let text = std::fs::read_to_string(&file).unwrap();
+        let _ = std::fs::remove_file(&file);
+        let headers: Vec<&str> = text.lines().filter(|l| l.contains("unix time")).collect();
+        assert_eq!(headers.len(), 8 * 50);
+        for header in headers {
+            let rest = header.strip_prefix("unix time ").unwrap();
+            let (time, process) = rest.split_once(", process ").unwrap();
+            assert!(time.parse::<u64>().is_ok(), "{header:?}");
+            assert!(process.parse::<u32>().is_ok(), "{header:?}");
+        }
+        assert_eq!(text.matches(body).count(), 8 * 50);
     }
 }
 

@@ -114,6 +114,10 @@ impl Title {
                 .strip_prefix("0x")
                 .or_else(|| digits.strip_prefix("0X"))
                 .unwrap_or(&digits);
+            // `from_str_radix` takes a leading sign, so a sign is not a hex digit.
+            if !digits.bytes().all(|b| b.is_ascii_hexdigit()) {
+                return None;
+            }
             u32::from_str_radix(digits, 16).ok()
         });
         let storage_mb = get("Game/PersistentLocalStorage/SizeMB").and_then(|v| v.parse().ok());
@@ -203,6 +207,16 @@ mod title_id_tests {
         // A body that is not hex at all still leaves the id 0.
         let junk = Title::from_manifest("<Game><TitleId>not hex</TitleId></Game>");
         assert_eq!(junk.id, 0);
+    }
+
+    #[test]
+    fn title_id_is_plain_hex() {
+        let id = |text: &str| Title::from_manifest(&format!("<Game><TitleId>{text}</TitleId></Game>")).id;
+        assert_eq!(id("4D5307E6"), 0x4D5307E6);
+        assert_eq!(id("1f"), 0x1F);
+        // from_str_radix accepts a leading sign; a title id has none.
+        assert_eq!(id("+1F"), 0);
+        assert_eq!(id("+"), 0);
     }
 }
 

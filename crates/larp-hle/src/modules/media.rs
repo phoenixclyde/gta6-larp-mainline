@@ -185,6 +185,8 @@ fn percent_decode(s: &str) -> String {
     while i < b.len() {
         let hex = b
             .get(i + 1..i + 3)
+            // `from_str_radix` takes a leading sign, so a sign is not a hex digit.
+            .filter(|h| h.iter().all(u8::is_ascii_hexdigit))
             .and_then(|h| std::str::from_utf8(h).ok());
         match (b[i], hex.and_then(|h| u8::from_str_radix(h, 16).ok())) {
             (b'%', Some(v)) => {
@@ -548,7 +550,17 @@ pub(crate) fn module() -> HleModule {
 
 #[cfg(test)]
 mod tests {
-    use super::{files, local, with_nul};
+    use super::{files, local, percent_decode, with_nul};
+
+    #[test]
+    fn percent_decode_needs_two_hex_digits() {
+        assert_eq!(percent_decode("a%20b%41"), "a b\u{41}");
+        assert_eq!(percent_decode("%e2%82%ac"), "\u{20ac}");
+        // from_str_radix accepts a sign; a sign is not a hex digit.
+        assert_eq!(percent_decode("a%+4b"), "a%+4b");
+        assert_eq!(percent_decode("%-1"), "%-1");
+        assert_eq!(percent_decode("100%"), "100%");
+    }
 
     fn wide(s: &str) -> Vec<u16> {
         s.encode_utf16().collect()

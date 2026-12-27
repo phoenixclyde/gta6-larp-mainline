@@ -111,7 +111,8 @@ pub fn mount_at(letter: char, root: &Path) {
 fn root_wide(root: &Path) -> Vec<u16> {
     let root = std::path::absolute(root).unwrap_or_else(|_| root.to_owned());
     let mut wide: Vec<u16> = root.as_os_str().encode_wide().collect();
-    while wide.len() > 3 && wide.last().is_some_and(|c| SEPARATORS.contains(c)) {
+    let minimum = if wide.starts_with(&VERBATIM) { VERBATIM.len() + 3 } else { 3 };
+    while wide.len() > minimum && wide.last().is_some_and(|c| SEPARATORS.contains(c)) {
         wide.pop();
     }
     wide
@@ -910,6 +911,12 @@ mod tests {
 
     fn w(s: &str) -> Vec<u16> {
         s.encode_utf16().collect()
+    }
+
+    #[test]
+    fn verbatim_drive_root_keeps_its_separator() {
+        assert_eq!(root_wide(Path::new(r"\\?\D:\")), w(r"\\?\D:\"));
+        assert_eq!(root_wide(Path::new(r"D:\")), w(r"D:\"));
     }
 
     #[test]

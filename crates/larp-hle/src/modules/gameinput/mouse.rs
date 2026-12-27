@@ -962,6 +962,10 @@ pub(crate) fn parse_vk(name: &str) -> Option<u8> {
         }
     }
     if let Some(hex) = s.strip_prefix("0X") {
+        // `from_str_radix` takes a leading sign, so `0x+41` would read as 0x41.
+        if !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return None;
+        }
         if let Ok(v) = u8::from_str_radix(hex, 16) {
             return Some(v);
         }
@@ -8157,6 +8161,23 @@ mod tests {
         assert_eq!(parse_vk("F5"), Some(0x74));
         assert_eq!(parse_vk("NUM0"), Some(0x60));
         assert_eq!(parse_vk("0x45"), Some(0x45));
+    }
+
+    #[test]
+    fn hex_key_code_takes_digits_only() {
+        assert_eq!(parse_vk("0x41"), Some(0x41));
+        assert_eq!(parse_vk(" 0XfE "), Some(0xFE));
+        // `from_str_radix` accepts a leading sign: `0x+41` must not be key A.
+        assert_eq!(parse_vk("0x+41"), None);
+        assert_eq!(parse_vk("0x+1"), None);
+        assert_eq!(parse_vk("0x"), None);
+        assert_eq!(
+            configured_keys(
+                &HashMap::from([("handbrake".to_owned(), "0x+20".to_owned())]),
+                ["handbrake"]
+            ),
+            None
+        );
     }
 
     #[test]
