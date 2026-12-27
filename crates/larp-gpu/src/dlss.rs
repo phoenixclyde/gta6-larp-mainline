@@ -1675,6 +1675,22 @@ struct Context {
     fsr: Option<crate::fsr::Context>,
 }
 
+/// The contexts the title has made and not yet destroyed, by the pointer
+/// [`create_context`] wrote into its slot: a second destroy of one, or of
+/// something that is not ours, frees nothing.
+static LIVE: Mutex<Vec<usize>> = Mutex::new(Vec::new());
+
+/// Takes `id` out of `live`: whether it was there.
+fn taken_out(live: &mut Vec<usize>, id: usize) -> bool {
+    match live.iter().position(|&l| l == id) {
+        Some(at) => {
+            live.swap_remove(at);
+            true
+        }
+        None => false,
+    }
+}
+
 impl Context {
     /// A context as the title makes it, with no feature yet.
     fn new(flags: u32, max_render: [u32; 2], max_upscale: [u32; 2], fsr: Option<crate::fsr::Context>) -> Context {
@@ -1972,8 +1988,10 @@ pub extern "system" fn create_context(context: *mut *mut c_void, desc: *const u8
     if ctx.fsr.is_none() {
         DLSS_CONTEXTS.fetch_add(1, Relaxed);
     }
+    let made = Box::into_raw(Box::new(ctx));
+    LIVE.lock().unwrap_or_else(|e| e.into_inner()).push(made as usize);
     // SAFETY: the title's slot for the context.
-    unsafe { context.write(Box::into_raw(Box::new(ctx)).cast()) };
+    unsafe { context.write(made.cast()) };
     code
 }
 
@@ -1987,7 +2005,16 @@ pub extern "system" fn destroy_context(context: *mut *mut c_void, _alloc: *const
     if ctx.is_null() {
         return FFX_PARAMETER;
     }
-    // SAFETY: made by `create_context`; the title destroys it once.
+    if !taken_out(&mut LIVE.lock().unwrap_or_else(|e| e.into_inner()), ctx as usize) {
+        tracing::warn!(
+            context = format_args!("{:#x}", ctx as usize),
+            "upscaler: a context destroyed that is not live (destroyed already, or not ours); nothing freed"
+        );
+        // SAFETY: the title's slot.
+        unsafe { context.write(std::ptr::null_mut()) };
+        return FFX_PARAMETER;
+    }
+    // SAFETY: made by `create_context` and live until taken out above.
     let ctx = unsafe { Box::from_raw(ctx.cast::<Context>()) };
     retire(&ctx, &RR_HOLDERS, &DLSS_CONTEXTS);
     drop(ctx);
@@ -3348,11 +3375,19 @@ mod tests {
         BIAS_MASK, Context, FeatureKind, MaskUse, Placed, PreExposures, Shape, Slot, after_ray_reconstruction, default_preset,
         ensure_feature, feature_fits, feature_shape_for_create, find_or_make, fits_output, hint_preset,
         hold_ray_reconstruction, leave_ray_reconstruction, bind_mask, mask_use, parse_negate_jitter, parse_preset, perf_quality,
-        prepare_mask, preset_for_mode, retire, should_release_sr, stabilises, with_mask_moved,
+        prepare_mask, preset_for_mode, retire, should_release_sr, stabilises, taken_out, with_mask_moved,
     };
     use crate::ffx::History;
     use crate::mfg::Arch;
     use crate::object::This;
+
+    #[test]
+    fn a_context_is_destroyed_once() {
+        let mut live = vec![16, 32];
+        assert!(taken_out(&mut live, 16));
+        assert!(!taken_out(&mut live, 16));
+        assert_eq!(live, [32]);
+    }
 
     // `NVSDK_NGX_PerfQuality_Value`, in the header's order.
     const MAX_PERF: i32 = 0;
