@@ -6334,10 +6334,11 @@ fn record_jobs(
         let mut active_scratch: Vec<(u64, u64)> = Vec::new();
         let mut active_dest: Vec<(u64, u64)> = Vec::new();
         let mut sub_batch_start = 0usize;
+        let serial = serial_builds();
         for (idx, ((desc, _, slot), &(_, need, dest_size))) in descs.iter().zip(&scratch_at).enumerate() {
             let scratch_range = build_batch_range(rt_mode, desc.ScratchAccelerationStructureData, need);
             let dest_range = build_batch_range(rt_mode, desc.DestAccelerationStructureData, dest_size);
-            if batch_needs_barrier(rt_mode, &mut active_scratch, &mut active_dest, scratch_range, dest_range) {
+            if batch_needs_barrier_with(rt_mode, serial, &mut active_scratch, &mut active_dest, scratch_range, dest_range) {
                 let overlap_targets = collect_build_uav_targets(
                     scoped_rt,
                     dest_resources.get(sub_batch_start..idx).unwrap_or(&[]),
@@ -6361,6 +6362,9 @@ fn record_jobs(
                             D3D12_RAYTRACING_ACCELERATION_STRUCTURE_POSTBUILD_INFO_COMPACTED_SIZE,
                     },
                 );
+            if build_log_take() {
+                tracing::info!("rt build: {}", describe_build(desc, need, dest_size));
+            }
             l4.BuildRaytracingAccelerationStructure(desc, info.as_ref().map(std::slice::from_ref));
         }
         crate::barriers::mark_dirty(l, crate::barriers::DIRTY_ALL);
@@ -7111,6 +7115,7 @@ pub(crate) fn ranges_overlap((a0, a1): (u64, u64), (b0, b1): (u64, u64)) -> bool
 
 /// Order the next build on overlap (and in [`RtBarrierMode::Deferred`], across scratch/dest
 /// cross-overlap or when the active ranges fill the scan budget). The new build starts the next group.
+#[cfg(test)]
 fn batch_needs_barrier(
     mode: RtBarrierMode,
     active_scratch: &mut Vec<(u64, u64)>,
@@ -7118,19 +7123,33 @@ fn batch_needs_barrier(
     scratch: (u64, u64),
     dest: (u64, u64),
 ) -> bool {
-    let needs_barrier = match mode {
-        RtBarrierMode::Legacy => {
-            active_scratch.iter().any(|&r| ranges_overlap(scratch, r))
-                || active_dest.iter().any(|&r| ranges_overlap(dest, r))
-        }
-        RtBarrierMode::Deferred => {
-            active_scratch.len() + active_dest.len() >= crate::barriers::MAX_RT_RANGES
-                || active_scratch
-                    .iter()
-                    .chain(active_dest.iter())
-                    .any(|&r| ranges_overlap(scratch, r) || ranges_overlap(dest, r))
-        }
-    };
+    batch_needs_barrier_with(mode, false, active_scratch, active_dest, scratch, dest)
+}
+
+/// [`batch_needs_barrier`], and with `serial` (`LARP_RT_SERIAL_BUILDS`) a barrier before
+/// every build after the first, so no two builds of a batch overlap on the card (#1568).
+fn batch_needs_barrier_with(
+    mode: RtBarrierMode,
+    serial: bool,
+    active_scratch: &mut Vec<(u64, u64)>,
+    active_dest: &mut Vec<(u64, u64)>,
+    scratch: (u64, u64),
+    dest: (u64, u64),
+) -> bool {
+    let needs_barrier = (serial && !(active_scratch.is_empty() && active_dest.is_empty()))
+        || match mode {
+            RtBarrierMode::Legacy => {
+                active_scratch.iter().any(|&r| ranges_overlap(scratch, r))
+                    || active_dest.iter().any(|&r| ranges_overlap(dest, r))
+            }
+            RtBarrierMode::Deferred => {
+                active_scratch.len() + active_dest.len() >= crate::barriers::MAX_RT_RANGES
+                    || active_scratch
+                        .iter()
+                        .chain(active_dest.iter())
+                        .any(|&r| ranges_overlap(scratch, r) || ranges_overlap(dest, r))
+            }
+        };
     if needs_barrier {
         active_scratch.clear();
         active_dest.clear();
@@ -7138,6 +7157,104 @@ fn batch_needs_barrier(
     active_scratch.push(scratch);
     active_dest.push(dest);
     needs_barrier
+}
+
+/// `LARP_RT_SERIAL_BUILDS=1`: every structure build waits for the one before it
+/// (a UAV barrier between them, scoped or global as the other build barriers
+/// are), a diagnostic for hangs in the first builds of a frame. Off by default.
+fn serial_builds() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| serial_builds_value(std::env::var_os("LARP_RT_SERIAL_BUILDS").as_deref()))
+}
+
+/// [`serial_builds`] of a value already read: on only for an on word. Unset, empty,
+/// an off word or any other value (that one with a warning) is off.
+fn serial_builds_value(value: Option<&std::ffi::OsStr>) -> bool {
+    larp_core::switch::asked_in("LARP_RT_SERIAL_BUILDS", value).unwrap_or(false)
+}
+
+/// The builds `LARP_RT_BUILD_LOG` logs when set to an on word.
+const BUILD_LOG_DEFAULT: u64 = 256;
+
+/// The builds `LARP_RT_BUILD_LOG` logs: an on word logs [`BUILD_LOG_DEFAULT`], a larger
+/// number that many; unset, empty, an off word or anything else logs none.
+fn parse_build_log(value: Option<&std::ffi::OsStr>) -> u64 {
+    let Some(text) = value.and_then(std::ffi::OsStr::to_str) else {
+        return 0;
+    };
+    let text = larp_core::switch::unquoted(text);
+    match larp_core::switch::on_off(text) {
+        Some(true) => BUILD_LOG_DEFAULT,
+        Some(false) => 0,
+        None => text.parse().unwrap_or(0),
+    }
+}
+
+/// Whether the next build is one `LARP_RT_BUILD_LOG` logs (counts it).
+fn build_log_take() -> bool {
+    static LEFT: OnceLock<AtomicU64> = OnceLock::new();
+    let left = LEFT.get_or_init(|| AtomicU64::new(parse_build_log(std::env::var_os("LARP_RT_BUILD_LOG").as_deref())));
+    take_one(left)
+}
+
+/// Counts one build off `left`; false, without a write, once it is zero.
+fn take_one(left: &AtomicU64) -> bool {
+    left.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_sub(1)).is_ok()
+}
+
+/// One line for a structure build as it is recorded: its level, flags, destination,
+/// scratch and their sizes, and each geometry's inputs (or the instance array of a top
+/// level), for `LARP_RT_BUILD_LOG` (#1568).
+fn describe_build(desc: &D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_DESC, scratch_size: u64, result_size: u64) -> String {
+    use std::fmt::Write as _;
+    let inputs = &desc.Inputs;
+    let top = inputs.Type == D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL;
+    let mut line = format!(
+        "{} flags={:#x} descs={} dest={:#x}+{:#x} scratch={:#x}+{:#x} source={:#x}",
+        if top { "top" } else { "bottom" },
+        inputs.Flags.0,
+        inputs.NumDescs,
+        desc.DestAccelerationStructureData,
+        result_size,
+        desc.ScratchAccelerationStructureData,
+        scratch_size,
+        desc.SourceAccelerationStructureData,
+    );
+    if top {
+        // SAFETY: a top level's inputs name the instance array.
+        let _ = write!(line, " instances={:#x}", unsafe { inputs.Anonymous.InstanceDescs });
+        return line;
+    }
+    // SAFETY: a bottom level names its geometry array in this field.
+    let descs = unsafe { inputs.Anonymous.pGeometryDescs };
+    if inputs.DescsLayout != D3D12_ELEMENTS_LAYOUT_ARRAY || inputs.NumDescs == 0 || descs.is_null() {
+        return line;
+    }
+    // SAFETY: a bottom level in array layout names `NumDescs` geometry
+    // descriptions, live through the build call this line is made for.
+    let geometries = unsafe { std::slice::from_raw_parts(descs, inputs.NumDescs as usize) };
+    for (g, geometry) in geometries.iter().enumerate() {
+        if geometry.Type != D3D12_RAYTRACING_GEOMETRY_TYPE_TRIANGLES {
+            let _ = write!(line, "; g{g} type={}", geometry.Type.0);
+            continue;
+        }
+        // SAFETY: a triangles geometry.
+        let t = unsafe { &geometry.Anonymous.Triangles };
+        let _ = write!(
+            line,
+            "; g{g} flags={} vb={:#x} stride={} vertices={} vfmt={} ib={:#x} indices={} ifmt={} transform={:#x}",
+            geometry.Flags.0,
+            t.VertexBuffer.StartAddress,
+            t.VertexBuffer.StrideInBytes,
+            t.VertexCount,
+            t.VertexFormat.0,
+            t.IndexBuffer,
+            t.IndexCount,
+            t.IndexFormat.0,
+            t.Transform3x4,
+        );
+    }
+    line
 }
 
 /// Checks whether an existing structure `(top, updatable, build_flags, geom_sig)` can legally be
@@ -10358,6 +10475,117 @@ mod live_parts_tests {
         // Zero-byte intervals match main `(addr, addr)` on Legacy and 1-byte sentinel on Deferred.
         assert_eq!(build_batch_range(RtBarrierMode::Legacy, 0x5000, 0), (0x5000, 0x5000));
         assert_eq!(build_batch_range(RtBarrierMode::Deferred, 0x5000, 0), (0x5000, 0x5001));
+    }
+
+    #[test]
+    fn serial_builds_put_a_barrier_before_every_build_after_the_first() {
+        use super::{RtBarrierMode, batch_needs_barrier_with};
+
+        for mode in [RtBarrierMode::Legacy, RtBarrierMode::Deferred] {
+            let mut scratch = Vec::new();
+            let mut dest = Vec::new();
+            // Disjoint ranges at the same level: no barrier unless serial.
+            assert!(!batch_needs_barrier_with(mode, true, &mut scratch, &mut dest, (0x8000, 0x8100), (0x1000, 0x1100)));
+            assert!(batch_needs_barrier_with(mode, true, &mut scratch, &mut dest, (0x8100, 0x8200), (0x1100, 0x1200)));
+            assert!(batch_needs_barrier_with(mode, true, &mut scratch, &mut dest, (0x8200, 0x8300), (0x1200, 0x1300)));
+            assert_eq!(scratch, vec![(0x8200, 0x8300)]);
+            assert_eq!(dest, vec![(0x1200, 0x1300)]);
+
+            let mut plain = Vec::new();
+            let mut plain_dest = Vec::new();
+            assert!(!batch_needs_barrier_with(mode, false, &mut plain, &mut plain_dest, (0x8000, 0x8100), (0x1000, 0x1100)));
+            assert!(!batch_needs_barrier_with(mode, false, &mut plain, &mut plain_dest, (0x8100, 0x8200), (0x1100, 0x1200)));
+        }
+    }
+
+    #[test]
+    fn rt_build_switches_parse_on_off_and_counts() {
+        use super::{BUILD_LOG_DEFAULT, parse_build_log, serial_builds_value};
+        use std::ffi::OsStr;
+        let serial = |v: Option<&str>| serial_builds_value(v.map(OsStr::new));
+        for v in [None, Some(""), Some("0"), Some("0 "), Some("off"), Some("false"), Some("2")] {
+            assert!(!serial(v), "{v:?}");
+        }
+        for v in ["1", " on ", "true", "yes"] {
+            assert!(serial(Some(v)), "{v}");
+        }
+        let log = |v: Option<&str>| parse_build_log(v.map(OsStr::new));
+        for v in [None, Some(""), Some("0"), Some("off"), Some("junk")] {
+            assert_eq!(log(v), 0, "{v:?}");
+        }
+        assert_eq!(log(Some("1")), BUILD_LOG_DEFAULT);
+        assert_eq!(log(Some(" on ")), BUILD_LOG_DEFAULT);
+        assert_eq!(log(Some(" 40 ")), 40);
+    }
+
+    #[test]
+    fn the_build_log_counts_down_and_stops_at_zero() {
+        use super::take_one;
+        use std::sync::atomic::{AtomicU64, Ordering};
+        let left = AtomicU64::new(2);
+        assert!(take_one(&left));
+        assert!(take_one(&left));
+        assert!(!take_one(&left));
+        assert!(!take_one(&left));
+        assert_eq!(left.load(Ordering::Relaxed), 0);
+    }
+
+    #[test]
+    fn a_build_line_names_each_geometrys_inputs() {
+        use super::describe_build;
+        use windows::Win32::Graphics::Direct3D12::*;
+        use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_R16_UINT, DXGI_FORMAT_R32G32B32_FLOAT};
+        let geometries = [D3D12_RAYTRACING_GEOMETRY_DESC {
+            Type: D3D12_RAYTRACING_GEOMETRY_TYPE_TRIANGLES,
+            Flags: D3D12_RAYTRACING_GEOMETRY_FLAGS(1),
+            Anonymous: D3D12_RAYTRACING_GEOMETRY_DESC_0 {
+                Triangles: D3D12_RAYTRACING_GEOMETRY_TRIANGLES_DESC {
+                    Transform3x4: 0x30,
+                    IndexFormat: DXGI_FORMAT_R16_UINT,
+                    VertexFormat: DXGI_FORMAT_R32G32B32_FLOAT,
+                    IndexCount: 36,
+                    VertexCount: 24,
+                    IndexBuffer: 0x2000,
+                    VertexBuffer: D3D12_GPU_VIRTUAL_ADDRESS_AND_STRIDE { StartAddress: 0x1000, StrideInBytes: 12 },
+                },
+            },
+        }];
+        let desc = D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_DESC {
+            DestAccelerationStructureData: 0xA000,
+            Inputs: D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS {
+                Type: D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL,
+                Flags: D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAGS(2),
+                NumDescs: 1,
+                DescsLayout: D3D12_ELEMENTS_LAYOUT_ARRAY,
+                Anonymous: D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS_0 { pGeometryDescs: geometries.as_ptr() },
+            },
+            SourceAccelerationStructureData: 0,
+            ScratchAccelerationStructureData: 0xB000,
+        };
+        assert_eq!(
+            describe_build(&desc, 0x400, 0x800),
+            "bottom flags=0x2 descs=1 dest=0xa000+0x800 scratch=0xb000+0x400 source=0x0; \
+             g0 flags=1 vb=0x1000 stride=12 vertices=24 vfmt=6 ib=0x2000 indices=36 ifmt=57 transform=0x30"
+        );
+        let top = D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_DESC {
+            Inputs: D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS {
+                Type: D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL,
+                NumDescs: 5,
+                Anonymous: D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS_0 { InstanceDescs: 0xC000 },
+                ..desc.Inputs
+            },
+            ..desc
+        };
+        assert!(describe_build(&top, 0, 0).ends_with("descs=5 dest=0xa000+0x0 scratch=0xb000+0x0 source=0x0 instances=0xc000"));
+        let no_array = D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_DESC {
+            Inputs: D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS {
+                NumDescs: 2,
+                Anonymous: D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS_0 { pGeometryDescs: std::ptr::null() },
+                ..desc.Inputs
+            },
+            ..desc
+        };
+        assert_eq!(describe_build(&no_array, 0x400, 0x800), "bottom flags=0x2 descs=2 dest=0xa000+0x800 scratch=0xb000+0x400 source=0x0");
     }
 
     fn compacted_job() -> super::Job {
