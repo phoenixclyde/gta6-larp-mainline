@@ -616,6 +616,8 @@ const RUNTIME_ONLY: &[&str] = &[
     "LARP_ALLOW_TAA_OFF",
     // Frame-generation pacer spin margin (`dlssfg`): timing only, no pipeline.
     "LARP_FG_SPIN_US",
+    // Idle read-only texture residency priority (`resource::idle`): a WDDM hint, no pipeline.
+    "LARP_RESIDENCY_IDLE_LOW",
     // 16x anisotropic filtering (`anisotropic_filtering`): it changes
     // pipelines, but the settings file does the same and `Parts::aniso16`
     // holds the outcome, so the variable's spelling is not hashed again.
@@ -2579,7 +2581,7 @@ mod tests {
         assert!(!affects_blobs(OsStr::new("LARP_WRITE_DEST_CHECK")));
         assert!(RUNTIME_ONLY.contains(&"LARP_ALLOW_TAA_OFF"));
         assert!(!affects_blobs(OsStr::new("LARP_ALLOW_TAA_OFF")));
-        for name in ["LARP_RT_SERIAL_BUILDS", "LARP_RT_BUILD_LOG", "LARP_FG_SPIN_US"] {
+        for name in ["LARP_RT_SERIAL_BUILDS", "LARP_RT_BUILD_LOG", "LARP_FG_SPIN_US", "LARP_RESIDENCY_IDLE_LOW"] {
             assert!(RUNTIME_ONLY.contains(&name), "{name}");
             assert!(!affects_blobs(OsStr::new(name)), "{name}");
         }
