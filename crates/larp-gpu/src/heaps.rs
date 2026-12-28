@@ -124,10 +124,17 @@ fn geometry_bytes(dedicated: u64) -> u64 {
 }
 
 static GEOMETRY_BYTES: AtomicU64 = AtomicU64::new(GEOMETRY_HEAP);
+static CARD_DEDICATED: AtomicU64 = AtomicU64::new(0);
+
+/// The card's own memory as last given to [`set_card_memory`], in bytes; 0: not known.
+pub(crate) fn card_dedicated() -> u64 {
+    CARD_DEDICATED.load(Ordering::Relaxed)
+}
 
 /// Sizes the heaps that go by the card's own memory, `dedicated` bytes (0: not known): geometry's,
 /// and ray tracing's own.
 pub(crate) fn set_card_memory(dedicated: u64) {
+    CARD_DEDICATED.store(dedicated, Ordering::Relaxed);
     GEOMETRY_BYTES.store(geometry_bytes(dedicated), Ordering::Relaxed);
     let rays = rays_heaps_for(larp_core::switch::asked("LARP_RT_SMALL_HEAPS"), dedicated);
     RAYS_HEAPS.store(rays, Ordering::Relaxed);

@@ -151,12 +151,13 @@ pub(crate) const CHUNK: u64 = 4 << 20;
 
 /// `LARP_GEOMETRY_STEP_KB`: other bytes that get their memory together, in KiB.
 /// Fewer leave less of the card's memory under no piece and cost more
-/// mappings. One value for the run.
+/// mappings. One value for the run; unset: [`default_chunk`] by card memory.
 pub(crate) fn chunk() -> u64 {
     static CHOSEN: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
     *CHOSEN.get_or_init(|| {
         let asked = larp_core::switch::number::<u64>("LARP_GEOMETRY_STEP_KB");
-        let chosen = chunk_of(asked);
+        let default = default_chunk(crate::heaps::card_dedicated());
+        let chosen = chunk_of(asked, default);
         match asked {
             Some(kb) if chosen >> 10 == kb => {
                 tracing::info!(step_kb = kb, "pieces: the large buffers get their memory in steps of this size (LARP_GEOMETRY_STEP_KB)");
@@ -166,29 +167,51 @@ pub(crate) fn chunk() -> u64 {
                 step_kb = chosen >> 10,
                 "LARP_GEOMETRY_STEP_KB: only a power of two from 64 to 4096 is taken; the default is kept"
             ),
-            None => {}
+            None => {
+                tracing::info!(
+                    step_kb = chosen >> 10,
+                    card_mb = crate::heaps::card_dedicated() >> 20,
+                    "pieces: the large buffers get their memory in steps of this size (by card memory; LARP_GEOMETRY_STEP_KB overrides)"
+                );
+            }
         }
         chosen
     })
 }
 
+/// The step without `LARP_GEOMETRY_STEP_KB`: 1 MiB under 7 GiB of card memory,
+/// 2 MiB under 10 GiB, else [`CHUNK`] (unknown memory counts as large).
+/// Adapted from lumegx e93f954c89.
+fn default_chunk(dedicated: u64) -> u64 {
+    if dedicated != 0 && dedicated < (7 << 30) {
+        1 << 20
+    } else if dedicated != 0 && dedicated < (10 << 30) {
+        2 << 20
+    } else {
+        CHUNK
+    }
+}
+
 /// The step for `asked` KiB: whole tiles of 64 KiB that divide a buffer evenly,
-/// at most [`CHUNK`]; else [`CHUNK`].
-fn chunk_of(asked: Option<u64>) -> u64 {
+/// at most [`CHUNK`]; else `default`.
+fn chunk_of(asked: Option<u64>, default: u64) -> u64 {
     match asked {
         Some(kb) if kb.is_power_of_two() && (64..=CHUNK >> 10).contains(&kb) => kb << 10,
-        _ => CHUNK,
+        _ => default,
     }
 }
 
 #[test]
 fn a_geometry_step_is_a_power_of_two_of_whole_tiles_or_the_default() {
-    assert_eq!(chunk_of(None), CHUNK);
-    assert_eq!([64, 256, 1024, 4096].map(|kb| chunk_of(Some(kb))), [64 << 10, 256 << 10, 1 << 20, 4 << 20]);
+    assert_eq!(chunk_of(None, CHUNK), CHUNK);
+    assert_eq!([64, 256, 1024, 4096].map(|kb| chunk_of(Some(kb), CHUNK)), [64 << 10, 256 << 10, 1 << 20, 4 << 20]);
     for refused in [0, 32, 96, 1000, 8192, u64::MAX] {
-        assert_eq!(chunk_of(Some(refused)), CHUNK, "{refused}");
+        assert_eq!(chunk_of(Some(refused), CHUNK), CHUNK, "{refused}");
     }
-    assert!([64u64, 4096].iter().all(|&kb| LARGE.is_multiple_of(chunk_of(Some(kb)))));
+    assert!([64u64, 4096].iter().all(|&kb| LARGE.is_multiple_of(chunk_of(Some(kb), CHUNK))));
+    assert_eq!([0u64, 4 << 30, 6 << 30, 7 << 30, 8 << 30, 10 << 30, 32 << 30].map(|gb| default_chunk(gb) >> 20), [4, 1, 1, 2, 2, 4, 4]);
+    assert_eq!(chunk_of(None, default_chunk(6 << 30)), 1 << 20);
+    assert_eq!(chunk_of(Some(4096), default_chunk(6 << 30)), 4 << 20);
 }
 /// Upload memory is cut from buffers of this size; a request over
 /// [`OWN_UPLOAD`] gets a buffer of its own.
