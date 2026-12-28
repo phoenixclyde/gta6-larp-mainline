@@ -1651,7 +1651,7 @@ pub fn alias_source(object: usize, size: u64) -> Option<u64> {
 /// piece's and the header lies outside that piece (the format's header is
 /// shorter than the input reads).
 pub(crate) fn header(header: u64, vb: u64) {
-    if !holds(vb, 1) {
+    if !cfg!(feature = "diagnostics") || !holds(vb, 1) {
         return;
     }
     let g = state();
