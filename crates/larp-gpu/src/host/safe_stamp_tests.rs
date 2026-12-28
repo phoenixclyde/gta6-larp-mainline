@@ -1159,7 +1159,7 @@ fn run_own_caller_signal_failure_stops_before_allocator_reuse() {
         return;
     }
 
-    on_failure(|message| std::panic::panic_any(message.to_owned()));
+    on_failure(|message, _| std::panic::panic_any(message.to_owned()));
     let _state = StateGuard::enter(60, 60);
     let host = mock_host::MockHostGuard::new();
     let list = mock_host::new_mock_graphics_list();

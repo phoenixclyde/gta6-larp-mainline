@@ -5866,10 +5866,11 @@ pub(crate) fn allocator_commit() -> Option<AllocatorCommit> {
 /// What the runtime does when the host GPU fails for good: report it like a
 /// crash and end the run. The console has no such state, and carrying on
 /// draws nothing at seconds per frame.
-static ON_FAILURE: OnceLock<fn(&str) -> !> = OnceLock::new();
+static ON_FAILURE: OnceLock<fn(&str, u32) -> !> = OnceLock::new();
 
-/// Sets what a host GPU failure does (the runtime's crash report).
-pub fn on_failure(report: fn(&str) -> !) {
+/// Sets what a host GPU failure does (the runtime's crash report), given what failed and the code
+/// the process is to end with ([`failure_code`]).
+pub fn on_failure(report: fn(&str, u32) -> !) {
     let _ = ON_FAILURE.set(report);
 }
 
@@ -5949,11 +5950,11 @@ pub(crate) fn lock_for_report<G>(take: impl Fn() -> Result<G, std::sync::TryLock
 fn fail_with_retirement(what: std::fmt::Arguments, retirement: Option<RetirementWait>) -> ! {
     FAILING.store(true, Ordering::Relaxed);
     let mut text = what.to_string();
-    let mut removed = false;
+    let mut reason = None;
     if let Some(host) = host() {
         // SAFETY: a plain query.
         if let Err(e) = unsafe { host.device.GetDeviceRemovedReason() } {
-            removed = true;
+            reason = Some(e.code().0 as u32);
             text.push_str(&format!("; device removed: {e}"));
             // A copy/upload/view thread can discover the removal before a
             // submitting thread does. Collect DRED here too, or that first
@@ -5992,6 +5993,7 @@ fn fail_with_retirement(what: std::fmt::Arguments, retirement: Option<Retirement
             None => {}
         }
     }
+    let removed = reason.is_some();
     if let Some(mut wait) = retirement {
         use std::fmt::Write as _;
         if removed {
@@ -6014,21 +6016,36 @@ fn fail_with_retirement(what: std::fmt::Arguments, retirement: Option<Retirement
         tracing::error!("device removal: the process ends in 6 s, after vkd3d-proton's fault report (VKD3D_CONFIG={config})");
         std::thread::sleep(std::time::Duration::from_secs(6));
     }
-    end_run(&text)
+    end_run(&text, failure_code(reason))
 }
 
 /// Ends the run ([`ON_FAILURE`]), after the flight reports other threads are
 /// still writing: several threads find a removed device at once, and ending
 /// the process cuts the others' reports off. A report without its last lists
 /// reads as if the lists it did name were the only ones on the card.
-fn end_run(text: &str) -> ! {
+fn end_run(text: &str, code: u32) -> ! {
     if !FLIGHT_REPORTS.close_and_wait(FLIGHT_REPORT_WAIT) {
         tracing::error!("device removal: a report of the flights was not finished; the lists above are not all of them");
     }
     match ON_FAILURE.get() {
-        Some(report) => report(text),
+        Some(report) => report(text, code),
         None => std::process::abort(),
     }
+}
+
+/// What the process ends with at a host GPU failure: why the device was removed (hung, reset, an
+/// error of the driver), or "removed" where the failure came with no removal.
+fn failure_code(reason: Option<u32>) -> u32 {
+    reason.filter(|&code| code != 0).unwrap_or(windows::Win32::Graphics::Dxgi::DXGI_ERROR_DEVICE_REMOVED.0 as u32)
+}
+
+#[cfg(test)]
+#[test]
+fn a_failure_ends_with_the_reason_of_the_removal() {
+    assert_eq!(failure_code(Some(0x887A_0006)), 0x887A_0006, "hung");
+    assert_eq!(failure_code(Some(0x887A_0007)), 0x887A_0007, "reset");
+    assert_eq!(failure_code(None), 0x887A_0005);
+    assert_eq!(failure_code(Some(0)), 0x887A_0005);
 }
 
 /// How long [`end_run`] waits for the reports. A report is a line per list,
@@ -6201,7 +6218,7 @@ mod flight_report_tests {
             assert_eq!(out.status.code(), Some(42), "{}", String::from_utf8_lossy(&out.stderr));
             return;
         }
-        on_failure(|_| std::process::exit(if LET_GO.load(Ordering::SeqCst) { 42 } else { 43 }));
+        on_failure(|_, _| std::process::exit(if LET_GO.load(Ordering::SeqCst) { 42 } else { 43 }));
         let (list, _) = pix_test_support::mock_host_list();
         let flight = Flight {
             readback: None,
@@ -6236,7 +6253,7 @@ mod flight_report_tests {
                 }
                 std::thread::yield_now();
             }
-            scope.spawn(|| -> () { end_run("test") });
+            scope.spawn(|| -> () { end_run("test", 0x887A_0005) });
             let started = std::time::Instant::now();
             while !FLIGHT_REPORTS.is_closing() {
                 if started.elapsed() > Duration::from_secs(10) {
@@ -18595,12 +18612,13 @@ fn plan_card_order(runs: &[&HostList]) {
             return;
         }
         let mut owners: Vec<(usize, Arc<crate::shadow::Shadow>)> = Vec::new();
+        let mut seen: FastSet<usize> = FastSet::default();
         for item in &line.line {
             if let Late::Run(flight) = item {
                 // (Closed ranges count as the copy's they came from.)
                 for shadow in flight.back.iter().map(|(s, _)| s).chain(flight.closed.iter().map(|(_, _, from)| from)) {
                     let key = Arc::as_ptr(shadow) as usize;
-                    if !owners.iter().any(|o| o.0 == key) {
+                    if seen.insert(key) {
                         owners.push((key, shadow.clone()));
                     }
                 }
@@ -25716,21 +25734,23 @@ impl Host {
                 last.publish_readback(ticket.copy_fence_value);
             }
             let mut closed: Vec<Closed> = Vec::new();
+            let mut closed_at: FastMap<(usize, usize), usize> = FastMap::default();
             let mut backs: Vec<(usize, usize)> = Vec::new();
             let mut writes = smallvec::SmallVec::new();
             for (&list, &group) in runs.iter().zip(&groups_of) {
                 for (copy, address, len, from) in list.card_closed.lock().unwrap_or_else(|e| e.into_inner()).iter() {
                     let range = (*address, *address + *len);
-                    match closed
-                        .iter_mut()
-                        .find(|(c, _, f)| std::sync::Arc::ptr_eq(c, copy) && std::sync::Arc::ptr_eq(f, from))
-                    {
-                        Some((_, ranges, _)) => {
-                            if !ranges.contains(&range) {
-                                ranges.push(range);
+                    let key = (std::sync::Arc::as_ptr(copy) as usize, std::sync::Arc::as_ptr(from) as usize);
+                    match closed_at.get(&key) {
+                        Some(&i) => {
+                            if !closed[i].1.contains(&range) {
+                                closed[i].1.push(range);
                             }
                         }
-                        None => closed.push((copy.clone(), vec![range], from.clone())),
+                        None => {
+                            closed_at.insert(key, closed.len());
+                            closed.push((copy.clone(), vec![range], from.clone()));
+                        }
                     }
                 }
                 // Each write counts from the signal behind its list's group.
@@ -29463,6 +29483,7 @@ const WIDE_FROM: usize = 4;
 /// over threads, their wall time (us), their jobs (a copy each), the jobs'
 /// summed time, the longest job of each flush summed, and the time the
 /// submitting thread spent in jobs itself.
+#[cfg(feature = "diagnostics")]
 static WIDE_REFRESH: [std::sync::atomic::AtomicU64; 6] = [const { std::sync::atomic::AtomicU64::new(0) }; 6];
 
 /// A submission's refreshes not done yet, merged per buffer copy into the
@@ -29658,33 +29679,44 @@ impl Batch {
             // flush counts only its wall time, added once below through
             // [`count_wide_wall`]), so overlapping flushes cannot rewrite
             // each other's increments in `PREPARING[0]`.
-            let me = std::thread::current().id();
-            let times = std::sync::Arc::new([const { std::sync::atomic::AtomicU64::new(0) }; 3]);
-            let n = self.refreshes.len() as u64;
+            #[cfg(feature = "diagnostics")]
+            let (me, times, n) = (
+                std::thread::current().id(),
+                std::sync::Arc::new([const { std::sync::atomic::AtomicU64::new(0) }; 3]),
+                self.refreshes.len() as u64,
+            );
             let jobs: Vec<Box<dyn FnOnce() + Send>> = self
                 .refreshes
                 .drain(..)
                 .map(|gathered| {
+                    #[cfg(feature = "diagnostics")]
                     let times = times.clone();
                     Box::new(move || {
+                        #[cfg(feature = "diagnostics")]
                         let at = std::time::Instant::now();
                         let _ = Self::update(gathered);
-                        let us = at.elapsed().as_micros() as u64;
-                        times[0].fetch_add(us, Ordering::Relaxed);
-                        times[1].fetch_max(us, Ordering::Relaxed);
-                        if std::thread::current().id() == me {
-                            times[2].fetch_add(us, Ordering::Relaxed);
+                        #[cfg(feature = "diagnostics")]
+                        {
+                            let us = at.elapsed().as_micros() as u64;
+                            times[0].fetch_add(us, Ordering::Relaxed);
+                            times[1].fetch_max(us, Ordering::Relaxed);
+                            if std::thread::current().id() == me {
+                                times[2].fetch_add(us, Ordering::Relaxed);
+                            }
                         }
                     }) as Box<dyn FnOnce() + Send>
                 })
                 .collect();
             crate::shadow::wide_run(jobs);
-            let wall = started.elapsed().as_micros() as u64;
-            for (i, v) in [1, wall, n, times[0].load(Ordering::Relaxed), times[1].load(Ordering::Relaxed), times[2].load(Ordering::Relaxed)]
-                .into_iter()
-                .enumerate()
+            #[cfg(feature = "diagnostics")]
             {
-                WIDE_REFRESH[i].fetch_add(v, Ordering::Relaxed);
+                let wall = started.elapsed().as_micros() as u64;
+                for (i, v) in [1, wall, n, times[0].load(Ordering::Relaxed), times[1].load(Ordering::Relaxed), times[2].load(Ordering::Relaxed)]
+                    .into_iter()
+                    .enumerate()
+                {
+                    WIDE_REFRESH[i].fetch_add(v, Ordering::Relaxed);
+                }
             }
             count_wide_wall(&PREPARING[0], started.elapsed().as_nanos() as u64);
         } else {
