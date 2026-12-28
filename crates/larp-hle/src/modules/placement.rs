@@ -35,7 +35,13 @@
 //!   A mask a title image gives a thread with `SetThreadAffinityMask` (the
 //!   video library's, for its own threads: one console processor) is not
 //!   passed on either ([`SetThreadAffinityMask`]): it would take the thread
-//!   off those cores, or put it on one processor of them.
+//!   off those cores, or put it on one processor of them. That holds where
+//!   the cores are all alike and nothing is bound, too: a uniform host is
+//!   exactly where a raw console mask pins a thread to one of its
+//!   processors, and the scheduler spreads the thread better unpinned. In
+//!   `title` mode a mask of console processors is translated like a group
+//!   mask; a single host processor's mask past them is dropped; in `fast`,
+//!   `ccd` and `free` mode every mask is dropped.
 //!
 //!   A thread the card driver starts from the host's own side under Proton
 //!   is not a Windows thread: it takes its creator's mask (Linux), which is
@@ -842,6 +848,15 @@ pub extern "system" fn CreateThread(
     thread
 }
 
+/// A single host processor's mask in [`Mode::Title`] is a pin to one host
+/// processor, not a placement: dropped like a raw console mask.
+fn drop_single_processor(mask: u64, placed: Placed) -> Placed {
+    match placed {
+        Placed::AsItIs if mask.count_ones() == 1 => Placed::Dropped,
+        placed => placed,
+    }
+}
+
 fn place_affinity_mask(
     mode: Mode,
     mask: usize,
@@ -851,7 +866,7 @@ fn place_affinity_mask(
         return Placed::AsItIs;
     }
     match mode {
-        Mode::Title => place_title(mask as u64),
+        Mode::Title => drop_single_processor(mask as u64, place_title(mask as u64)),
         Mode::Fast | Mode::Ccd | Mode::Free => Placed::Dropped,
     }
 }
@@ -881,15 +896,27 @@ fn apply_affinity_mask(
 /// The mask `thread` currently runs on, as `SetThreadAffinityMask` would have
 /// returned had it changed it (`0` if `thread` is not a valid thread handle).
 fn current_thread_mask(thread: *mut c_void) -> usize {
+    if thread.is_null() {
+        return 0;
+    }
     let get = host!("kernel32.dll", "GetThreadGroupAffinity": extern "system" fn(*mut c_void, *mut GroupAffinity) -> i32);
     let mut previous = GroupAffinity { mask: 0, group: 0, reserved: [0; 3] };
-    if get(thread, &mut previous) == 0 { 0 } else { previous.mask }
+    if get(thread, &mut previous) != 0 && previous.mask != 0 {
+        return previous.mask;
+    }
+    // Where the thread's own group affinity cannot be read, the mask it is
+    // taken to have had is the process's.
+    let process = host!("kernel32.dll", "GetCurrentProcess": extern "system" fn() -> *mut c_void)();
+    let get = host!("kernel32.dll", "GetProcessAffinityMask": extern "system" fn(*mut c_void, *mut usize, *mut usize) -> i32);
+    let (mut allowed, mut system) = (0usize, 0usize);
+    if get(process, &mut allowed, &mut system) != 0 { allowed } else { 0 }
 }
 
 /// A title image's mask for a thread: in [`Mode::Fast`], [`Mode::Ccd`] and
-/// [`Mode::Free`] not passed on (the module's text; the answer is the mask
-/// the thread already has); in [`Mode::Title`] translated from console
-/// processors to host cores just like [`SetThreadGroupAffinity`].
+/// [`Mode::Free`] not passed on as it was given (the module's text; the
+/// answer is the mask the thread already has); in [`Mode::Title`] translated
+/// from console processors to host cores like [`SetThreadGroupAffinity`], and
+/// a single host processor's mask dropped.
 pub extern "system" fn SetThreadAffinityMask(thread: *mut c_void, mask: usize) -> usize {
     let action = place_affinity_mask(mode(), mask, placed);
     apply_affinity_mask(
@@ -946,20 +973,27 @@ enum Placed {
     /// [`Mode::Title`] when the host has no core for each console processor.
     Dropped,
     /// Passed to the host as it is: `mask == 0`, or in [`Mode::Title`] a mask
-    /// naming processors past the console's (the title's mask of "all", built
-    /// from the host's own count).
+    /// naming more than one processor past the console's (the title's mask of
+    /// "all", built from the host's own count); a single one of them is
+    /// dropped.
     AsItIs,
 }
 
 fn placed(mask: u64) -> Placed {
+    placed_with(mask, cores().as_ref().ok())
+}
+
+/// [`placed`], with the host's cores given (`None`: it has no core for each
+/// console processor).
+fn placed_with(mask: u64, cores: Option<&[u64; CONSOLE_PROCESSORS]>) -> Placed {
     if mask == 0 || mask >> CONSOLE_PROCESSORS != 0 {
         return Placed::AsItIs;
     }
-    match cores() {
-        Ok(cores) => Placed::Host(
+    match cores {
+        Some(cores) => Placed::Host(
             (0..CONSOLE_PROCESSORS).filter(|k| mask >> k & 1 == 1).fold(0, |host, k| host | cores[k]),
         ),
-        Err(_) => Placed::Dropped,
+        None => Placed::Dropped,
     }
 }
 
@@ -977,7 +1011,7 @@ fn place_group_affinity_mask(
         return None;
     }
     Some(match mode {
-        Mode::Title => placed(mask),
+        Mode::Title => drop_single_processor(mask, placed(mask)),
         Mode::Fast | Mode::Ccd | Mode::Free => Placed::Dropped,
     })
 }
@@ -1469,6 +1503,31 @@ mod tests {
     }
 
     #[test]
+    fn a_single_host_processor_past_the_console_is_not_a_placement() {
+        // Pure: masks past the console's processors never consult host cores.
+        assert_eq!(
+            place_group_affinity_mask(Mode::Title, 0, 1 << 20, 1),
+            Some(Placed::Dropped),
+        );
+        assert_eq!(
+            place_group_affinity_mask(Mode::Title, 0, 0xffff, 1),
+            Some(Placed::AsItIs),
+        );
+    }
+
+    #[test]
+    fn placed_with_translates_console_processors_and_drops_without_cores() {
+        let cores: [u64; CONSOLE_PROCESSORS] = std::array::from_fn(|k| 0b11 << (2 * k));
+        assert_eq!(
+            super::placed_with(0b1_1111 << 8, Some(&cores)),
+            Placed::Host(0b11_1111_1111 << 16),
+        );
+        assert_eq!(super::placed_with(0b1, Some(&cores)), Placed::Host(0b11));
+        assert_eq!(super::placed_with(0b1, None), Placed::Dropped);
+        assert_eq!(super::placed_with((1 << 16) - 1, None), Placed::AsItIs);
+    }
+
+    #[test]
     fn translated_group_affinity_uses_host_group_zero_and_clears_reserved() {
         let host = host_group_affinity(0x30);
         assert_eq!(host.mask, 0x30);
@@ -1522,9 +1581,13 @@ mod tests {
         assert_eq!(noted, Some((1 << 2, None, true)));
         assert_eq!(returned, 0x0fff);
 
-        let all_host = 1usize << CONSOLE_PROCESSORS;
+        let all_host = (1usize << (CONSOLE_PROCESSORS + 2)) - 1;
         let as_it_is = place_affinity_mask(Mode::Title, all_host, placed);
         assert_eq!(as_it_is, Placed::AsItIs);
+        // A single host processor's mask past the console's is dropped, not
+        // a pin to that one host processor.
+        let one_host = 1usize << CONSOLE_PROCESSORS;
+        assert_eq!(place_affinity_mask(Mode::Title, one_host, placed), Placed::Dropped);
         let mut forwarded = None;
         let returned = apply_affinity_mask(
             thread,
