@@ -4203,6 +4203,7 @@ fn read_back(
 /// What a copy of flattened `subresource` of a title-managed texture needs
 /// from the barriers, by the subresource's current host layout (`None` where
 /// the lookup found no such subresource).
+#[derive(Debug)]
 enum CopyBracket {
     /// `subresource` names no subresource of the texture: no copy is
     /// recorded.
@@ -4220,6 +4221,35 @@ fn copy_bracket(layout: Option<u32>) -> CopyBracket {
             CopyBracket::Unbracketed
         }
         Some(layout) => CopyBracket::Around(layout),
+    }
+}
+
+/// `LARP_PHOTO_COPY_BRACKET` (default on; an off word restores the older
+/// behaviour that trusts a layout that holds copy-source reads).
+fn photo_copy_bracket_requested(asked: Option<bool>) -> bool {
+    asked.unwrap_or(true)
+}
+
+fn photo_copy_bracket_forced() -> bool {
+    static ONCE: std::sync::LazyLock<bool> =
+        std::sync::LazyLock::new(|| photo_copy_bracket_requested(larp_core::switch::asked("LARP_PHOTO_COPY_BRACKET")));
+    *ONCE
+}
+
+/// Whether a readback item's copy takes the texture through the COPY_SOURCE
+/// layout. With `force`, a tracked `COMMON` (or other layout that merely
+/// holds copy-source reads) is still bracketed: on AMD with DCC metadata a
+/// copy out of a texture left in COMMON without a layout transition can read
+/// undecompressed blocks as black (the partial black blocks of saved phone
+/// photos, #2259 is bypassed for COMMON by `holds`). Only an explicit
+/// COPY_SOURCE layout needs no transition.
+fn item_copy_bracket(layout: Option<u32>, force: bool) -> CopyBracket {
+    match copy_bracket(layout) {
+        CopyBracket::Unbracketed if force => match layout {
+            Some(l) if l != crate::barriers::LAYOUT_COPY_SOURCE => CopyBracket::Around(l),
+            _ => CopyBracket::Unbracketed,
+        },
+        other => other,
     }
 }
 
@@ -4252,7 +4282,23 @@ pub(crate) fn copy_into_block(
     // `CopyTextureRegion`. Layer-owned textures (`rest().is_some()`) are
     // transitioned by `uses` via `own_use`.
     let bracket = if copy.rest().is_none() {
-        match copy_bracket(list.layout_of_now(&copy, subresource)) {
+        let layout = list.layout_of_now(&copy, subresource);
+        let force = photo_copy_bracket_forced();
+        let bracket = item_copy_bracket(layout, force);
+        static SAID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        if SAID.fetch_add(1, std::sync::atomic::Ordering::Relaxed) < 8 {
+            tracing::info!(
+                layout = ?layout,
+                stated_here = ?list.own_layout_of(&copy, subresource),
+                forced = force,
+                bracket = ?bracket,
+                rest = false,
+                pooled = copy.pooled(),
+                subresource,
+                "copies back: item copy layout bracket decision"
+            );
+        }
+        match bracket {
             CopyBracket::Invalid => return false,
             CopyBracket::Unbracketed => None,
             CopyBracket::Around(l) => {
@@ -4260,6 +4306,10 @@ pub(crate) fn copy_into_block(
             }
         }
     } else {
+        static SAID_REST: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        if SAID_REST.fetch_add(1, std::sync::atomic::Ordering::Relaxed) < 8 {
+            tracing::info!(rest = true, subresource, "copies back: item copy on a layer-owned texture (no layout bracket)");
+        }
         None
     };
     list.leave_mesh();
@@ -5886,11 +5936,39 @@ mod wait_tests;
 /// the layout lookup finds none, which is not the no-bracket path.
 #[cfg(test)]
 mod copy_bracket_tests {
-    use super::{CopyBracket, copy_bracket};
+    use super::{CopyBracket, copy_bracket, item_copy_bracket, photo_copy_bracket_requested};
     use crate::barriers::{
         ACCESS_COPY_SOURCE, LAYOUT_COMMON, LAYOUT_COPY_DEST, LAYOUT_COPY_SOURCE,
         LAYOUT_UNORDERED_ACCESS, WHOLE, holds, resolve_subresource_layout,
     };
+
+    #[test]
+    fn forced_photo_bracket_treats_common_as_needing_a_transition() {
+        // Without the switch, COMMON holds copy-source reads and is not bracketed.
+        assert!(holds(LAYOUT_COMMON, ACCESS_COPY_SOURCE));
+        assert!(matches!(item_copy_bracket(Some(LAYOUT_COMMON), false), CopyBracket::Unbracketed));
+        // With the switch, only an explicit COPY_SOURCE layout skips the bracket.
+        assert!(matches!(item_copy_bracket(Some(LAYOUT_COPY_SOURCE), true), CopyBracket::Unbracketed));
+        assert!(matches!(
+            item_copy_bracket(Some(LAYOUT_COMMON), true),
+            CopyBracket::Around(l) if l == LAYOUT_COMMON
+        ));
+        // Layouts that never held copy-source reads are bracketed either way.
+        for layout in [LAYOUT_UNORDERED_ACCESS, LAYOUT_COPY_DEST] {
+            assert!(matches!(item_copy_bracket(Some(layout), false), CopyBracket::Around(l) if l == layout));
+            assert!(matches!(item_copy_bracket(Some(layout), true), CopyBracket::Around(l) if l == layout));
+        }
+        // Out-of-range still fails closed even with the switch on.
+        assert!(matches!(item_copy_bracket(None, true), CopyBracket::Invalid));
+    }
+
+    #[test]
+    fn photo_copy_bracket_is_on_unless_switched_off() {
+        for on in [None, Some(true)] {
+            assert!(photo_copy_bracket_requested(on), "{on:?}");
+        }
+        assert!(!photo_copy_bracket_requested(Some(false)));
+    }
 
     #[test]
     fn out_of_range_subresource_fails_closed() {
