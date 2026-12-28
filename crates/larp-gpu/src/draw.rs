@@ -5254,15 +5254,21 @@ fn backed_view_size(size: u32, left: u64) -> u32 {
     u32::try_from(left).map_or(size, |left| size.min(left))
 }
 
+#[cfg(test)]
+const R16_INDICES: u32 = windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_R16_UINT.0 as u32;
+const R32_INDICES: u32 = windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_R32_UINT.0 as u32;
+
 /// The size an index buffer view of `size` bytes is bound with ([`backed_view_size`]), or
 /// `None`: the copy has no bytes at its address (whatever size the title set: the address may
-/// lie past the copy's end), which no indexed draw can read. A view the title set to no bytes
-/// at an address inside the copy stays one.
-fn index_view_size(size: u32, left: u64) -> Option<u32> {
+/// lie past the copy's end), or fewer bytes than one index of `format` are left. An indexed
+/// draw with an index buffer of no indices stops an RX 5000 card (Mesa's and AMD's own drivers
+/// name it a fault of GFX10.1), and would draw nothing.
+fn index_view_size(size: u32, left: u64, format: u32) -> Option<u32> {
     if left == 0 {
         return None;
     }
-    Some(backed_view_size(size, left))
+    let index = if format == R32_INDICES { 4 } else { 2 };
+    Some(backed_view_size(size, left)).filter(|&bytes| bytes >= index)
 }
 
 /// A kind of root argument a bind sends a host list ([`Sent`]).
@@ -7481,11 +7487,12 @@ impl State {
             let Some(shadow) = self.memo.find(v.address, u64::from(v.size), Asker::Index) else {
                 return false;
             };
-            // An indexed draw needs its index buffer, so a copy with no bytes there drops the draw
-            // (a vertex slot, above, is left unbound).
-            let Some(size) = index_view_size(v.size, shadow.left(v.address)) else {
+            // An indexed draw needs its index buffer, so a copy with no bytes there, or a view
+            // of no indices, drops the draw (a vertex slot, above, is left unbound).
+            let Some(size) = index_view_size(v.size, shadow.left(v.address), v.format) else {
                 once!(
-                    "index buffer view: dropped the draw, its host copy has no bytes at the view's address"
+                    size = v.size,
+                    "index buffer view: of no indices, or its host copy has no bytes at the view's address, dropped the draw"
                 );
                 return false;
             };
@@ -15044,18 +15051,31 @@ mod tests {
     }
 
     /// An index view the copy backs is bound cut to it; one at the copy's
-    /// end drops the draw; one the title set to no bytes is kept as it is.
+    /// end, one the title set to no (or less than one) index, drops the draw.
     #[test]
     fn an_index_view_with_no_bytes_behind_it_drops_the_draw() {
-        assert_eq!(index_view_size(64, 4096), Some(64));
-        assert_eq!(index_view_size(64, 10), Some(10));
-        assert_eq!(index_view_size(64, 0), None);
+        let (short, long) = (R16_INDICES, R32_INDICES);
+        assert_eq!(index_view_size(64, 4096, short), Some(64));
+        assert_eq!(index_view_size(64, 10, short), Some(10));
+        assert_eq!(index_view_size(64, 0, short), None);
         // No bytes of the copy at the address, whatever size the title set: an address past
         // the copy's end makes `Shadow::owned_use` compute `start + len - address` below zero.
-        assert_eq!(index_view_size(0, 0), None);
-        assert_eq!(index_view_size(u32::MAX, 0), None);
-        assert_eq!(index_view_size(0, 4096), Some(0));
-        assert_eq!(index_view_size(0, 1), Some(0));
+        assert_eq!(index_view_size(0, 0, short), None);
+        assert_eq!(index_view_size(u32::MAX, 0, short), None);
+        assert_eq!(index_view_size(0, 4096, short), None);
+        assert_eq!(index_view_size(0, 1, short), None);
+        for (size, left, format, made) in [
+            (0, 64, short, None),
+            (0, 64, long, None),
+            (1, 64, short, None),
+            (2, 64, short, Some(2)),
+            (2, 64, long, None),
+            (4096, 3, long, None),
+            (4096, 4, long, Some(4)),
+            (4096, 65536, short, Some(4096)),
+        ] {
+            assert_eq!(index_view_size(size, left, format), made, "{size} {left} {format}");
+        }
     }
 
     /// What `root_at` and `bind_heap_table_zeros` send the host list: an unresolved view of
