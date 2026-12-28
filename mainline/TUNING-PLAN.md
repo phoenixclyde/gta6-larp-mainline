@@ -608,7 +608,7 @@
 ### 0.3 本轮进度（脚本生成，勿手改）
 
 <!-- PROGRESS:START -->
-Last computed: **2026-12-28 19:41** (by `mainline/scripts/plan_status.py`)
+Last computed: **2026-12-28 19:45** (by `mainline/scripts/plan_status.py`)
 
 - 总事项: 580（有效 574，取消 6）
 - 状态: DONE 202 · DOING 60 · NEXT 0 · TODO 294 · BLOCKED 18 · CANCELLED 6
@@ -809,6 +809,7 @@ Last computed: **2026-12-28 19:41** (by `mainline/scripts/plan_status.py`)
 | R-20261228-21 | 2026-12-28 18:36 | 195/574 | 34.0% (加权 39.2%) | R-137: ported aetos 21b9863aa3 (resource TARGETS_AT/ADDRESSED RwLock; a1a6cc4d); 3 candidates assessed. B26-1 world running (resumed after Esc from pause menu). Cache NONE. Ledger 580. |
 | R-20261228-22 | 2026-12-28 19:17 | 195/574 | 34.0% (加权 39.2%) | R-135: B26 built (91D175A6) deployed, B26-1 PID 8792 ran world ~33min then mimalloc MI_SECURE abort at HostList::marker note_program (same family as B24-1); log archived + dump found; B26-2 PID 3568 launched post PASS and in world, watch/fps running. Cache NONE. |
 | R-20261228-23 | 2026-12-28 19:41 | 202/574 | 35.2% (加权 40.4%) | R-139: T-425(部分适配 host closed/owners/Item 预算)、T-519(WIDE_REFRESH 门控)、T-530(GPU 失败退出码带移除原因) 移植 DONE；T-342/T-352/T-552/T-558 既有等价结项；T-523/T-524/T-527/T-541/T-542/T-545/T-546 评估；B26-2 世界运行中 |
+| R-20261228-24 | 2026-12-28 19:45 | 202/574 | 35.2% (加权 40.4%) | R-139 addendum: analyze.py 设备移除退出码补齐 reset/driver-internal（83ec859f，T-530 配套） |
 <!-- HISTORY:END -->
 
 ### 0.5 总账（唯一台账，按编号）
