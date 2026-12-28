@@ -149,16 +149,16 @@ extern "system" fn fence_wait_detour(obj: *const c_void, expected: u64, desc: *c
         }
         if !woken {
             TIMEOUTS.fetch_add(1, Ordering::Relaxed);
-            let waited = began.elapsed();
-            if waited >= say {
-                tracing::warn!(
-                    expected,
-                    observed,
-                    s = waited.as_secs(),
-                    "hook: a title fence has not been reached; its signal may stand behind another queue's wait"
-                );
-                say *= 2;
-            }
+        }
+        let waited = began.elapsed();
+        if waited >= say {
+            tracing::warn!(
+                expected,
+                observed,
+                s = waited.as_secs(),
+                "hook: a title fence has not been reached; its signal may stand behind another queue's wait"
+            );
+            say = say.saturating_mul(2);
         }
     }
 }
