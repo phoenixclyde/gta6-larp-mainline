@@ -575,7 +575,7 @@ fn rows_cover_capture_bpp(
 /// filter byte 0 per row, then the RGB of every `step`th pixel of every
 /// `step`th row ([`saved_size`]). Returns `None` on zero dimensions, size
 /// overflow, or a truncated `rows` buffer.
-#[cfg(any(test, feature = "diagnostics"))]
+#[cfg(test)]
 fn png_rows(
     width: u32,
     height: u32,
@@ -587,6 +587,7 @@ fn png_rows(
     png_rows_encoded(width, height, pitch, PixelEncoding::from_bgra(bgra), rows, full)
 }
 
+#[cfg(test)]
 fn png_rows_encoded(
     width: u32,
     height: u32,
@@ -595,41 +596,125 @@ fn png_rows_encoded(
     rows: &[u8],
     full: bool,
 ) -> Option<(u32, u32, Vec<u8>)> {
+    prepare_rows(width, height, pitch, encoding, rows, full).map(PreparedRows::decode)
+}
+
+#[cfg(any(test, feature = "diagnostics"))]
+fn prepare_png_rows(
+    width: u32,
+    height: u32,
+    pitch: usize,
+    bgra: bool,
+    rows: &[u8],
+    full: bool,
+) -> Option<PreparedRows> {
+    prepare_rows(width, height, pitch, PixelEncoding::from_bgra(bgra), rows, full)
+}
+
+/// Raw rows copied off the caller's buffer for the capture thread: colour
+/// decoding, PNG compression and writing happen there, so the presenting
+/// thread only takes the rows of a picture.
+struct PreparedRows {
+    width: u32,
+    height: u32,
+    source_width: u32,
+    step: usize,
+    row_stride: usize,
+    bpp: usize,
+    encoding: PixelEncoding,
+    kept: Vec<u8>,
+}
+
+/// Copies the rows needed for the saved picture out of `rows`, validating
+/// dimensions, size overflow and row coverage first. Returns `None` on zero
+/// dimensions, size overflow, or a truncated `rows` buffer.
+fn prepare_rows(
+    width: u32,
+    height: u32,
+    pitch: usize,
+    encoding: PixelEncoding,
+    rows: &[u8],
+    full: bool,
+) -> Option<PreparedRows> {
     let (w, h, step) = saved_size(width, height, full)?;
-    let raw_len = raw_byte_len(w, h)?;
+    raw_byte_len(w, h)?;
     let bpp = encoding.bpp();
     if !rows_cover_capture_bpp(width, height, pitch, w, h, step, bpp, rows.len()) {
         return None;
     }
-    let mut raw = Vec::with_capacity(raw_len);
+    // Bytes the decoder reads from one pixel at its offset.
+    let read_bytes = match encoding {
+        PixelEncoding::Rgba8 | PixelEncoding::Bgra8 => 3,
+        PixelEncoding::Rgb10A2Pq | PixelEncoding::Rgb10A2Sdr => 4,
+        PixelEncoding::Rgba16F => 6,
+    };
+    let max_x = step.saturating_mul(w as usize - 1).min(width as usize - 1);
+    let row_stride = max_x.checked_mul(bpp)?.checked_add(read_bytes)?;
+    let mut kept = Vec::with_capacity(row_stride.checked_mul(h as usize)?);
     for y in 0..h as usize {
-        raw.push(0);
-        let row = &rows[step.saturating_mul(y).min(height as usize - 1) * pitch..];
-        for x in 0..w as usize {
-            let off = step.saturating_mul(x).min(width as usize - 1) * bpp;
-            match encoding {
-                PixelEncoding::Rgba8 => raw.extend_from_slice(&row[off..off + 3]),
-                PixelEncoding::Bgra8 => raw.extend([row[off + 2], row[off + 1], row[off]]),
-                PixelEncoding::Rgb10A2Pq => {
-                    let word = u32::from_le_bytes([row[off], row[off + 1], row[off + 2], row[off + 3]]);
-                    raw.extend(hdr10_pq_to_srgb(word));
-                }
-                PixelEncoding::Rgb10A2Sdr => {
-                    let word =
-                        u32::from_le_bytes([row[off], row[off + 1], row[off + 2], row[off + 3]]);
-                    raw.extend(rgb10a2_g22_to_srgb(word));
-                }
-                PixelEncoding::Rgba16F => {
-                    let ch = |i: usize| {
-                        let bits = u16::from_le_bytes([row[off + i * 2], row[off + i * 2 + 1]]);
-                        f16_to_f32(bits)
-                    };
-                    raw.extend(linear_to_srgb([ch(0), ch(1), ch(2)]));
+        let start = step
+            .saturating_mul(y)
+            .min(height as usize - 1)
+            .checked_mul(pitch)?;
+        let row = rows.get(start..start.checked_add(row_stride)?)?;
+        kept.extend_from_slice(row);
+    }
+    Some(PreparedRows {
+        width: w,
+        height: h,
+        source_width: width,
+        step,
+        row_stride,
+        bpp,
+        encoding,
+        kept,
+    })
+}
+
+impl PreparedRows {
+    /// Reads the colours of every kept pixel into 8-bit RGB PNG scanlines.
+    fn decode(self) -> (u32, u32, Vec<u8>) {
+        let raw_len =
+            raw_byte_len(self.width, self.height).expect("prepared rows have valid dimensions");
+        let mut raw = Vec::with_capacity(raw_len);
+        for row in self.kept.chunks_exact(self.row_stride) {
+            raw.push(0);
+            for x in 0..self.width as usize {
+                let off =
+                    self.step.saturating_mul(x).min(self.source_width as usize - 1) * self.bpp;
+                match self.encoding {
+                    PixelEncoding::Rgba8 => raw.extend_from_slice(&row[off..off + 3]),
+                    PixelEncoding::Bgra8 => raw.extend([row[off + 2], row[off + 1], row[off]]),
+                    PixelEncoding::Rgb10A2Pq => {
+                        let word = u32::from_le_bytes([
+                            row[off],
+                            row[off + 1],
+                            row[off + 2],
+                            row[off + 3],
+                        ]);
+                        raw.extend(hdr10_pq_to_srgb(word));
+                    }
+                    PixelEncoding::Rgb10A2Sdr => {
+                        let word = u32::from_le_bytes([
+                            row[off],
+                            row[off + 1],
+                            row[off + 2],
+                            row[off + 3],
+                        ]);
+                        raw.extend(rgb10a2_g22_to_srgb(word));
+                    }
+                    PixelEncoding::Rgba16F => {
+                        let ch = |i: usize| {
+                            let bits = u16::from_le_bytes([row[off + i * 2], row[off + i * 2 + 1]]);
+                            f16_to_f32(bits)
+                        };
+                        raw.extend(linear_to_srgb([ch(0), ch(1), ch(2)]));
+                    }
                 }
             }
         }
+        (self.width, self.height, raw)
     }
-    Some((w, h, raw))
 }
 
 fn f16_to_f32(bits: u16) -> f32 {
@@ -656,24 +741,27 @@ fn f16_to_f32(bits: u16) -> f32 {
     f32::from_bits(out)
 }
 
-fn hdr10_pq_to_srgb(word: u32) -> [u8; 3] {
+/// The PQ to SDR scale of each 10-bit code: a frame has millions of them.
+static PQ_SDR: std::sync::LazyLock<[f32; 1024]> = std::sync::LazyLock::new(|| {
     const M1: f32 = 2610.0 / 16384.0;
     const M2: f32 = 2523.0 / 32.0;
     const C1: f32 = 3424.0 / 4096.0;
     const C2: f32 = 2413.0 / 128.0;
     const C3: f32 = 2392.0 / 128.0;
     const SDR_WHITE_NITS: f32 = 203.0;
-
-    let pq_to_sdr = |code: u32| -> f32 {
+    std::array::from_fn(|code| {
         let pq = (code as f32 / 1023.0).clamp(0.0, 1.0);
         let p = pq.powf(1.0 / M2);
         let num = (p - C1).max(0.0);
         let den = (C2 - C3 * p).max(1e-6);
         (num / den).powf(1.0 / M1) * (10000.0 / SDR_WHITE_NITS)
-    };
-    let r20 = pq_to_sdr(word & 0x3ff);
-    let g20 = pq_to_sdr((word >> 10) & 0x3ff);
-    let b20 = pq_to_sdr((word >> 20) & 0x3ff);
+    })
+});
+
+fn hdr10_pq_to_srgb(word: u32) -> [u8; 3] {
+    let r20 = PQ_SDR[(word & 0x3ff) as usize];
+    let g20 = PQ_SDR[((word >> 10) & 0x3ff) as usize];
+    let b20 = PQ_SDR[((word >> 20) & 0x3ff) as usize];
 
     // BT.2020 -> Rec.709 linear matrix
     let r709 = 1.6605 * r20 - 0.5876 * g20 - 0.0728 * b20;
@@ -746,7 +834,7 @@ fn save_as(name: &str, width: u32, height: u32, pitch: usize, bgra: bool, rows: 
             max_full_raw_bytes: MAX_FULL_RAW_BYTES,
             budget: &WRITER_BUDGET,
         },
-        png_rows,
+        prepare_png_rows,
         |write| {
             std::thread::Builder::new()
                 .name("capture".into())
@@ -756,12 +844,15 @@ fn save_as(name: &str, width: u32, height: u32, pitch: usize, bgra: bool, rows: 
     );
 }
 
+/// Resolves the capture plan and reserves writer budget, then copies the raw
+/// rows on this thread. Colour decoding, PNG compression and disk I/O run on
+/// the spawned thread.
 fn save_as_with<'a>(
     folder: &std::path::Path,
     name: &str,
     frame: CaptureFrame<'_>,
     policy: CapturePolicy<'a>,
-    build_rows: impl FnOnce(u32, u32, usize, bool, &[u8], bool) -> Option<(u32, u32, Vec<u8>)>,
+    copy_rows: impl FnOnce(u32, u32, usize, bool, &[u8], bool) -> Option<PreparedRows>,
     spawn: impl FnOnce(Box<dyn FnOnce() + Send + 'a>) -> std::io::Result<()>,
 ) -> bool {
     let Some(plan) = resolve_capture_plan(
@@ -802,7 +893,7 @@ fn save_as_with<'a>(
         );
         return false;
     };
-    let Some((w, h, raw)) = build_rows(
+    let Some(prepared) = copy_rows(
         frame.width,
         frame.height,
         frame.pitch,
@@ -815,6 +906,7 @@ fn save_as_with<'a>(
     let path = folder.join(format!("{name}.png"));
     let write = Box::new(move || {
         let _permit = permit;
+        let (w, h, raw) = prepared.decode();
         write_png(&path, w, h, &raw);
     });
     if let Err(e) = spawn(write) {
@@ -949,13 +1041,17 @@ fn read_back_of(
 }
 
 /// Saves `rows` as a full-size PNG at `path` (a screenshot's own file), on
-/// a thread of its own; the layer's panel is out of `rows`.
+/// a thread of its own; the layer's panel is out of `rows`. Only the raw
+/// rows are copied here; their colours are read on the capture thread.
 fn save_shot(path: PathBuf, width: u32, height: u32, pitch: usize, encoding: PixelEncoding, rows: &[u8]) {
-    let Some((w, h, raw)) = png_rows_encoded(width, height, pitch, encoding, rows, true) else {
+    let Some(prepared) = prepare_rows(width, height, pitch, encoding, rows, true) else {
         tracing::warn!(path = %path.display(), "capture: screenshot not saved; picture rows unusable");
         return;
     };
-    let write = Box::new(move || write_png(&path, w, h, &raw));
+    let write = Box::new(move || {
+        let (w, h, raw) = prepared.decode();
+        write_png(&path, w, h, &raw);
+    });
     if let Err(e) = std::thread::Builder::new().name("capture".into()).spawn(write) {
         tracing::warn!(error = %e, "capture: screenshot not saved; no thread for it");
     }
@@ -1002,7 +1098,7 @@ pub(crate) fn save_read_back(
                     max_full_raw_bytes: MAX_FULL_RAW_BYTES,
                     budget: &WRITER_BUDGET,
                 },
-                |w, h, p, _, r, full| png_rows_encoded(w, h, p, encoding, r, full),
+                |w, h, p, _, r, full| prepare_rows(w, h, p, encoding, r, full),
                 |write| {
                     std::thread::Builder::new()
                         .name("capture".into())
@@ -2294,8 +2390,8 @@ mod probe_shape_tests {
 mod png_tests {
     use super::{
         CaptureFrame, CapturePlan, CapturePolicy, MAX_FULL_RAW_BYTES, MAX_IN_FLIGHT_RAW_BYTES,
-        WriterBudget, full_size, png_rows, raw_byte_len, resolve_capture_plan, save_as_with,
-        saved_size, take_warn_once,
+        WriterBudget, full_size, png_rows, prepare_png_rows, raw_byte_len, resolve_capture_plan,
+        save_as_with, saved_size, take_warn_once,
     };
     use std::path::Path;
     use std::sync::{Arc, atomic::{AtomicBool, AtomicUsize, Ordering}};
@@ -2610,7 +2706,7 @@ mod png_tests {
             full_policy(budget),
             |width, height, pitch, bgra, rows, full| {
                 built.fetch_add(1, Ordering::Relaxed);
-                png_rows(width, height, pitch, bgra, rows, full)
+                prepare_png_rows(width, height, pitch, bgra, rows, full)
             },
             |job| {
                 held_job = Some(job);
@@ -2679,7 +2775,7 @@ mod png_tests {
             "spawn-fail",
             frame,
             full_policy(&thread_budget),
-            png_rows,
+            prepare_png_rows,
             |_| Err(std::io::Error::other("simulated thread spawn failure")),
         ));
         assert_eq!(thread_budget.snapshot(), (0, 0));
