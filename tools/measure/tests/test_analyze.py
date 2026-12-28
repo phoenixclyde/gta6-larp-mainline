@@ -556,11 +556,13 @@ class AnalyzeTests(unittest.TestCase):
                 self.assertIn("device_removed", report["flags"])
 
     def test_device_removal_exit_code_in_log(self):
-        log = support.GOOD_LOG.replace("title exited with 0", "title exited with -2005270523")
-        code, report, _, _ = self.run_case(log_text=log)
-        self.assertEqual(code, 1)
-        self.assertIn("device_removed", report["flags"])
-        self.assertEqual(report["capture"]["title_exit_code"], -2005270523)
+        for exit_code in (-2005270523, -2005270522, -2005270521, -2005270496):
+            with self.subTest(exit_code=exit_code):
+                log = support.GOOD_LOG.replace("title exited with 0", f"title exited with {exit_code}")
+                code, report, _, _ = self.run_case(log_text=log)
+                self.assertEqual(code, 1)
+                self.assertIn("device_removed", report["flags"])
+                self.assertEqual(report["capture"]["title_exit_code"], exit_code)
 
     def test_title_abort_or_terminate_is_crash(self):
         for line in (
