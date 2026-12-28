@@ -492,6 +492,9 @@ const RUNTIME_ONLY: &[&str] = &[
     // Freed-range write probe (`freedwatch`): reads only, never a pipeline's
     // description or translation.
     "LARP_FREED_WRITE_PROBE",
+    // Photo-reader row pitch correction (`copyback`): CPU-side reader layout
+    // only, never a pipeline's description or translation.
+    "LARP_PHOTO_LAYOUT",
     // Destination check of bottom-of-pipe writes (`queue`): report only,
     // never a pipeline input.
     "LARP_WRITE_DEST_CHECK",
@@ -2636,6 +2639,8 @@ mod tests {
         assert!(!affects_blobs(OsStr::new("LARP_PTR35_PROBE")));
         assert!(RUNTIME_ONLY.contains(&"LARP_FREED_WRITE_PROBE"));
         assert!(!affects_blobs(OsStr::new("LARP_FREED_WRITE_PROBE")));
+        assert!(RUNTIME_ONLY.contains(&"LARP_PHOTO_LAYOUT"));
+        assert!(!affects_blobs(OsStr::new("LARP_PHOTO_LAYOUT")));
         assert!(RUNTIME_ONLY.contains(&"LARP_WRITE_DEST_CHECK"));
         assert!(!affects_blobs(OsStr::new("LARP_WRITE_DEST_CHECK")));
         assert!(RUNTIME_ONLY.contains(&"LARP_ALLOW_TAA_OFF"));
