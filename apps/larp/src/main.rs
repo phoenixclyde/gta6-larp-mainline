@@ -80,6 +80,7 @@ fn open_shader_replacements() -> Result<()> {
 // Verified against bundled libmimalloc-sys-0.1.49 v3 (`mimalloc/v3/include/mimalloc.h`
 // and `mimalloc/v3/include/mimalloc-stats.h`); requires mimalloc v3
 // (`MI_STAT_VERSION == 5`; not `v2`, where `_mi_option_last == 38`).
+const MI_OPTION_SHOW_ERRORS: std::ffi::c_int = 0;
 const MI_OPTION_PURGE_DELAY: std::ffi::c_int = 15;
 const MI_OPTION_PAGE_COMMIT_ON_DEMAND: std::ffi::c_int = 40;
 const PURGE_DELAY_MS: std::ffi::c_long = 200;
@@ -175,6 +176,12 @@ fn init_mimalloc_tuning() {
     if MIMALLOC_TUNED.compare_exchange(0, 1, AcqRel, Acquire).is_ok() {
         // SAFETY: `mi_option_set_default` does not allocate and preserves explicit `MIMALLOC_*` env overrides.
         unsafe {
+            // Release builds default `mi_option_show_errors` to 0, which drops the
+            // allocator's own report of a corrupted free list (`mimalloc: error:
+            // corrupted free list entry of size ... at ...: value 0x...`) before
+            // `_mi_error_message` aborts. Turn it on so the line reaches stderr
+            // (`play.log.err` -> `play.log`); the abort itself is unchanged.
+            mi_option_set_default(MI_OPTION_SHOW_ERRORS, 1);
             mi_option_set_default(MI_OPTION_PURGE_DELAY, PURGE_DELAY_MS);
             mi_option_set_default(MI_OPTION_PAGE_COMMIT_ON_DEMAND, 1);
         }
@@ -226,9 +233,10 @@ unsafe impl std::alloc::GlobalAlloc for TunedMiMalloc {
 /// no fixed address, only a hint from 2 TiB up that falls back to an
 /// address the OS picks when that range is taken, so its blocks normally
 /// lie above 2^40 as the system heap's do: the same exposure, not a
-/// guarantee. `TunedMiMalloc` sets defaults `MI_OPTION_PURGE_DELAY = 200` ms
-/// and `MI_OPTION_PAGE_COMMIT_ON_DEMAND = 1` before the first allocation
-/// (while preserving explicit `MIMALLOC_*` environment overrides).
+/// guarantee. `TunedMiMalloc` sets defaults `MI_OPTION_SHOW_ERRORS = 1`,
+/// `MI_OPTION_PURGE_DELAY = 200` ms and `MI_OPTION_PAGE_COMMIT_ON_DEMAND = 1`
+/// before the first allocation (while preserving explicit `MIMALLOC_*`
+/// environment overrides).
 #[cfg(not(feature = "diagnostics"))]
 #[global_allocator]
 static HEAP: TunedMiMalloc = TunedMiMalloc;
@@ -1691,14 +1699,17 @@ mod mimalloc_tuning_tests {
     use std::alloc::{GlobalAlloc, Layout};
 
     use super::{
-        MI_OPTION_PAGE_COMMIT_ON_DEMAND, MI_OPTION_PURGE_DELAY, MIMALLOC_TUNED, PURGE_DELAY_MS, TunedMiMalloc,
-        ensure_mimalloc_tuned, mi_option_get, mimalloc_commit,
+        MI_OPTION_PAGE_COMMIT_ON_DEMAND, MI_OPTION_PURGE_DELAY, MI_OPTION_SHOW_ERRORS, MIMALLOC_TUNED,
+        PURGE_DELAY_MS, TunedMiMalloc, ensure_mimalloc_tuned, mi_option_get, mimalloc_commit,
     };
 
     #[test]
     fn mimalloc_defaults_are_tuned_when_env_unset() {
         ensure_mimalloc_tuned();
         assert_eq!(MIMALLOC_TUNED.load(std::sync::atomic::Ordering::Acquire), 2);
+        if std::env::var_os("MIMALLOC_SHOW_ERRORS").is_none() {
+            assert_eq!(unsafe { mi_option_get(MI_OPTION_SHOW_ERRORS) }, 1);
+        }
         if std::env::var_os("MIMALLOC_PURGE_DELAY").is_none() {
             assert_eq!(unsafe { mi_option_get(MI_OPTION_PURGE_DELAY) }, PURGE_DELAY_MS);
         }
