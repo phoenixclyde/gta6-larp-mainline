@@ -2903,8 +2903,8 @@ mod host {
 
     use windows_sys::Win32::System::Threading::GetCurrentProcessId;
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-        GetAsyncKeyState, MAPVK_VK_TO_VSC_EX, MapVirtualKeyW, VK_DELETE, VK_DOWN, VK_INSERT,
-        VK_PRIOR, VK_RETURN,
+        GetAsyncKeyState, GetKeyboardLayout, MAPVK_VK_TO_VSC_EX, MapVirtualKeyW, VK_DELETE, VK_DOWN,
+        VK_INSERT, VK_PRIOR, VK_RETURN,
     };
     use windows_sys::Win32::UI::Input::XboxController::{
         XINPUT_GAMEPAD, XINPUT_GAMEPAD_A, XINPUT_GAMEPAD_B, XINPUT_GAMEPAD_BACK,
@@ -3203,6 +3203,25 @@ mod host {
     // Both Enter keys share VK_RETURN. With Num Lock off, the keypad also
     // shares VKs with the navigation cluster. Only the window message tells
     // us which physical key was pressed. GetAsyncKeyState still gates the VK.
+    /// The scan code of each virtual key on the calling thread's keyboard layout, asked of Windows
+    /// once and again when the layout is another.
+    fn scan_codes() -> [u32; 256] {
+        thread_local! {
+            static KEPT: std::cell::Cell<Option<(usize, [u32; 256])>> = const { std::cell::Cell::new(None) };
+        }
+        // SAFETY: plain query of the calling thread's layout.
+        let layout = unsafe { GetKeyboardLayout(0) } as usize;
+        KEPT.with(|kept| match kept.get() {
+            Some((of, codes)) if of == layout => codes,
+            _ => {
+                // SAFETY: plain query.
+                let codes = std::array::from_fn(|vk| unsafe { MapVirtualKeyW(vk as u32, MAPVK_VK_TO_VSC_EX) });
+                kept.set(Some((layout, codes)));
+                codes
+            }
+        })
+    }
+
     fn shared_key(vk: u16) -> bool {
         matches!(vk, VK_RETURN | VK_PRIOR..=VK_DOWN | VK_INSERT | VK_DELETE)
     }
@@ -3280,10 +3299,10 @@ mod host {
         }
 
         fn key_states(&self, held: impl Iterator<Item = u8>) -> Vec<KeyState> {
+            let codes = scan_codes();
             let mut keys = Vec::new();
             for vk in held {
-                // SAFETY: plain layout query.
-                let scan = scan_for(vk, unsafe { MapVirtualKeyW(u32::from(vk), MAPVK_VK_TO_VSC_EX) });
+                let scan = scan_for(vk, codes[usize::from(vk)]);
                 let key = |scan_code| KeyState {
                     scan_code,
                     virtual_key: vk,
@@ -3429,6 +3448,18 @@ mod host {
                 [b'A', b'B', b'Z']
             );
             assert!(keys.iter().all(|key| key.code_point == 0 && !key.dead_key));
+        }
+
+        #[test]
+        fn scan_codes_match_what_windows_reports_for_every_key() {
+            let codes = scan_codes();
+            for vk in 0..256u32 {
+                // SAFETY: plain query.
+                let asked = unsafe { MapVirtualKeyW(vk, MAPVK_VK_TO_VSC_EX) };
+                assert_eq!(codes[vk as usize], asked, "virtual key {vk:#x}");
+            }
+            // The cached table is the same on a second ask with the layout unchanged.
+            assert_eq!(scan_codes(), codes);
         }
 
         fn read_pair(keys: Vec<KeyState>) -> [(u8, u32); 2] {
