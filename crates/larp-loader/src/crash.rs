@@ -71,6 +71,13 @@ fn write_stderr_best_effort(text: &str) {
     write_best_effort(&mut std::io::stderr().lock(), text);
 }
 
+/// Prints to stderr. `eprint!` panics when that fails (the disk is full, the
+/// device is gone, memory ran out), and a panic in an exception handler ends
+/// the process with the first failure unsaid.
+fn say(text: &str) {
+    write_stderr_best_effort(text);
+}
+
 /// Appends a failure that is not an exception (the host GPU's) to the crash
 /// log, with the title's last debug output, and best-effort prints it.
 pub fn log_crash(text: &str) {
@@ -311,7 +318,7 @@ mod first_chance_reporter {
         }
         let dropped = DROPPED.swap(0, Ordering::Relaxed);
         if dropped != 0 {
-            eprintln!("larp: {dropped} first-chance report(s) not shown (the reporter was busy)");
+            super::say(&format!("larp: {dropped} first-chance report(s) not shown (the reporter was busy)\n"));
         }
     }
 
@@ -773,7 +780,7 @@ unsafe fn dump(info: *const EXCEPTION_POINTERS) {
         Ok((path, size)) => format!("larp: memory dump written: {} ({} MB)", path.display(), size >> 20),
         Err(why) => format!("larp: no memory dump: {why}"),
     };
-    eprintln!("{line}");
+    say(&format!("{line}\n"));
     append_to_log(&line);
 }
 
@@ -958,7 +965,7 @@ unsafe fn report(
 ) {
     if info.is_null() {
         let text = format!("larp: {what}: null exception pointers\n");
-        eprint!("{text}");
+        say(&text);
         if to_file {
             append_to_log(&text);
         }
@@ -968,7 +975,7 @@ unsafe fn report(
     let pointers = unsafe { &*info };
     if pointers.ExceptionRecord.is_null() || pointers.ContextRecord.is_null() {
         let text = format!("larp: {what}: exception record or context is null\n");
-        eprint!("{text}");
+        say(&text);
         if to_file {
             append_to_log(&text);
         }
@@ -997,7 +1004,7 @@ unsafe fn report(
     // lines before it), and kept for the file.
     let mut text = String::new();
     let mut line = |l: String| {
-        eprintln!("{l}");
+        say(&format!("{l}\n"));
         text.push_str(&l);
         text.push('\n');
     };
@@ -1131,7 +1138,7 @@ unsafe fn report(
     }
     if to_file {
         let said = title_output();
-        eprint!("{said}");
+        say(&said);
         text.push_str(&said);
         append_to_log(&text);
     }
@@ -1588,6 +1595,28 @@ fn memory_at(address: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Run by itself, with a stderr that refuses every write: `eprint!` there
+    /// ends the test process, `say` does not.
+    #[test]
+    fn a_refused_stderr_does_not_panic() {
+        const INNER: &str = "LARP_TEST_REFUSED_STDERR";
+        if std::env::var_os(INNER).is_some() {
+            assert!(std::panic::catch_unwind(|| eprint!("x")).is_err());
+            say("x");
+            return;
+        }
+        let exe = std::env::current_exe().unwrap();
+        let read_only = std::fs::File::open(&exe).unwrap();
+        let status = std::process::Command::new(&exe)
+            .args(["a_refused_stderr_does_not_panic", "--nocapture"])
+            .env(INNER, "1")
+            .stdout(std::process::Stdio::null())
+            .stderr(read_only)
+            .status()
+            .unwrap();
+        assert!(status.success());
+    }
 
     #[repr(C, align(8))]
     struct ThrowStorage([u8; 128]);
