@@ -1574,6 +1574,10 @@ pub struct Hooks {
     /// `WaitFrameEventX(origin)`. A record that has its token passes it,
     /// and the item makes no device call.
     pub post_frame_token: Option<Function>,
+    /// The number of the frame, as the title's shaders have it (`+0x5f0` of the frame's constants): it moves their
+    /// dither and noise on, for its own anti-aliasing to blend. Without that (the byte at the second address is not 1)
+    /// the function gives 0 for every frame and the title counts none.
+    pub frame_number: Option<(Function, usize)>,
     /// Its wait events and table locks (`apps/larp` `wait_events`).
     pub bit_pools: Option<BitPools>,
     pub fence_wait: Option<FenceWait>,
@@ -1924,6 +1928,8 @@ const HOOKS: &[Hooks] = &[Hooks {
     render_phases_create: Some(Function { rva: 0x1D8_7EF0, entry: &[0x41, 0x57, 0x41, 0x56, 0x56, 0x57], rip_relative: &[] }),
     // `push rsi`, `sub rsp, 30h`; `mov rsi, rcx` and a call follow.
     ingame_tick: Some(Function { rva: 0x81_2620, entry: &[0x56, 0x48, 0x83, 0xEC, 0x30], rip_relative: &[] }),
+    // `push rsi`, `sub rsp, 20h`; `cmp cs:g_taa, 1` follows.
+    frame_number: Some((Function { rva: 0x4E5_8110, entry: &[0x56, 0x48, 0x83, 0xEC, 0x20], rip_relative: &[] }, 0xAB4_6648)),
     // `sub rsp, 58h`, `mov rax, cs:g_frame_index`.
     post_frame_token: Some(Function {
         rva: 0x248_44D0,
@@ -3335,5 +3341,19 @@ mod tests {
             assert_eq!(fp.enforce_call.bytes[0], 0xE8);
             assert_eq!(fp.enforce_call.target(), fp.enforce_restrictions);
         }
+    }
+
+    /// The frame-number site and its TAA byte are the build's own, and the
+    /// prologue is one a detour can displace whole.
+    #[test]
+    fn the_frame_number_site_is_the_titles_prologue_beside_its_taa_byte() {
+        let (f, taa) = hooks(crate::KNOWN_BUILDS[0].blake3)
+            .and_then(|h| h.frame_number)
+            .expect("the build's frame number");
+        assert_eq!(f.rva, 0x4E5_8110);
+        assert_eq!(f.entry, &[0x56, 0x48, 0x83, 0xEC, 0x20]);
+        assert!(f.rip_relative.is_empty());
+        assert!((5..=19).contains(&f.entry.len()));
+        assert_eq!(taa, 0xAB4_6648);
     }
 }

@@ -440,6 +440,12 @@ pub fn external_requested() -> bool {
     external_requested_if(ready)
 }
 
+/// Whether an external PC upscaler (DLSS, FSR, or DittoSR) is enabled and
+/// ready to answer instead of the title's built-in upscaler.
+pub fn external_active() -> bool {
+    wanted() && NOT_USED.get().is_none() && upscaler_of(asked_for()) != OWN
+}
+
 /// [`external_requested`], with `ready` saying which upscalers can answer: a test has none loaded.
 pub fn external_requested_if(ready: impl Fn(u32) -> bool) -> bool {
     wanted() && answering(ASKED_UPSCALER.load(Relaxed), ready) != OWN

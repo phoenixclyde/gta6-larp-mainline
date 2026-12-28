@@ -632,6 +632,9 @@ const RUNTIME_ONLY: &[&str] = &[
     // Allowing `taa = 0` with an external upscaler (`larp_hle::settings`): a
     // settings-file acceptance rule; no pipeline follows from it.
     "LARP_ALLOW_TAA_OFF",
+    // Leaving the frame number the title gives its shaders as it is
+    // (`apps/larp` `hooks::frame_number`): title CPU code only, no pipeline.
+    "LARP_FRAME_NUMBER",
     // Frame-generation pacer spin margin (`dlssfg`): timing only, no pipeline.
     "LARP_FG_SPIN_US",
     // Idle read-only texture residency priority (`resource::idle`): a WDDM hint, no pipeline.
@@ -2627,6 +2630,8 @@ mod tests {
         assert!(!affects_blobs(OsStr::new("LARP_WRITE_DEST_CHECK")));
         assert!(RUNTIME_ONLY.contains(&"LARP_ALLOW_TAA_OFF"));
         assert!(!affects_blobs(OsStr::new("LARP_ALLOW_TAA_OFF")));
+        assert!(RUNTIME_ONLY.contains(&"LARP_FRAME_NUMBER"));
+        assert!(!affects_blobs(OsStr::new("LARP_FRAME_NUMBER")));
         for name in ["LARP_RT_SERIAL_BUILDS", "LARP_RT_BUILD_LOG", "LARP_RT_HOLD_FRAMES", "LARP_NO_LETTERBOX", "LARP_FG_SPIN_US", "LARP_RESIDENCY_IDLE_LOW", "LARP_DUALSENSE", "LARP_DLSS_INT8_DIR", "LARP_DSTORAGE_FILE_READS"] {
             assert!(RUNTIME_ONLY.contains(&name), "{name}");
             assert!(!affects_blobs(OsStr::new(name)), "{name}");
