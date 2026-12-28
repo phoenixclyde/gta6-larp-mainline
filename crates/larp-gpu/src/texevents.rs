@@ -4885,7 +4885,8 @@ struct Filled {
 /// How a title texture is detiled into its host copy: for the host copy it
 /// was worked out for.
 struct Fed {
-    host: std::sync::Weak<crate::resource::HostTexture>,
+    /// The host copy's monotonic identity (COM addresses are reused).
+    id: u64,
     layout: larp_formats::texture::Layout,
     /// By the first level uploaded (0: all).
     footprints: Vec<(u32, Arc<Footprints>)>,
@@ -5385,7 +5386,7 @@ fn feed_made(
         }
         let key = t.resource as usize;
         let known = with_objects(|o| {
-            o.fed.get(&key).filter(|f| std::ptr::eq(f.host.as_ptr(), Arc::as_ptr(&host))).map(|f| f.layout.clone())
+            o.fed.get(&key).filter(|f| f.id == host.id()).map(|f| f.layout.clone())
         });
         let layout = known.or_else(|| {
             let layout = crate::resource::texture_layout(&t.desc)?.planes.first()?.layout.clone();
@@ -5393,7 +5394,7 @@ fn feed_made(
                 return None;
             }
             with_objects(|o| {
-                o.fed.insert(key, Fed { host: Arc::downgrade(&host), layout: layout.clone(), footprints: Vec::new() })
+                o.fed.insert(key, Fed { id: host.id(), layout: layout.clone(), footprints: Vec::new() })
             });
             Some(layout)
         });
@@ -5414,14 +5415,14 @@ fn feed_made(
         let cached = with_objects(|o| {
             o.fed
                 .get(&key)
-                .filter(|f| std::ptr::eq(f.host.as_ptr(), Arc::as_ptr(&host)))
+                .filter(|f| f.id == host.id())
                 .and_then(|f| f.footprints.iter().find(|(at, _)| *at == first).map(|(_, f)| f.clone()))
         });
         let footprints = cached.or_else(|| {
             // SAFETY: a live resource.
             let f = Arc::new(footprints(&unsafe { host.texture.GetDesc() }, first, 0)?);
             with_objects(|o| {
-                if let Some(fed) = o.fed.get_mut(&key).filter(|f| std::ptr::eq(f.host.as_ptr(), Arc::as_ptr(&host))) {
+                if let Some(fed) = o.fed.get_mut(&key).filter(|f| f.id == host.id()) {
                     fed.footprints.push((first, f.clone()));
                 }
             });

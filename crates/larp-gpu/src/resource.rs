@@ -1461,6 +1461,7 @@ impl Memory {
 
 impl Drop for Memory {
     fn drop(&mut self) {
+        crate::freedwatch::note_freed(self.ptr.as_ptr() as usize, self.layout.size());
         match (self.attributes, ALLOCATOR.get()) {
             (Some(attributes), Some(&(_, free))) => free(self.ptr.as_ptr().cast(), attributes),
             // SAFETY: allocated in `new` with this layout.

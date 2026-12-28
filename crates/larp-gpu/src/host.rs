@@ -20618,7 +20618,9 @@ fn read_backs(list: &HostList) {
             if buffer.Map(0, None, Some(&mut data)).is_ok() && !data.is_null() {
                 let from = data.cast::<u8>().cast_const();
                 for (src, dst) in rows.offsets() {
-                    std::ptr::copy_nonoverlapping(from.add(src), (*at as *mut u8).add(dst), rows.row);
+                    let to = (*at as *mut u8).add(dst);
+                    crate::freedwatch::check("read_backs", to as usize, rows.row);
+                    std::ptr::copy_nonoverlapping(from.add(src), to, rows.row);
                 }
                 buffer.Unmap(0, None);
             }
@@ -29955,6 +29957,9 @@ fn copy_mapped_inner(
     }
     if len == 0 {
         return;
+    }
+    if title_dst {
+        crate::freedwatch::check("title copy", dst as usize, len);
     }
     #[cfg(feature = "diagnostics")]
     crate::regions::read_any(src as usize, len);
