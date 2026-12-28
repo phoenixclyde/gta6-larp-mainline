@@ -18631,6 +18631,7 @@ fn plan_card_order(runs: &[&HostList]) {
     // the title bytes it touches, the copy pointer it names). Kinds: 0 copy
     // (and its source second), 1 fill, 2 refresh, 3 other reads, 4 shader
     // writes, 5 a step that may write title memory anywhere.
+    // (Kinds 0 and 1 write the bytes `[from, to)`; a copy also depends on its source's bytes.)
     struct Item {
         list: usize,
         step_idx: usize,
@@ -18640,6 +18641,8 @@ fn plan_card_order(runs: &[&HostList]) {
         to: usize,
         src: usize,
         shadow_ptr: usize,
+        written: bool,
+        src_written: bool,
     }
     let mut items: Vec<Item> = Vec::new();
     for (i, list) in runs.iter().enumerate() {
@@ -18654,6 +18657,8 @@ fn plan_card_order(runs: &[&HostList]) {
                 to: from + len,
                 src,
                 shadow_ptr,
+                written: matches!(kind, 0 | 1) && any_written(from, from + len),
+                src_written: kind == 0 && any_written(src, src + len),
             };
             items.push(match step {
                 &Step::Copy(dst, src, len, _) => item(0, dst, len, src, 0),
@@ -18667,6 +18672,11 @@ fn plan_card_order(runs: &[&HostList]) {
             });
         }
     }
+    // A step that may write title memory anywhere settles the submission
+    // whatever is planned; noticed before the indexes below are built.
+    if items.iter().any(|t| t.kind == 5) {
+        return;
+    }
     // The ranges each copy's shaders write in this submission (`GpuWrite`
     // steps), by copy, as (list, from, to): asked for each fill and each
     // refresh below, where a search of all the steps cost 1.9% of the
@@ -18678,13 +18688,8 @@ fn plan_card_order(runs: &[&HostList]) {
     let shaders_write = |copy: usize, before_list: usize, from: usize, to: usize| {
         gpu_writes.get(&copy).is_some_and(|w| w.iter().any(|&(l, a, b)| l < before_list && a < to && from < b))
     };
-    // A step that may write title memory anywhere settles the submission
-    // whatever is planned.
-    if items.iter().any(|t| t.kind == 5) {
-        return;
-    }
     if fill_late() {
-        let met = items.iter().filter(|t| t.kind == 1 && any_written(t.from, t.to)).count();
+        let met = items.iter().filter(|t| t.kind == 1 && t.written).count();
         FILL_LATE[3].fetch_add(met as u64, Ordering::Relaxed);
     }
     let one_owner = |from: usize, to: usize| -> Option<usize> {
@@ -18715,7 +18720,7 @@ fn plan_card_order(runs: &[&HostList]) {
         match t.kind {
             1 if fill_late() => {
                 let (src, len, dst) = (t.from, t.to - t.from, t.src);
-                if !any_written(src, src + len) {
+                if !t.written {
                     continue;
                 }
                 if let Some(owner) = one_owner(src, src + len)
@@ -18736,11 +18741,11 @@ fn plan_card_order(runs: &[&HostList]) {
             }
             0 if copy_late() && card => {
                 let (dst, src, len) = (t.from, t.src, t.to - t.from);
-                if !any_written(src, src + len) && !any_written(dst, dst + len) {
+                if !t.src_written && !t.written {
                     continue;
                 }
                 let why: Result<Planned, &str> = (|| {
-                    if touches(&written, dst, dst + len) {
+                    if t.written {
                         return Err("flights write its destination");
                     }
                     let source = crate::shadow::find(src as u64, len as u64).ok_or("no host copy of its source")?;
@@ -18775,7 +18780,7 @@ fn plan_card_order(runs: &[&HostList]) {
                             (2 | 4, c_ptr) if c_ptr != 0 && c_ptr == key(&dest) => {}
                             // (Not a fill the plan may take to the card: that
                             // reads a copy's buffer after the card copies.)
-                            (1, _) if m < n && !(fill_late() && any_written(u.from, u.to)) => {}
+                            (1, _) if m < n && !(fill_late() && u.written) => {}
                             (2 | 3, _) if m < n => {}
                             (2, c_ptr) if c_ptr != 0 => {
                                 if c_ptr == key(&source) {
