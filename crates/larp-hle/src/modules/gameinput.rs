@@ -1612,6 +1612,7 @@ impl Hub {
         std::thread::spawn(move || {
             larp_tracy::thread_name("gameinput: poll");
             super::placement::title_thread();
+            host::above_the_title();
             loop {
                 std::thread::sleep(POLL);
                 hub.poll();
@@ -2899,6 +2900,7 @@ pub(crate) fn module() -> HleModule {
 
 /// Host input: XInput pads, the keyboard while our process has focus.
 mod host {
+    use std::sync::atomic::AtomicBool;
     use std::time::{Duration, Instant};
 
     use windows_sys::Win32::System::Threading::GetCurrentProcessId;
@@ -3065,6 +3067,10 @@ mod host {
         }
     }
 
+    /// Whether the last poll of the system keys had the focus: a press Windows remembers from
+    /// before that was another window's.
+    static FOLLOWED: AtomicBool = AtomicBool::new(false);
+
     /// Keys held down while our process has focus, none without it.
     pub(super) fn keys() -> Vec<KeyState> {
         static AT_FOCUS: Mutex<HeldAtFocus> = Mutex::new(HeldAtFocus::new());
@@ -3099,6 +3105,7 @@ mod host {
         }
 
         fn forget_cache(&self) {
+            FOLLOWED.store(false, Ordering::Relaxed);
             super::keyboard_state::focus_lost_if_active();
         }
 
@@ -3107,13 +3114,37 @@ mod host {
         }
 
         fn poll(&self) -> Vec<u8> {
+            if !focused() {
+                FOLLOWED.store(false, Ordering::Relaxed);
+                return Vec::new();
+            }
+            let followed = FOLLOWED.swap(true, Ordering::Relaxed);
             // Left/right modifier keys only, as devices report them; no mouse buttons (below 0x08).
             (0x08..=0xFE_u8)
                 .filter(|vk| !(0x10..=0x12).contains(vk))
                 // SAFETY: plain queries.
-                .filter(|&vk| unsafe { GetAsyncKeyState(i32::from(vk)) } < 0)
+                .filter(|&vk| pressed(unsafe { GetAsyncKeyState(i32::from(vk)) }, followed))
                 .collect()
         }
+    }
+
+    /// Whether a poll takes a key as down, from `GetAsyncKeyState`'s answer: down now, or
+    /// (`followed`) pressed since the poll before and up again already.
+    fn pressed(state: i16, followed: bool) -> bool {
+        state < 0 || followed && state & 1 != 0
+    }
+
+    /// Puts the calling thread, the poll's, above the title's threads. Upstream gates this with
+    /// `LARP_INPUT_PRIORITY`; this tree has no such switch, so it stays on as the raw mouse
+    /// thread's boost does.
+    pub(super) fn above_the_title() {
+        use windows_sys::Win32::System::Threading::{
+            GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_TIME_CRITICAL,
+        };
+        // SAFETY: the calling thread's own pseudo-handle.
+        let raised =
+            unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL) } != 0;
+        tracing::info!(raised, "input: the poll runs above the title's threads");
     }
 
     /// The keys that are held for the title. Without the focus both states are forgotten,
@@ -3332,6 +3363,15 @@ mod host {
         use std::cell::Cell;
 
         use super::*;
+
+        #[test]
+        fn a_key_tapped_between_two_polls_is_down_for_one() {
+            const DOWN: i16 = i16::MIN;
+            assert!(pressed(DOWN, false) && pressed(DOWN | 1, true));
+            assert!(pressed(1, true), "pressed and up again since the poll before");
+            assert!(!pressed(1, false), "pressed before the window had the focus");
+            assert!(!pressed(0, true));
+        }
 
         #[test]
         fn keys_down_at_the_focus_wait_for_their_release() {
