@@ -27718,7 +27718,8 @@ impl HostList {
     /// order recorded: the runtime's history of a list has the marker
     /// commands and not their texts, so the k-th marker is the k-th note.
     fn marker(&self, what: String, range: Option<(u64, u64)>) {
-        let text: Vec<u16> = what.encode_utf16().chain([0]).collect();
+        let mut text: Vec<u16> = what.encode_utf16().chain([0]).collect();
+        crate::ptr35::probe_vec("host marker text", &mut text, "text");
         const UNICODE: u32 = 0;
         // SAFETY: an open list; the marker is copied when recorded.
         unsafe {

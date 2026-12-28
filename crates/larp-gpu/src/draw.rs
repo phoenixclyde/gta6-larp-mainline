@@ -10361,6 +10361,7 @@ impl State {
             let picks: &[u32] = if table_plan.indexed.is_empty() && table_plan.halves.last().is_none_or(|&k| k < LIST_MOST) {
                 &table_plan.halves
             } else {
+                crate::ptr35::probe_vec("draw table_lists", selected, "selected");
                 selected.clear();
                 selected.extend(table_plan.indexed.iter().map(|index| {
                     let constant = self.user_value(compute, index.constant_slot, RootType::Constants, index.constant_dword);

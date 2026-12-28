@@ -917,12 +917,17 @@ pub extern "system" fn XApuDequeueResult(handle: *mut Connection, out: *mut ApuR
     if handle.is_null() || out.is_null() {
         return E_INVALIDARG;
     }
+    let handle = larp_gpu::ptr35::probe("apu dequeue", handle as usize as u64, "handle", None)
+        .map_or(handle, |fixed| fixed as usize as *mut Connection);
+    let out = larp_gpu::ptr35::probe("apu dequeue", out as usize as u64, "out", None)
+        .map_or(out, |fixed| fixed as usize as *mut ApuResult);
     // SAFETY: a connection from `XApuConnect`.
     let mut state = lock(unsafe { &*handle });
     let Some(result) = state.results.pop_front() else {
         return PENDING_RESULTS;
     };
     let stream = result.id.stream as usize;
+    larp_gpu::ptr35::probe_vec("apu dequeue", &mut state.queued, "queued");
     state.queued[stream] -= 1;
     state.dequeued = state.dequeued.wrapping_add(1);
     // SAFETY: the title passes room for one result.

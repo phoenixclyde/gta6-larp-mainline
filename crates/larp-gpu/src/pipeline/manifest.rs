@@ -486,6 +486,9 @@ const RUNTIME_ONLY: &[&str] = &[
     // Query own-memory probe (`query`): reporting or skipping a layer write,
     // never a pipeline input.
     "LARP_QUERY_OWN_CHECK",
+    // Bit-35 pointer diagnostic (`ptr35`): reads pointer values only, never a
+    // pipeline's description or translation.
+    "LARP_PTR35_PROBE",
     // Destination check of bottom-of-pipe writes (`queue`): report only,
     // never a pipeline input.
     "LARP_WRITE_DEST_CHECK",
@@ -2626,6 +2629,8 @@ mod tests {
         assert!(!affects_blobs(OsStr::new("LARP_EXCEPTION_LOG_ALL")));
         assert!(RUNTIME_ONLY.contains(&"LARP_QUERY_OWN_CHECK"));
         assert!(!affects_blobs(OsStr::new("LARP_QUERY_OWN_CHECK")));
+        assert!(RUNTIME_ONLY.contains(&"LARP_PTR35_PROBE"));
+        assert!(!affects_blobs(OsStr::new("LARP_PTR35_PROBE")));
         assert!(RUNTIME_ONLY.contains(&"LARP_WRITE_DEST_CHECK"));
         assert!(!affects_blobs(OsStr::new("LARP_WRITE_DEST_CHECK")));
         assert!(RUNTIME_ONLY.contains(&"LARP_ALLOW_TAA_OFF"));

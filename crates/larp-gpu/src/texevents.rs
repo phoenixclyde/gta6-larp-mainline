@@ -5365,7 +5365,12 @@ fn feed_made(
     unmade: &mut Vec<crate::object::This>,
 ) -> usize {
     let mut jobs = Vec::with_capacity(found.len());
-    for t in found {
+    for mut t in found {
+        if let Some(fixed) =
+            crate::ptr35::probe("texevents feed_made", t.resource as usize as u64, "t.resource", None)
+        {
+            t.resource = fixed as usize as crate::object::This;
+        }
         let kind = usize::from(!t.placed);
         let Some(host) = t.host else {
             add(counts.left + kind, 1);
