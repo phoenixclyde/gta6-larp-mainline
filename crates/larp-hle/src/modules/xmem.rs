@@ -1080,7 +1080,7 @@ pub extern "system" fn XMemFreeDefault(address: *mut c_void, attributes: u64) {
             return;
         };
         let layout = block.layout;
-        larp_gpu::freedwatch::note_freed(user as usize, layout.size());
+        larp_gpu::freedwatch::note_freed(user as usize - layout.align(), layout.size());
         counter_sub(&HEAP_BYTES, layout.size());
         let base = user.sub(layout.align());
         if block.fallback {

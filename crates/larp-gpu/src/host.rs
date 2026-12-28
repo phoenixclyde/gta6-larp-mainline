@@ -30729,6 +30729,7 @@ pub use larp_core::wine::on_wine;
 /// wrote), leaving pages that are not mapped alone. Whether every byte was
 /// written: if not, a 4 KiB piece or more was not (others may have been).
 pub(crate) fn write_mapped(dst: *mut u8, src: *const u8, len: usize) -> bool {
+    crate::freedwatch::check("write_mapped", dst as usize, len);
     use windows_sys::Win32::System::Diagnostics::Debug::ReadProcessMemory;
     use windows_sys::Win32::System::Threading::GetCurrentProcess;
     // Under Wine, writes into our own process (`NtWriteVirtualMemory`,

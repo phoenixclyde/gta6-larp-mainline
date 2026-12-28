@@ -7,8 +7,9 @@
 //! buffer went back to the allocator). With `LARP_FREED_WRITE_PROBE=1` this
 //! keeps a lock-free ring of the last few thousand title-memory frees
 //! (`Memory::drop`, `XMemFreeDefault`) and warns the first times a write into
-//! title memory overlaps one of them. Diagnostic only: it never changes what
-//! is written. Read once; runtime-only (no shader or pipeline input).
+//! title memory (`read_backs`, `host::write_mapped`, `copy_mapped` with a
+//! title destination) overlaps one of them. Diagnostic only: it never changes
+//! what is written. Read once; runtime-only (no shader or pipeline input).
 
 use std::sync::atomic::{AtomicU64, AtomicU8, Ordering::Acquire, Ordering::Relaxed, Ordering::Release};
 
