@@ -42,6 +42,7 @@ macro_rules! eprintln {
     };
 }
 #[cfg(not(test))]
+#[allow(unused_macros)]
 macro_rules! eprint {
     ($($text:tt)*) => {
         ::larp_core::out::stderr_text(format_args!($($text)*))
