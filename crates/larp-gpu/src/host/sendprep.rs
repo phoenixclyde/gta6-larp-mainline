@@ -156,9 +156,9 @@ fn summary(
                 Step::Host(_) => {}
             }
         }
-        for &(_, at, [row, rows, pitch]) in d.backs.iter() {
-            if row > 0 && rows > 0 {
-                let span = rows.saturating_sub(1).saturating_mul(pitch).saturating_add(row);
+        for &(_, at, rows) in d.backs.iter() {
+            let span = rows.written_span();
+            if span > 0 {
                 let (ba, bb) = page_align(at, at.saturating_add(span));
                 s.writes.push((0, ba, bb));
             }

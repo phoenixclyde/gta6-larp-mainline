@@ -833,6 +833,63 @@ pub(crate) struct PlacedFootprint {
     row_pitch: u32,
 }
 
+/// Where a read-back's rows land in the host staging buffer and in title
+/// memory. Both pitches and the distance between slices still come from
+/// the destination footprint; a source box or a nonzero destination origin
+/// only limits which rows and columns are written.
+#[derive(Clone, Copy)]
+pub(crate) struct ReadbackRows {
+    pub(crate) row: usize,
+    first_line: usize,
+    column: usize,
+    rows: usize,
+    slices: usize,
+    slice_rows: usize,
+    host_pitch: usize,
+    title_pitch: usize,
+}
+
+impl ReadbackRows {
+    /// Rows with no origin offset and one contiguous slice, as earlier
+    /// callers of `defer_read_back` pass them.
+    #[allow(dead_code)]
+    pub(crate) fn flat(row: usize, rows: usize, pitch: usize) -> Self {
+        Self {
+            row,
+            first_line: 0,
+            column: 0,
+            rows,
+            slices: 1,
+            slice_rows: rows,
+            host_pitch: row.next_multiple_of(256),
+            title_pitch: pitch,
+        }
+    }
+
+    pub(crate) fn offsets(self) -> impl Iterator<Item = (usize, usize)> {
+        (0..self.slices).flat_map(move |slice| {
+            (0..self.rows).map(move |line| {
+                let index = self.first_line + slice * self.slice_rows + line;
+                (index * self.host_pitch + self.column, index * self.title_pitch + self.column)
+            })
+        })
+    }
+
+    pub(crate) fn span(self) -> usize {
+        (self.first_line + (self.slices - 1) * self.slice_rows + self.rows - 1) * self.title_pitch
+            + self.column + self.row
+    }
+
+    /// Bytes from the first written byte to the end of the last written one,
+    /// or 0 if nothing is written.
+    pub(crate) fn written_span(self) -> usize {
+        if self.row == 0 || self.rows == 0 || self.slices == 0 {
+            return 0;
+        }
+        self.span()
+    }
+}
+
 /// Bytes, width and height of one complete storage block. Packed RGB
 /// (`R8G8_B8G8_UNORM` / `G8R8_G8B8_UNORM`, DXGI 68/69) shares two color
 /// components across two adjacent texels on the same row.
@@ -883,22 +940,46 @@ impl PlacedFootprint {
 
     /// For a read back through a host buffer: this footprint at offset 0
     /// with its rows pitched as the host wants them (multiples of 256
-    /// bytes), then the bytes that buffer needs, the bytes of a row, the
-    /// rows, and the title's own pitch.
-    pub(crate) fn host_rows(&self) -> Option<(PlacedFootprint, [u64; 4])> {
+    /// bytes), the bytes that buffer needs, and where the `[w, h, d]`
+    /// extent copied to destination origin `[x, y, z]` lands.
+    pub(crate) fn host_rows(
+        &self,
+        [x, y, z]: [u32; 3],
+        [w, h, d]: [u32; 3],
+    ) -> Option<(PlacedFootprint, u64, ReadbackRows)> {
         let (element, block_w, block_h) = texel_block(self.format)?;
-        let lines = (u64::from(self.height).div_ceil(block_h) * u64::from(self.depth)).max(1);
+        if w == 0 || h == 0 || d == 0 || z.checked_add(d)? > self.depth
+            || !u64::from(x).is_multiple_of(block_w) || !u64::from(y).is_multiple_of(block_h)
+            || u64::from(x.checked_add(w)?).div_ceil(block_w) > u64::from(self.width).div_ceil(block_w)
+            || u64::from(y.checked_add(h)?).div_ceil(block_h) > u64::from(self.height).div_ceil(block_h)
+        {
+            return None;
+        }
+        let slice_rows = u64::from(self.height).div_ceil(block_h);
+        let lines = (slice_rows * u64::from(self.depth)).max(1);
         let row = u64::from(self.width).div_ceil(block_w).checked_mul(element)?;
+        if lines > 1 && row > u64::from(self.row_pitch) {
+            return None;
+        }
         let pitch = row.max(1).checked_next_multiple_of(256)?;
         let host = PlacedFootprint {
             offset: 0,
             row_pitch: u32::try_from(pitch).ok()?,
             ..*self
         };
-        Some((
-            host,
-            [pitch.checked_mul(lines)?, row, lines, u64::from(self.row_pitch)],
-        ))
+        let size = pitch.checked_mul(lines)?;
+        u64::from(self.row_pitch).checked_mul(lines)?;
+        let rows = ReadbackRows {
+            row: (u64::from(w).div_ceil(block_w) * element) as usize,
+            first_line: (u64::from(z) * slice_rows + u64::from(y) / block_h) as usize,
+            column: (u64::from(x) / block_w * element) as usize,
+            rows: u64::from(h).div_ceil(block_h) as usize,
+            slices: d as usize,
+            slice_rows: slice_rows as usize,
+            host_pitch: pitch as usize,
+            title_pitch: self.row_pitch as usize,
+        };
+        Some((host, size, rows))
     }
 }
 const _: () = assert!(size_of::<PlacedFootprint>() == 32);
@@ -6026,10 +6107,64 @@ mod copyable_footprints_tests {
                 row_pitch: 256,
             };
             assert_eq!(odd_fp.bytes(), Some(256 * 2 + 12));
-            let (host, info) = odd_fp.host_rows().expect("host_rows");
+            let (host, size, rows) = odd_fp.host_rows([0; 3], [5, 3, 1]).expect("host_rows");
             assert_eq!(host.row_pitch, 256);
-            assert_eq!(info, [256 * 3, 12, 3, 256]);
+            assert_eq!((size, rows.row, rows.rows, rows.slices), (768, 12, 3, 1));
+            assert_eq!(rows.offsets().collect::<Vec<_>>(), [(0, 0), (256, 256), (512, 512)]);
         }
+    }
+
+    #[test]
+    fn boxed_readback_preserves_row_tails_and_slice_gaps() {
+        let dst = PlacedFootprint { offset: 32, format: 28, width: 80, height: 4, depth: 3, row_pitch: 336 };
+        let (host, size, rows) = dst.host_rows([0; 3], [2, 2, 2]).unwrap();
+        assert_eq!((host.offset, host.row_pitch, size), (0, 512, 6144));
+        assert_eq!(rows.row, 8);
+        assert_eq!(rows.span(), 1688);
+        let mut title = vec![0xffu8; 16384];
+        let mut staging = vec![0u8; size as usize];
+        for (src, dst) in rows.offsets() {
+            staging[src..src + 8].fill(7);
+            title[32 + dst..32 + dst + rows.row].copy_from_slice(&staging[src..src + rows.row]);
+        }
+        assert_eq!(&title[32..40], &[7; 8]);
+        assert_eq!(title[32 + 8], 0xff);
+        assert_eq!(title[32 + 1688], 0xff);
+    }
+
+    #[test]
+    fn smaller_mip_lands_only_at_the_requested_destination() {
+        let dst = PlacedFootprint { offset: 512, format: 28, width: 80, height: 4, depth: 3, row_pitch: 336 };
+        let (_, size, rows) = dst.host_rows([78, 2, 1], [2, 2, 2]).unwrap();
+        assert_eq!(rows.offsets().collect::<Vec<_>>(), [(3384, 2328), (3896, 2664), (5432, 3672), (5944, 4008)]);
+        assert_eq!(rows.span() as u64, dst.bytes().unwrap());
+        let mut title = vec![0xff; rows.span()];
+        let mut staging = vec![0; size as usize];
+        for (src, dst) in rows.offsets() {
+            staging[src..src + 8].fill(42);
+            title[dst..dst + rows.row].copy_from_slice(&staging[src..src + rows.row]);
+        }
+        assert_eq!(title.iter().filter(|&&b| b == 42).count(), 32);
+        assert!(!title.contains(&0));
+        for origin in [[79, 2, 1], [78, 3, 1], [78, 2, 2], [u32::MAX, 0, 0]] {
+            assert!(dst.host_rows(origin, [2, 2, 2]).is_none());
+        }
+    }
+
+    #[test]
+    fn readback_uses_block_rows_and_checks_box_extents() {
+        let dst = PlacedFootprint { offset: 0, format: 71, width: 16, height: 12, depth: 1, row_pitch: 48 };
+        let (_, _, full) = dst.host_rows([0; 3], [16, 12, 1]).unwrap();
+        assert_eq!((full.row, full.span()), (32, 128));
+        let (_, _, part) = dst.host_rows([0; 3], [8, 8, 1]).unwrap();
+        assert_eq!((part.row, part.span()), (16, 64));
+        assert_eq!(part.offsets().collect::<Vec<_>>(), [(0, 0), (256, 48)]);
+        assert!(dst.host_rows([0; 3], [20, 8, 1]).is_none());
+        assert!(dst.host_rows([0; 3], [4, 4, 0]).is_none());
+        let (_, _, shifted) = dst.host_rows([4, 4, 0], [8, 8, 1]).unwrap();
+        assert_eq!(shifted.offsets().collect::<Vec<_>>(), [(264, 56), (520, 104)]);
+        assert_eq!(shifted.span(), 120);
+        assert!(dst.host_rows([2, 4, 0], [8, 8, 1]).is_none());
     }
 
     #[test]
