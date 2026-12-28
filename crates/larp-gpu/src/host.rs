@@ -39926,6 +39926,13 @@ fn fault_in(va: u64, (start, bytes): (u64, u64)) -> String {
     }
 }
 
+/// `ResourceBarrier` records the legacy op and `Barrier` (enhanced barriers,
+/// which carry the title's own barriers) the newer one; both delimit work in
+/// flight on the GPU.
+fn is_breadcrumb_barrier(op: &D3D12_AUTO_BREADCRUMB_OP) -> bool {
+    *op == D3D12_AUTO_BREADCRUMB_OP_RESOURCEBARRIER || *op == D3D12_AUTO_BREADCRUMB_OP_BARRIER
+}
+
 /// The commands that may have been running where a list stopped at
 /// command `done`: those between the barriers around it (work between
 /// barriers overlaps on the GPU), by kind, and what the markers just
@@ -39934,27 +39941,49 @@ fn fault_in(va: u64, (start, bytes): (u64, u64)) -> String {
 /// that is not all of them, all counted by program behind it, as the card
 /// may as well hang in one long before the stop.
 fn in_flight(history: &[D3D12_AUTO_BREADCRUMB_OP], markers: &[(u32, String)], done: usize) -> String {
-    // `ResourceBarrier` records the legacy op and `Barrier` (enhanced
-    // barriers, which carry the title's own barriers) the newer one.
-    let barrier = |op: &D3D12_AUTO_BREADCRUMB_OP| {
-        *op == D3D12_AUTO_BREADCRUMB_OP_RESOURCEBARRIER || *op == D3D12_AUTO_BREADCRUMB_OP_BARRIER
+    let done = done.min(history.len());
+    // When the GPU stopped on a barrier itself, the work on either side of the
+    // barrier run it stopped in was in flight together: take in the whole
+    // consecutive run and bound the window by the barriers around it.
+    let stopped_on_barrier = history.get(done).is_some_and(is_breadcrumb_barrier);
+    let before = if stopped_on_barrier {
+        let mut prev = done;
+        while prev > 0 && is_breadcrumb_barrier(&history[prev - 1]) {
+            prev -= 1;
+        }
+        prev
+    } else {
+        done
     };
-    let from = history[..done].iter().rposition(barrier).map_or(0, |b| b + 1);
-    let to = history[done..]
+    let from = history[..before].iter().rposition(is_breadcrumb_barrier).map_or(0, |b| b + 1);
+    let after = if stopped_on_barrier {
+        let mut next = done + 1;
+        while history.get(next).is_some_and(is_breadcrumb_barrier) {
+            next += 1;
+        }
+        next
+    } else {
+        done
+    };
+    let to = history[after..]
         .iter()
-        .position(barrier)
-        .map_or(history.len(), |b| (done + b).max(done + 1));
+        .position(is_breadcrumb_barrier)
+        .map_or(history.len(), |b| (after + b).max(done.saturating_add(1).min(history.len())));
     let mut text = format!(", commands {from}..{to} between its barriers:");
     let (mut shown, mut all) = (0, 0);
     // In the order first met.
     let mut programs: Vec<(String, u32)> = Vec::new();
-    // From just before the command the GPU had not finished: the first
-    // twelve after the barrier named draws long done when a list of 79
-    // mesh draws stopped at its 45th.
-    let first = from.max(done.saturating_sub(4));
+    // From just before the command (or barrier run) the GPU had not finished:
+    // the first twelve after the barrier named draws long done when a list of
+    // 79 mesh draws stopped at its 45th.
+    let first = from.max(before.saturating_sub(4));
     for i in from..to {
         let op = history[i];
-        if op == D3D12_AUTO_BREADCRUMB_OP_SETMARKER {
+        // Sibling barriers of the run stopped on have no marker: skip them so a
+        // long run cannot use up the twelve shown; the one stopped on is shown.
+        if op == D3D12_AUTO_BREADCRUMB_OP_SETMARKER
+            || (is_breadcrumb_barrier(&op) && i != done)
+        {
             continue;
         }
         all += 1;
@@ -40138,11 +40167,97 @@ mod in_flight_tests {
         let history = [DRAW, ENHANCED, DISPATCH, DRAW];
         assert_eq!(window(&report(&history, 3)), "2..4");
 
-        // Stopped on an enhanced barrier: the window ends with it.
+        // Stopped on an enhanced barrier: the work either side of it was in flight.
         let history = [DRAW, ENHANCED, DRAW];
         let text = report(&history, 1);
-        assert_eq!(window(&text), "0..2", "{text}");
-        assert_eq!(listed(&text), [0, 1], "{text}");
+        assert_eq!(window(&text), "0..3", "{text}");
+        assert_eq!(listed(&text), [0, 1, 2], "{text}");
+    }
+
+    /// Stopping on a markerless barrier shows the draws on either side of it,
+    /// bounded by the next barrier, and names the barrier as carrying no marker.
+    #[test]
+    fn a_stop_on_an_enhanced_barrier_shows_the_work_around_it() {
+        let history = [
+            MARKER, DRAW, MARKER, DISPATCH, ENHANCED, MARKER, DRAW, MARKER, DISPATCH, MARKER,
+            DISPATCH, ENHANCED, MARKER, DRAW,
+        ];
+        let markers = vec![
+            (0, "draw [vertex 1111111111111111, pixel aaaaaaaaaaaaaaaa]".to_owned()),
+            (2, "dispatch [compute 5c6224a6bc3a4066]".to_owned()),
+            (5, "draw [vertex ed734c953c0eac78, pixel 5b224bc191a49362]".to_owned()),
+            (7, "dispatch [compute 4cc64e0e379e2541]".to_owned()),
+            (9, "dispatch [compute 4cc64e0e379e2541]".to_owned()),
+            (12, "draw [vertex 1111111111111111, pixel deadbeefdeadbeef]".to_owned()),
+        ];
+        let text = in_flight(&history, &markers, 4);
+        assert_eq!(window(&text), "0..11", "{text}");
+        assert!(text.contains("; command 4 (op 45): no marker"), "{text}");
+        assert!(text.contains("command 1 (op 3): draw [vertex 1111111111111111, pixel aaaaaaaaaaaaaaaa]"), "{text}");
+        assert!(text.contains("command 6 (op 3): draw [vertex ed734c953c0eac78, pixel 5b224bc191a49362]"), "{text}");
+        assert_eq!(listed(&text), [1, 3, 4, 6, 8, 10], "{text}");
+        assert!(!text.contains("deadbeefdeadbeef"), "leaked past the second barrier: {text}");
+    }
+
+    /// A barrier run around the stopped barrier is taken in as a whole; its
+    /// sibling barriers are left out of the report so they do not take the
+    /// twelve slots, and a trailing run neither hides nor panics.
+    #[test]
+    fn consecutive_and_trailing_barriers_do_not_hide_work_or_panic() {
+        let consecutive = [ENHANCED, LEGACY, MARKER, DISPATCH, ENHANCED];
+        let markers = vec![(2, "dispatch [compute d36148c34da53e8c]".to_owned())];
+        let text = in_flight(&consecutive, &markers, 0);
+        assert_eq!(window(&text), "0..4", "{text}");
+        assert_eq!(listed(&text), [0, 3], "{text}");
+        assert!(text.contains("command 3 (op 6): dispatch [compute d36148c34da53e8c]"), "{text}");
+
+        let trailing = [MARKER, DRAW, ENHANCED];
+        let trailing_markers = vec![(0, "draw [vertex 1111111111111111, pixel 3ded230430ee2590]".to_owned())];
+        let text = in_flight(&trailing, &trailing_markers, 2);
+        assert_eq!(window(&text), "0..3", "{text}");
+        assert_eq!(listed(&text), [1, 2], "{text}");
+        assert!(text.contains("command 1 (op 3): draw [vertex 1111111111111111, pixel 3ded230430ee2590]"), "{text}");
+    }
+
+    /// Whichever barrier of a trailing run DRED names, the draw before it stays named.
+    #[test]
+    fn consecutive_trailing_barriers_preserve_preceding_draw() {
+        let history = [MARKER, DRAW, ENHANCED, LEGACY];
+        let markers = vec![(0, "draw [vertex 1111111111111111, pixel 3ded230430ee2590]".to_owned())];
+        for done in [2, 3] {
+            let text = in_flight(&history, &markers, done);
+            assert_eq!(window(&text), "0..4", "done={done}: {text}");
+            assert!(listed(&text).contains(&1), "done={done}: {text}");
+            assert!(
+                text.contains("command 1 (op 3): draw [vertex 1111111111111111, pixel 3ded230430ee2590]"),
+                "done={done}: {text}"
+            );
+        }
+    }
+
+    /// A long run of consecutive barriers keeps the draw before the run and the
+    /// draw after it, with the stopped-on barrier reported among them.
+    #[test]
+    fn long_consecutive_barrier_run_keeps_preceding_stopped_and_following_draws() {
+        let mut history = vec![MARKER, DRAW];
+        history.extend(std::iter::repeat_n(ENHANCED, 14)); // 2..16
+        history.push(MARKER); // 16
+        history.push(DISPATCH); // 17
+        history.push(ENHANCED); // 18
+        let markers = vec![
+            (0, "draw [vertex 1111111111111111, pixel 3ded230430ee2590]".to_owned()),
+            (16, "dispatch [compute d36148c34da53e8c]".to_owned()),
+        ];
+        let text = in_flight(&history, &markers, 15);
+        assert_eq!(window(&text), "0..18", "{text}");
+        assert_eq!(listed(&text), [1, 15, 17], "{text}");
+        assert!(text.contains("command 15 (op 45): no marker"), "{text}");
+
+        // Stopping on a draw right after the run must not walk back across it.
+        let text = in_flight(&history, &markers, 17);
+        assert_eq!(window(&text), "16..18", "{text}");
+        assert_eq!(listed(&text), [17], "{text}");
+        assert!(!text.contains("3ded230430ee2590"), "leaked across barrier: {text}");
     }
 }
 
