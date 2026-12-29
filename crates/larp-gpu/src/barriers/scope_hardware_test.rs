@@ -33,6 +33,29 @@ pub(crate) fn copy_work(list: &HostList) -> impl Sized {
     (src, dst)
 }
 
+/// A depth texture that shaders write too, in its layout for draws, and what keeps it.
+pub(crate) fn depth_that_shaders_write() -> (usize, impl Sized) {
+    let texture = TitleTexture::new(
+        DXGI_FORMAT_D32_FLOAT,
+        D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL | D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
+        1,
+        D3D12_RESOURCE_STATE_DEPTH_WRITE,
+    );
+    (texture.guest() as usize, texture)
+}
+
+/// A texture of whole numbers that shaders write, in the common layout: the title's object, the
+/// host's texture, and what keeps them.
+pub(crate) fn texture_that_shaders_write() -> (usize, ID3D12Resource, impl Sized) {
+    let texture = TitleTexture::new(
+        windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_R32_UINT,
+        D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
+        1,
+        D3D12_RESOURCE_STATE_COMMON,
+    );
+    (texture.guest() as usize, texture.1.texture.clone(), texture)
+}
+
 impl TitleTexture {
     fn new(
         format: DXGI_FORMAT,
