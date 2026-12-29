@@ -19025,6 +19025,59 @@ fn touches_other(
             .any(|&(owner, a, b)| owner != copy && a < to && b > from)
 }
 
+/// Insert one nonempty range in an already sorted, joined index. Its ends
+/// rise with its starts, so both boundaries can be found without visiting
+/// unrelated spans. Adjacent ranges join just as in `shadow::joined`.
+fn insert_flight_range(ranges: &mut Vec<(usize, usize)>, (from, to): (usize, usize)) {
+    debug_assert!(ranges.windows(2).all(|p| p[0].1 < p[1].0));
+    let at = ranges.partition_point(|r| r.1 < from);
+    let end = at + ranges[at..].partition_point(|r| r.0 <= to);
+    if at == end {
+        ranges.insert(at, (from, to));
+    } else {
+        ranges[at] = (ranges[at].0.min(from), ranges[end - 1].1.max(to));
+        if end > at + 1 {
+            ranges.drain(at + 1..end);
+        }
+    }
+}
+
+/// The same insertion, but an interval may only join others of its owner.
+fn insert_flight_copy_range(ranges: &mut Vec<(usize, usize, usize)>, (owner, from, to): (usize, usize, usize)) {
+    debug_assert!(ranges.windows(2).all(|p|
+        p[0].0 < p[1].0 || (p[0].0 == p[1].0 && p[0].2 < p[1].1)
+    ));
+    let at = ranges.partition_point(|r| (r.0, r.2) < (owner, from));
+    let end = at + ranges[at..].partition_point(|r| r.0 == owner && r.1 <= to);
+    if at == end {
+        ranges.insert(at, (owner, from, to));
+    } else {
+        ranges[at] = (owner, ranges[at].1.min(from), ranges[end - 1].2.max(to));
+        if end > at + 1 {
+            ranges.drain(at + 1..end);
+        }
+    }
+}
+
+/// A few appended ranges can be joined directly into the retained prefix.
+/// Move only the tail to the stack first: the existing vector has capacity
+/// for all possible insertions, so this path cannot allocate.
+#[inline(never)]
+fn incremental_flight_ranges<T: Copy>(
+    ranges: &mut Vec<T>,
+    before: usize,
+    mut insert: impl FnMut(&mut Vec<T>, T),
+) {
+    let added = ranges.len() - before;
+    debug_assert!((1..=4).contains(&added));
+    let mut tail = [ranges[before]; 4];
+    tail[..added].copy_from_slice(&ranges[before..]);
+    ranges.truncate(before);
+    for range in tail.into_iter().take(added) {
+        insert(ranges, range);
+    }
+}
+
 /// Extend the already joined flight ranges, skipping submissions with no writes.
 fn join_ranges(ranges: &mut Vec<(usize, usize)>, more: impl IntoIterator<Item = (usize, usize)>) {
     let before = ranges.len();
@@ -19038,6 +19091,10 @@ fn finish_join_ranges(ranges: &mut Vec<(usize, usize)>, before: usize) {
         trim_flight_ranges(ranges);
     }
     if ranges.len() != before {
+        if before >= 32 && ranges.len() - before <= 4 {
+            incremental_flight_ranges(ranges, before, insert_flight_range);
+            return;
+        }
         *ranges = crate::shadow::joined(std::mem::take(ranges));
     }
 }
@@ -19067,6 +19124,10 @@ fn finish_join_copy_ranges(ranges: &mut Vec<(usize, usize, usize)>, before: usiz
         trim_flight_ranges(ranges);
     }
     if ranges.len() == before {
+        return;
+    }
+    if before >= 32 && ranges.len() - before <= 4 {
+        incremental_flight_ranges(ranges, before, insert_flight_copy_range);
         return;
     }
     ranges.sort_unstable();
@@ -19146,6 +19207,64 @@ mod flight_range_tests {
                 eprintln!("relay {relay} {n} x {m} ns min/median/max {} {} {}", times[0], times[7], times[14]);
             }
         }
+    }
+
+    #[test]
+    fn small_flight_extensions_match_full_resort_and_retain_storage() {
+        let mut state = 0x4821_8f9au64;
+        for n in [0, 1, 7, 31, 32, 63, 128, 512, 4096] {
+            for shape in 0..5 {
+                let initial: Vec<_> = (0..n).map(|i| (i % 7, i * 16, i * 16 + 8)).collect();
+                let (mut all, mut copies) = (Vec::new(), Vec::new());
+                join_ranges(&mut all, initial.iter().map(|r| (r.1, r.2)));
+                join_copy_ranges(&mut copies, initial.iter().copied());
+                for step in 0..256 {
+                    let more: Vec<_> = (0..step % 9).map(|i| {
+                        state = state.wrapping_mul(6364136223846793005).wrapping_add(1);
+                        let k = (state >> 32) as usize % (n + 1);
+                        let owner = if shape == 4 { usize::MAX } else { k % 7 };
+                        let from = match shape {
+                            0 => k * 16 + 1,
+                            1 => k * 16 + 8,
+                            2 => n * 16 + step * 32 + i * 4,
+                            _ => (state >> 16) as usize % ((n + 1) * 16),
+                        };
+                        let to = if step % 13 == 0 { from }
+                            else { from + match shape { 0 | 2 => 2, 1 => 8, _ => 1 + state as usize % 35 } };
+                        (owner, from, to)
+                    }).collect();
+                    let mut expected = all.clone();
+                    expected.extend(more.iter().filter(|r| r.1 < r.2).map(|r| (r.1, r.2)));
+                    let expected = crate::shadow::joined(expected);
+                    let mut expected_copies = copies.clone();
+                    expected_copies.extend(more.iter().filter(|r| r.1 < r.2).copied());
+                    expected_copies.sort_unstable();
+                    expected_copies.dedup_by(|next, last| {
+                        if next.0 != last.0 || next.1 > last.2 { return false; }
+                        last.2 = last.2.max(next.2);
+                        true
+                    });
+                    all.reserve(more.len());
+                    copies.reserve(more.len());
+                    let prior = (all.as_ptr(), copies.as_ptr());
+                    let (a, c) = (all.len(), copies.len());
+                    join_ranges(&mut all, more.iter().map(|r| (r.1, r.2)));
+                    join_copy_ranges(&mut copies, more.iter().copied());
+                    assert_eq!(all, expected, "{n} {shape} {step}");
+                    assert_eq!(copies, expected_copies, "{n} {shape} {step}");
+                    if a >= 32 { assert_eq!(all.as_ptr(), prior.0); }
+                    if c >= 32 { assert_eq!(copies.as_ptr(), prior.1); }
+                }
+            }
+        }
+        let mut all: Vec<_> = (0..64).map(|i| (i * 10, i * 10 + 5)).collect();
+        all.push((usize::MAX - 5, usize::MAX));
+        join_ranges(&mut all, [(usize::MAX - 6, usize::MAX - 5)]);
+        assert_eq!(all.last(), Some(&(usize::MAX - 6, usize::MAX)));
+        let mut copies: Vec<_> = (0..64).map(|i| (0, i * 10, i * 10 + 5)).collect();
+        copies.push((usize::MAX, usize::MAX - 5, usize::MAX));
+        join_copy_ranges(&mut copies, [(usize::MAX, usize::MAX - 6, usize::MAX - 5), (1, 0, usize::MAX)]);
+        assert_eq!(copies[copies.len() - 2..], [(1, 0, usize::MAX), (usize::MAX, usize::MAX - 6, usize::MAX)]);
     }
 
     #[test]
