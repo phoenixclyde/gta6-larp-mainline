@@ -996,6 +996,11 @@ pub fn plan(safe: bool, strict: bool, cache_dir: &Path, given: Given) -> Plan {
             why: "keep the ordinary ray tracing BLAS snapshot cache policy",
         },
         Override {
+            var: "LARP_ALIAS_THROUGH_IDLE_TRIM",
+            value: "0".to_owned(),
+            why: "keep the ordinary alias-copy scratch lifetime",
+        },
+        Override {
             var: "LARP_OVERLAY_CARD_IDLE_TRIM",
             value: "0".to_owned(),
             why: "keep the ordinary overlay card-copy retention policy",
@@ -1335,6 +1340,18 @@ mod tests {
 
     fn safe_plan() -> Plan {
         plan(true, false, &cache(), Given::default())
+    }
+
+    #[test]
+    fn safe_mode_forces_alias_through_idle_trim_off() {
+        assert_eq!(value(&plan(false, false, &cache(), Given::default()), "LARP_ALIAS_THROUGH_IDLE_TRIM"), None);
+        for (safe, strict) in [(true, false), (true, true), (false, true)] {
+            let p = plan(safe, strict, &cache(), Given::default());
+            for p in [p.clone(), p.clone().from_previous_crash(false), p.from_previous_crash(true)] {
+                assert_eq!(value(&p, "LARP_ALIAS_THROUGH_IDLE_TRIM"), Some("0"));
+                assert_eq!(p.overrides.iter().filter(|o| o.var == "LARP_ALIAS_THROUGH_IDLE_TRIM").count(), 1);
+            }
+        }
     }
 
     #[test]

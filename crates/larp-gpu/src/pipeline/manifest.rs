@@ -516,6 +516,7 @@ const RUNTIME_ONLY: &[&str] = &[
     "LARP_WINDOW_AT",
     // Where the layer's own panels are read from (`overlay::card`).
     "LARP_OVERLAY_CARD_COPY",
+    "LARP_ALIAS_THROUGH_IDLE_TRIM",
     "LARP_OVERLAY_CARD_IDLE_TRIM",
     // Shader dump output only; the saved containers are not inputs to a pipeline.
     "LARP_SHADER_SAVE",
@@ -1968,6 +1969,8 @@ mod tests {
             ("LARP_OPT_RECORD_PRIORITY", "1"),
             ("LARP_OPT_RECORD_PRIORITY", "ab"),
             ("LARP_OPT_RECORD_PRIORITY", "0"),
+            ("LARP_ALIAS_THROUGH_IDLE_TRIM", "0"),
+            ("LARP_ALIAS_THROUGH_IDLE_TRIM", "1"),
             ("LARP_ALIAS_SHARE", "0"),
             ("LARP_ALIAS_SHARE", "1"),
             ("LARP_ALIAS_HEAP_MAX_MB", "0"),
@@ -2601,6 +2604,8 @@ mod tests {
         assert!(RUNTIME_ONLY.contains(&"LARP_FRAME_WAITABLE_TIMER"));
         assert!(!affects_blobs(OsStr::new("LARP_NIS_IDLE_COPY_TRIM")));
         assert!(RUNTIME_ONLY.contains(&"LARP_BIND_SPARE_TRIM"));
+        assert!(!affects_blobs(OsStr::new("LARP_ALIAS_THROUGH_IDLE_TRIM")));
+        assert!(affects_blobs(OsStr::new("LARP_ALIAS_THROUGH_IDLE_TRIM_EXTRA")));
         assert!(!affects_blobs(OsStr::new("LARP_OVERLAY_CARD_IDLE_TRIM")));
         assert!(affects_blobs(OsStr::new("LARP_OVERLAY_CARD_IDLE_TRIM_EXTRA")));
         assert!(!affects_blobs(OsStr::new("LARP_FRAME_WAITABLE_TIMER")));
