@@ -352,6 +352,8 @@ pub fn run(
     let sections = image.info().sections.iter().map(|s| (s.name.as_str(), s.rva, s.virtual_size));
     // SAFETY: the mapped title image, never unmapped; no title thread runs yet.
     unsafe { crate::stale_job::install(&hash, image.base(), crate::stale_job::constant_data(sections)) };
+    // SAFETY: the mapped title image of this hash, never unmapped; no title thread runs yet.
+    unsafe { crate::job_wake::install(&hash, image.base()) };
     crate::pieces::install(&hash, image.base()).map_err(anyhow::Error::msg)?;
     crate::hooks::stream_pager(&hash, image.base(), stream_budget.map(|mb| mb << 20)).map_err(anyhow::Error::msg)?;
     // SAFETY: the mapped title image, which is never unmapped.

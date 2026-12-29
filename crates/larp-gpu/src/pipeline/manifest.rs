@@ -582,6 +582,8 @@ const RUNTIME_ONLY: &[&str] = &[
     "LARP_DYNAMIC_TEX_ORDER",
     // Whether the title's worker runs a job whose object is gone.
     "LARP_STALE_JOB_GUARD",
+    // Whether a job worker of the title marks itself asleep before both of its last looks (`apps/larp` `job_wake`).
+    "LARP_JOB_WAKE_REPAIR",
     // The title's record allocation and overflow guard leave PSOs unchanged.
     "LARP_RECORD_POOL",
     // How far the streamed pool's budget may rise; no pipeline input.

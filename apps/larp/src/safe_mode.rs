@@ -996,6 +996,11 @@ pub fn plan(safe: bool, strict: bool, cache_dir: &Path, given: Given) -> Plan {
             why: "keep the ordinary ray tracing BLAS snapshot cache policy",
         },
         Override {
+            var: "LARP_JOB_WAKE_REPAIR",
+            value: "0".to_owned(),
+            why: "the title's job worker goes to sleep as the title wrote it",
+        },
+        Override {
             var: "LARP_ALIAS_THROUGH_IDLE_TRIM",
             value: "0".to_owned(),
             why: "keep the ordinary alias-copy scratch lifetime",
@@ -1645,6 +1650,7 @@ mod tests {
             "SAFE MODE",
             "LARP_BIND_SPARE_TRIM=0",
             "LARP_NO_MODS=1",
+            "LARP_JOB_WAKE_REPAIR=0",
             "LARP_MFG_UNLOCKER=0",
             "LARP_STABILISE_LAZY_HISTORY=0",
             "LARP_ADAPTIVE_CARD_HEAPS=0",

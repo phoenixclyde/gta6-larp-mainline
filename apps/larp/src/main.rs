@@ -53,6 +53,7 @@ mod safe_mode;
 mod saves;
 mod shader;
 mod shadow_drawing;
+mod job_wake;
 mod stale_job;
 mod startup_report;
 mod subrender;
