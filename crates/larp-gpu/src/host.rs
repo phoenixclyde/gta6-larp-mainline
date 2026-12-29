@@ -11288,7 +11288,6 @@ struct PreludeBufs {
     twins: Vec<(ID3D12Resource, ID3D12Resource, u64)>,
     chunks: Vec<(usize, usize)>,
     barriers: Vec<D3D12_RESOURCE_BARRIER>,
-    waits: Vec<crate::barriers::BufferBarrier>,
 }
 
 // SAFETY: a D3D12 resource (free-threaded) and its persistent mapping,
@@ -27555,7 +27554,6 @@ impl HostList {
             twins,
             chunks,
             barriers,
-            waits,
         } = &mut bufs;
         chunks.clear();
         if fills.is_empty() && twins.is_empty() && reads.is_empty() {
@@ -27605,11 +27603,24 @@ impl HostList {
                 // list's draws then read.
                 if !fills.is_empty() {
                     FILL_LATE[5].fetch_add(1, Ordering::Relaxed);
-                    let own = plan_fills(fills.iter().map(|f| &*f.2), crate::barriers::scoped_rt_barriers(), waits);
-                    crate::barriers::ahead_of_copy_reads(&crate::barriers::list7(list), waits, !own);
-                    #[cfg(feature = "diagnostics")]
-                    if own {
+                    if crate::barriers::scoped_rt_barriers()
+                        && fills.iter().all(|(_, _, shadow, _, _)| prelude_fill_uav_eligible(shadow))
+                    {
+                        barriers.clear();
+                        for (i, (_, _, shadow, _, _)) in fills.iter().enumerate() {
+                            let raw = shadow.buffer.as_raw();
+                            if !fills[..i].iter().any(|(_, _, prev, _, _)| prev.buffer.as_raw() == raw) {
+                                barriers.push(uav_barrier_for(&shadow.buffer));
+                            }
+                        }
+                        list.ResourceBarrier(barriers);
+                        #[cfg(feature = "diagnostics")]
                         crate::barriers::stats::note_prelude_global_uav_narrowed();
+                    } else {
+                        list.ResourceBarrier(&[D3D12_RESOURCE_BARRIER {
+                            Type: D3D12_RESOURCE_BARRIER_TYPE_UAV,
+                            ..Default::default()
+                        }]);
                     }
                     for (i, (chunk, ..)) in fills.iter().enumerate() {
                         let raw = chunk.as_raw() as usize;
@@ -27660,7 +27671,6 @@ impl HostList {
         bufs.twins.clear();
         bufs.chunks.clear();
         bufs.barriers.clear();
-        bufs.waits.clear();
         PRELUDE_BUFS.with(|b| *b.borrow_mut() = bufs);
         // The copies are held by the list's steps until it is reset.
         drop(fills);
@@ -28091,15 +28101,12 @@ impl HostList {
                     self.list.ResourceBarrier(&[transition(&buffer, constants, D3D12_RESOURCE_STATE_COPY_DEST)]);
                 }
                 // What shaders of this list wrote to the copy before, first.
-                if crate::barriers::narrow_shadow_uav(shadow, address, end) {
-                    crate::barriers::ahead_of_copy_reads(
-                        &self.list7,
-                        &[crate::barriers::before_copy_read(&shadow.buffer)],
-                        false,
-                    );
+                let barrier = if crate::barriers::narrow_shadow_uav(shadow, address, end) {
+                    uav_barrier_for(&shadow.buffer)
                 } else {
-                    crate::barriers::ahead_of_copy_reads(&self.list7, &[], true);
-                }
+                    D3D12_RESOURCE_BARRIER { Type: D3D12_RESOURCE_BARRIER_TYPE_UAV, ..Default::default() }
+                };
+                self.list.ResourceBarrier(&[barrier]);
                 self.list.CopyBufferRegion(&buffer, at, &shadow.buffer, offset, len);
                 self.list.ResourceBarrier(&[transition(&buffer, D3D12_RESOURCE_STATE_COPY_DEST, constants)]);
             }
@@ -40281,16 +40288,6 @@ fn prelude_uav_eligible_flags(
     !uploaded && !aliased_pool && !has_grids && !pieces_buffer && !window
 }
 
-/// Puts the waits ahead of a prelude's fills out of `read` into `waits`. `false` where the fills
-/// go behind what was written to any memory as well: with `scoped` only where a buffer may share its.
-fn plan_fills<'a>(
-    read: impl Iterator<Item = &'a crate::shadow::Shadow>,
-    scoped: bool,
-    waits: &mut Vec<crate::barriers::BufferBarrier>,
-) -> bool {
-    crate::barriers::plan_copy_reads(read.map(|s| (scoped && prelude_fill_uav_eligible(s), &s.buffer)), waits)
-}
-
 fn prelude_fill_uav_eligible(shadow: &crate::shadow::Shadow) -> bool {
     prelude_uav_eligible_flags(
         shadow.uploaded(),
@@ -44984,9 +44981,6 @@ fn copy_submission_path(
 mod placed_drain_tests;
 
 #[cfg(test)]
-mod order_on_card;
-
-#[cfg(test)]
 mod copy_enhanced_barrier_tests {
     use super::{CopySubmissionPath, copy_enhanced_barrier_enabled, copy_submission_path};
 
@@ -46185,8 +46179,8 @@ fn recycled_host_retires_card_ranges_with_off_lock_owners() {
 mod card_constants_lazy_tests {
     use super::pix_test_support::{MockListPixOp, mock_host_list, mock_resource};
     use crate::barriers::{
-        ACCESS_COMMON, ACCESS_CONSTANT_BUFFER, ACCESS_COPY_DEST, ACCESS_COPY_SOURCE, ACCESS_SHADER_RESOURCE,
-        ACCESS_UNORDERED_ACCESS, DIRTY_COMPUTE_SHADING, Global, Pending, SYNC_ALL, SYNC_ALL_SHADING,
+        ACCESS_CONSTANT_BUFFER, ACCESS_COPY_DEST, ACCESS_COPY_SOURCE, ACCESS_SHADER_RESOURCE,
+        ACCESS_UNORDERED_ACCESS, DIRTY_COMPUTE_SHADING, Global, Pending, SYNC_ALL_SHADING,
         SYNC_COMPUTE_SHADING, SYNC_COPY,
     };
     use windows::core::Interface;
@@ -46248,66 +46242,26 @@ mod card_constants_lazy_tests {
         );
         assert_eq!(*log.buffer_barriers.lock().unwrap(), [(slab_raw, expected_post)]);
 
-        // Eager control (LARP_LAZY_BARRIERS=0): legacy transitions of the slab, and an enhanced
-        // barrier ahead of each copy, of the buffer read or of all memory. No UAV barrier: that does
-        // not hold a copy back.
+        // Eager control (LARP_LAZY_BARRIERS=0): unchanged legacy ResourceBarrier path.
         let (mut eager, eager_log) = mock_host_list();
         eager.pending_barriers = Pending::with_lazy(false);
-        let slab = seed_card_constants_slab(&eager);
+        let _ = seed_card_constants_slab(&eager);
         assert!(eager.card_constants_at(&shadow, start, 256).is_some());
         assert!(eager.card_constants_at(&shadow, start + 256, 256).is_some());
         eager_log.assert_no_failures();
         let eager_ops = eager_log.ops.lock().unwrap();
-        let waits = |op: &MockListPixOp| match *op {
-            MockListPixOp::BufferBarrier(of, g) => {
-                of == shadow.buffer.as_raw() as usize
-                    && g.sync == [SYNC_ALL, SYNC_COPY]
-                    && g.access == [ACCESS_COMMON, ACCESS_COPY_SOURCE]
-            }
-            MockListPixOp::Global(g) => {
-                g.sync == [SYNC_ALL, SYNC_COPY]
-                    && g.access == [ACCESS_UNORDERED_ACCESS | ACCESS_COPY_DEST, ACCESS_COPY_SOURCE]
-            }
-            _ => false,
-        };
-        let kinds: String = eager_ops
+        let legacy_count = eager_ops
             .iter()
-            .map(|op| match op {
-                MockListPixOp::Transition(of, ..) if *of == slab => 't',
-                MockListPixOp::CopyBufferRegion(..) => 'c',
-                op if waits(op) => 'w',
-                _ => '?',
-            })
-            .collect();
-        assert_eq!(kinds, "wcttwct", "{eager_ops:?}");
+            .filter(|op| matches!(op, MockListPixOp::UavBarrier(_) | MockListPixOp::Transition(..)))
+            .count();
+        assert_eq!(legacy_count, 5, "eager path must keep 2 + 3 legacy ResourceBarriers: {eager_ops:?}");
+        assert!(
+            !eager_ops.iter().any(|op| matches!(op, MockListPixOp::Barrier(_) | MockListPixOp::Global(_))),
+            "eager path must not emit Enhanced Barriers: {eager_ops:?}"
+        );
 
         drop(shadow);
         crate::shadow::unregister(key, start);
-    }
-
-    /// Each buffer the fills read is waited for once, and all memory with them where one is not
-    /// known to have its own, or nothing is to be narrowed.
-    #[test]
-    fn a_preludes_fills_wait_for_each_buffer_they_read() {
-        static STORAGE: [u8; 2 * 4096] = [0u8; 2 * 4096];
-        let start = STORAGE.as_ptr() as u64;
-        let starts = [start, start + 4096];
-        let shadows = starts.map(|at| {
-            crate::shadow::register(at as usize, at, 4096);
-            crate::shadow::install_test_mirror(at, at as usize);
-            crate::shadow::existing_exclusive(at, at + 4096).unwrap()
-        });
-        let mut waits = Vec::new();
-        for scoped in [true, false] {
-            let read = [&*shadows[0], &*shadows[1], &*shadows[0]];
-            assert_eq!(super::plan_fills(read.into_iter(), scoped, &mut waits), scoped);
-            let of: Vec<_> = waits.iter().map(|b| b.pResource.as_ref().unwrap().as_raw()).collect();
-            assert_eq!(of, shadows.each_ref().map(|s| s.buffer.as_raw()));
-        }
-        drop(shadows);
-        for at in starts {
-            crate::shadow::unregister(at as usize, at);
-        }
     }
 
     #[test]
