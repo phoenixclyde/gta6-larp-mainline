@@ -1234,21 +1234,72 @@ struct Places {
     next: usize,
 }
 
+impl Places {
+    /// Advance the fallback cursor to the first free page, skipping whole
+    /// occupied words. Bits before the cursor and padding after n are never
+    /// candidates. Keep the cursor at n when no place remains, as before.
+    fn advance_free(&mut self, n: usize) {
+        if self.next >= n {
+            return;
+        }
+        let first = self.next / 64;
+        let available = !self.taken[first] & (u64::MAX << (self.next % 64));
+        if available != 0 {
+            self.next = (first * 64 + available.trailing_zeros() as usize).min(n);
+            return;
+        }
+        for word in first + 1..n.div_ceil(64) {
+            self.next = word * 64;
+            let used = self.taken[word];
+            if used != u64::MAX {
+                self.next = (self.next + used.trailing_ones() as usize).min(n);
+                return;
+            }
+        }
+        self.next = n;
+    }
+
+    fn take(&mut self, n: usize, wanted: Option<usize>) -> usize {
+        if self.taken.is_empty() {
+            self.taken = vec![0; n.div_ceil(64)];
+        }
+        let free = |places: &Places, i: usize| places.taken[i / 64] >> (i % 64) & 1 == 0;
+        let at = match wanted.filter(|&i| i < n && free(self, i)) {
+            Some(i) => i,
+            None => {
+                self.advance_free(n);
+                self.next.min(n.saturating_sub(1))
+            }
+        };
+        self.taken[at / 64] |= 1 << (at % 64);
+        at
+    }
+}
+
 impl Section {
     /// Takes a place for a page: `wanted` if it is in the section and
     /// free, else the first free one. There is one for every page of the
     /// allocation, and none is given back.
     fn take(&self, wanted: Option<usize>) -> usize {
         let n = self.2 / PAGE;
-        let mut places = self.3.lock().unwrap_or_else(|e| e.into_inner());
+        self.3.lock().unwrap_or_else(|e| e.into_inner()).take(n, wanted)
+    }
+}
+
+
+#[cfg(test)]
+mod places_scan_tests {
+    use super::Places;
+
+    fn scalar_take(places: &mut Places, n: usize, wanted: Option<usize>) -> usize {
         if places.taken.is_empty() {
             places.taken = vec![0; n.div_ceil(64)];
         }
         let free = |places: &Places, i: usize| places.taken[i / 64] >> (i % 64) & 1 == 0;
-        let at = match wanted.filter(|&i| i < n && free(&places, i)) {
+        let at = match wanted.filter(|&i| i < n && free(places, i)) {
             Some(i) => i,
             None => {
-                while places.next < n && !free(&places, places.next) {
+                while places.next < n && !free(places, places.next) {
                     places.next += 1;
                 }
                 places.next.min(n.saturating_sub(1))
@@ -1256,6 +1307,65 @@ impl Section {
         };
         places.taken[at / 64] |= 1 << (at % 64);
         at
+    }
+
+    fn compare(taken: Vec<u64>, next: usize, n: usize, wanted: Option<usize>) {
+        let mut a = Places { taken: taken.clone(), next };
+        let mut b = Places { taken, next };
+        assert_eq!(scalar_take(&mut a, n, wanted), b.take(n, wanted));
+        assert_eq!((a.next, a.taken), (b.next, b.taken));
+    }
+
+    #[test]
+    fn small_bitmap_placements_match_scalar() {
+        for n in 1..=12 {
+            for mask in 0..1u64 << n {
+                for next in 0..=n + 1 {
+                    for wanted in (0..=n + 1).map(Some).chain([None]) {
+                        compare(vec![mask], next, n, wanted);
+                    }
+                }
+            }
+        }
+        compare(Vec::new(), 0, 65, None);
+        compare(Vec::new(), 0, 65, Some(64));
+    }
+
+    #[test]
+    fn multiword_placements_match_scalar() {
+        let mut seed = 0x5bad5eadu32;
+        let mut random = || {
+            seed ^= seed << 13;
+            seed ^= seed >> 17;
+            seed ^= seed << 5;
+            seed as usize
+        };
+        for n in [63usize, 64, 65, 127, 128, 129, 4096, 1 << 17] {
+            for _ in 0..1000 {
+                let taken = (0..n.div_ceil(64)).map(|_| ((random() as u64) << 32) | random() as u64).collect();
+                let next = random() % (n + 2);
+                let wanted = if random() % 2 == 0 { None } else { Some(random() % (n + 2)) };
+                compare(taken, next, n, wanted);
+            }
+        }
+        // Padding can be free or set; neither can advance next past n.
+        for final_word in [1, u64::MAX] {
+            compare(vec![u64::MAX, final_word], 0, 65, None);
+        }
+        // A preferred free place beyond the cursor leaves next unchanged.
+        let mut p = Places { taken: vec![u64::MAX, 0], next: 0 };
+        assert_eq!(p.take(128, Some(127)), 127);
+        assert_eq!(p.next, 0);
+        assert_eq!(p.take(128, Some(127)), 64);
+        assert_eq!(p.next, 64);
+    }
+
+    #[test]
+    fn a_short_bitmap_does_not_change_prefix_progress_before_failure() {
+        let mut p = Places { taken: vec![u64::MAX], next: 1 };
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| p.take(129, None)));
+        assert!(result.is_err());
+        assert_eq!(p.next, 64);
     }
 }
 
@@ -1289,7 +1399,7 @@ struct View {
 }
 
 /// A page the title holds: its section, and its place in it once it has
-/// one ([`Physical::slice`]).
+/// one ([`Physical::place`]).
 struct Page {
     section: Arc<Section>,
     place: Option<usize>,
@@ -1429,7 +1539,7 @@ impl Physical {
     /// place taken from the address ([`Physical::wanted`]) the section
     /// follows the addresses, and memory that is consecutive for the
     /// title is consecutive in the section.
-    fn slice(&mut self, page: usize, wanted: Option<usize>) -> Option<Slice> {
+    fn place(&mut self, page: usize, wanted: Option<usize>) -> Option<usize> {
         let p = self.pages.get_mut(&page)?;
         let index = match p.place {
             Some(index) => index,
@@ -1439,13 +1549,19 @@ impl Physical {
                 index
             }
         };
-        Some(Slice { section: p.section.clone(), index })
+        Some(index)
     }
 
     /// Where `page` lives, if it has a place yet.
     fn placed(&self, page: usize) -> Option<Slice> {
+        let (section, index) = self.placed_ref(page)?;
+        Some(Slice { section: section.clone(), index })
+    }
+
+    /// The page and its section stay alive in PHYSICAL for a read-only check.
+    fn placed_ref(&self, page: usize) -> Option<(&Arc<Section>, usize)> {
         let p = self.pages.get(&page)?;
-        Some(Slice { section: p.section.clone(), index: p.place? })
+        Some((&p.section, p.place?))
     }
 
     /// The place that keeps a page mapped at `address` in the order of
@@ -1781,12 +1897,12 @@ pub extern "system" fn XMemMapPhysicalPages(
     // SAFETY: the title passes `n` page numbers.
     let pages = unsafe { std::slice::from_raw_parts(pages, n) };
     // Pages mapped for the first time take their places by their
-    // addresses (`Physical::slice`).
+    // addresses (`Physical::place`).
     let wanted = physical.wanted(base);
     for (k, page) in pages.iter().enumerate() {
-        physical.slice(*page, wanted.map(|w| w + k));
+        let _ = physical.place(*page, wanted.map(|w| w + k));
     }
-    if let Some(&bad) = pages.iter().find(|&&page| physical.placed(page).is_none()) {
+    if let Some(&bad) = pages.iter().find(|&&page| physical.placed_ref(page).is_none()) {
         tracing::warn!(page = bad, "XMemMapPhysicalPages: unknown page");
         note_alloc_null("map physical pages, unknown page", n * PAGE, 0);
         return std::ptr::null_mut();
@@ -1806,13 +1922,13 @@ pub extern "system" fn XMemMapPhysicalPages(
             .iter()
             .zip(1..)
             .take_while(|&(page, k)| {
-                physical.placed(*page).is_some_and(|s| {
-                    Arc::ptr_eq(&s.section, &first.section) && s.index == first.index + k
+                physical.placed_ref(*page).is_some_and(|(section, index)| {
+                    Arc::ptr_eq(section, &first.section) && index == first.index + k
                 })
             })
             .count();
-        if let Some(next) = pages.get(i + run).and_then(|page| physical.placed(*page)) {
-            let why = if Arc::ptr_eq(&next.section, &first.section) {
+        if let Some((section, _)) = pages.get(i + run).and_then(|page| physical.placed_ref(*page)) {
+            let why = if Arc::ptr_eq(section, &first.section) {
                 larp_gpu::ViewShort::Place
             } else {
                 larp_gpu::ViewShort::Section
@@ -1867,7 +1983,7 @@ fn count_change(n: usize, map: bool) {
 /// For the alias pool's layout on the host and its diagnostics line
 /// (`larp_gpu::regions::pool_pages`, `log_pool`): each 64 KiB page of `[from, to)` a view shows now, as its address and
 /// the physical page it shows, named by its section and its place there
-/// ([`Physical::slice`]: one place for each page, kept while the page
+/// ([`Physical::place`]: one place for each page, kept while the page
 /// lives). The views are what is mapped, so nothing more is kept for it.
 /// `false`, with nothing listed, while a mapping call holds the table: the
 /// askers hold locks of `larp_gpu`'s and do not wait for one (a mapping
@@ -1902,21 +2018,32 @@ fn mapped_pages(from: usize, to: usize, out: &mut Vec<(usize, [usize; 2])>) -> b
 /// Whether every page of `pages` is shown at `base` on, page after page, by
 /// the views mapped now: mapping them there again changes nothing.
 fn shown_already(physical: &Physical, base: usize, pages: &[usize]) -> bool {
-    pages.iter().enumerate().all(|(k, page)| {
+    // PHYSICAL is held, and its OS views (including an unready rollback
+    // view) are disjoint. Retain the immutable view only while this
+    // sequential address stays inside it.
+    let mut cached = None;
+    for (k, page) in pages.iter().enumerate() {
         let at = base + k * PAGE;
-        let Some(want) = physical.placed(*page) else {
+        let Some((section, index)) = physical.placed_ref(*page) else {
             return false;
         };
-        physical
-            .views
-            .range(..=at)
-            .next_back()
-            .filter(|(start, view)| view.ready && at < *start + view.len)
-            .is_some_and(|(start, view)| {
-                let slice = &view.slice;
-                Arc::ptr_eq(&slice.section, &want.section) && slice.index + (at - start) / PAGE == want.index
-            })
-    })
+        let (start, _, view) = match cached {
+            Some((start, end, view)) if at < end => (start, end, view),
+            _ => {
+                let Some((&start, view)) = physical.views.range(..=at).next_back() else { return false; };
+                if !view.ready { return false; }
+                let end = start + view.len;
+                if at >= end { return false; }
+                cached = Some((start, end, view));
+                (start, end, view)
+            }
+        };
+        let slice = &view.slice;
+        if !Arc::ptr_eq(&slice.section, section) || slice.index + (at - start) / PAGE != index {
+            return false;
+        }
+    }
+    true
 }
 
 // Reuse the per-call `shown` snapshot instead of allocating a Vec for every
@@ -5579,7 +5706,15 @@ mod tests {
         for i in 0..4 {
             assert_eq!(page_state(base + i * PAGE), (MEM_COMMIT, MEM_MAPPED));
         }
-        assert!(shown_already(&physical(), base, &pages[..4]));
+        {
+            let physical = physical();
+            assert!(shown_already(&physical, base, &pages[..4]));
+            assert!(shown_already(&physical, base + PAGE, &pages[1..4]));
+            assert!(shown_already(&physical, base, &[]));
+            assert!(!shown_already(&physical, base, &[pages[0], pages[2]]));
+            assert!(!shown_already(&physical, base, &[pages[0], 0]));
+            assert!(!shown_already(&physical, base + 3 * PAGE, &pages[3..5]));
+        }
         assert_eq!(test_faults::take_events(), [
             test_faults::GpuEvent::Remapped { at: base, len: 4 * PAGE },
             test_faults::GpuEvent::View { at: base, len: 4 * PAGE, section: section.0 as usize, offset: 0 },
@@ -5652,6 +5787,7 @@ mod tests {
                 Some((true, PAGE, 4))
             );
             assert!(shown_already(&physical, base, &pages[..1]));
+            assert!(!shown_already(&physical, base, &pages[..5]));
             assert!(!shown_already(&physical, fresh, &pages[1..2]));
             assert!(shown_already(&physical, right, &pages[4..5]));
         }
