@@ -1962,6 +1962,7 @@ fn dynamic_refusal_due(failures: u64) -> bool {
 /// so a free run that lies across `next` is found too. From `next == 0` the
 /// first part is the whole ring and there is nothing before `next` to come
 /// back for.
+#[cfg(test)]
 fn search_order(len: usize, next: usize, n: usize) -> impl Iterator<Item = usize> {
     let next = next.min(len);
     let back = if next == 0 { 0 } else { (next + n - 1).min(len) };
@@ -1969,22 +1970,59 @@ fn search_order(len: usize, next: usize, n: usize) -> impl Iterator<Item = usize
 }
 
 /// The first of `n` free slots in a row in `taken` (a ring of `taken.len()`
-/// slots), searched from `next` ([`search_order`]). A run does not wrap past
+/// slots), searched from `next`. A run does not wrap past
 /// the end of the ring.
 fn free_run(taken: &[bool], next: usize, n: usize) -> Option<usize> {
     let len = taken.len();
     if n == 0 || n > len {
         return None;
     }
-    let (mut run, mut last) = (0, usize::MAX);
-    for at in search_order(len, next, n) {
-        if at != last.wrapping_add(1) {
-            run = 0;
-        }
-        last = at;
-        run = if taken[at] { 0 } else { run + 1 };
+    let next = next.min(len);
+    if n == 1 && next < len && !taken[next] {
+        return Some(next);
+    }
+    let back = if next == 0 { 0 } else { (next + n - 1).min(len) };
+    // Two separate scans: a run can cross next, but not the ring's end.
+    scan_free_run(&taken[next..], next, n).or_else(|| scan_free_run(&taken[..back], 0, n))
+}
+
+/// Search a single contiguous portion of the ring. A short scalar prefix
+/// handles ordinary near-cursor allocations without testing whole blocks.
+/// In a long scan, skip fully taken/free groups; mixed ones are visited
+/// in exactly the original order, with a run carried between groups.
+fn scan_free_run(taken: &[bool], start: usize, n: usize) -> Option<usize> {
+    let mut run = 0;
+    let (front, remaining) = taken.split_at(taken.len().min(32));
+    for (i, &taken) in front.iter().enumerate() {
+        run = if taken { 0 } else { run + 1 };
         if run == n {
-            return Some(at + 1 - n);
+            return Some(start + i + 1 - n);
+        }
+    }
+    let (chunks, tail) = remaining.as_chunks::<16>();
+    for (c, chunk) in chunks.iter().enumerate() {
+        let at = start + front.len() + c * 16;
+        if *chunk == [true; 16] {
+            run = 0;
+        } else if *chunk == [false; 16] {
+            if run + 16 >= n {
+                return Some(at - run);
+            }
+            run += 16;
+        } else {
+            for (i, &taken) in chunk.iter().enumerate() {
+                run = if taken { 0 } else { run + 1 };
+                if run == n {
+                    return Some(at + i + 1 - n);
+                }
+            }
+        }
+    }
+    let at = start + front.len() + chunks.len() * 16;
+    for (i, &taken) in tail.iter().enumerate() {
+        run = if taken { 0 } else { run + 1 };
+        if run == n {
+            return Some(at + i + 1 - n);
         }
     }
     None
@@ -9573,6 +9611,67 @@ mod free_run_tests {
         assert_eq!(free_run(&ring("...."), 0, 5), None);
         assert_eq!(free_run(&ring("...."), 0, 0), None);
         assert_eq!(free_run(&ring("...."), 9, 4), Some(0));
+    }
+
+    fn scalar_reference(taken: &[bool], next: usize, n: usize) -> Option<usize> {
+        let len = taken.len();
+        if n == 0 || n > len { return None; }
+        let (mut run, mut last) = (0, usize::MAX);
+        for at in search_order(len, next, n) {
+            if at != last.wrapping_add(1) { run = 0; }
+            last = at;
+            run = if taken[at] { 0 } else { run + 1 };
+            if run == n { return Some(at + 1 - n); }
+        }
+        None
+    }
+
+    #[test]
+    fn every_small_ring_matches_the_scalar_search() {
+        for len in 0..=12 {
+            for mask in 0..1usize << len {
+                let taken: Vec<_> = (0..len).map(|k| mask & (1 << k) != 0).collect();
+                for next in 0..=len + 1 {
+                    for n in 0..=len + 1 {
+                        assert_eq!(free_run(&taken, next, n), scalar_reference(&taken, next, n));
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn large_ring_and_chunk_edges_match_the_scalar_search() {
+        let mut seed = 0x5bad5eadu32;
+        let mut random = || {
+            seed ^= seed << 13;
+            seed ^= seed >> 17;
+            seed ^= seed << 5;
+            seed as usize
+        };
+        for len in [17, 31, 32, 33, 63, 64, 65, 127, 128, 4096, 1 << 17] {
+            for occupied in [1, 5, 50, 95, 99] {
+                let taken: Vec<_> = (0..len).map(|_| random() % 100 < occupied).collect();
+                for _ in 0..100 {
+                    let next = random() % (len + 2);
+                    let n = if random() % 2 == 0 { random() % 32 } else { random() % (len + 2) };
+                    assert_eq!(free_run(&taken, next, n), scalar_reference(&taken, next, n));
+                }
+            }
+        }
+        let mut taken = vec![true; 1 << 17];
+        // Across the scalar prefix and into consecutive free groups.
+        taken[29..100].fill(false);
+        assert_eq!(free_run(&taken, 0, 71), Some(29));
+        assert_eq!(free_run(&taken, 40, 71), Some(29));
+        assert_eq!(free_run(&taken, 0, 72), None);
+        // The last group and a partial tail cannot join the beginning.
+        taken.fill(true);
+        taken[..20].fill(false);
+        let len = taken.len();
+        taken[len - 20..].fill(false);
+        assert_eq!(free_run(&taken, len - 30, 40), None);
+        assert_eq!(free_run(&taken, len - 30, 20), Some(len - 20));
     }
 }
 
