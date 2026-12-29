@@ -239,6 +239,9 @@ const RUNTIME_ONLY: &[&str] = &[
     "LARP_ENTRY_TYPE_GUARD",
     "LARP_DSTORAGE_CACHE_ZLIB",
     "LARP_LAZY_BARRIERS",
+    // Whether a vehicle's list of detail points stays as short as its reader
+    // has room for (`larp_loader::detail_points`).
+    "LARP_DETAIL_POINTS_GUARD",
     // Whether a script's read through a null address ends the title (`larp_loader::empty_reads`).
     "LARP_EMPTY_READS",
     // The guards of what the title makes or takes down while it is in use
@@ -2701,6 +2704,7 @@ mod tests {
         }
         assert!(RUNTIME_ONLY.contains(&"LARP_LAZY_BARRIERS"));
         assert!(!affects_blobs(OsStr::new("LARP_LAZY_BARRIERS")));
+        assert!(!affects_blobs(OsStr::new("LARP_DETAIL_POINTS_GUARD")));
         assert!(RUNTIME_ONLY.contains(&"LARP_NARROW_FED_BARRIERS"));
         assert!(!affects_blobs(OsStr::new("LARP_NARROW_FED_BARRIERS")));
         assert!(RUNTIME_ONLY.contains(&"LARP_COALESCE_COPY_SUBMIT"));

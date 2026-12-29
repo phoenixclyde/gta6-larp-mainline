@@ -52,6 +52,7 @@ macro_rules! eprint {
 mod console_insn;
 mod crash;
 mod crash_dump;
+pub mod detail_points;
 mod detour;
 pub mod empty_reads;
 pub mod entry_type;
