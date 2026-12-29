@@ -60,7 +60,9 @@ pub(crate) struct Pending {
     /// is ([`Queue::pop`] sets it, the worker clears it when done): whose
     /// priority a thread that waits for it raises ([`boost_maker`]).
     maker: AtomicU32,
-    made: OnceLock<Option<HostPipeline>>,
+    /// Empty and refused pipelines do not reserve the much larger host object.
+    /// A successfully published object stays at one address for this Pending.
+    made: OnceLock<Option<Box<HostPipeline>>>,
     done: (Mutex<()>, Condvar),
     /// What identifies it across runs (shader containers and state).
     key: String,
@@ -109,6 +111,23 @@ pub(crate) struct Pending {
     /// set: released and asked for again, it can be queued anew before the
     /// worker that made it counts it.
     new_shaders: AtomicU64,
+}
+
+#[cfg(test)]
+#[test]
+fn pending_made_cell_is_compact() {
+    use std::mem::size_of;
+    fn cell_type(_: &OnceLock<Option<Box<HostPipeline>>>) {}
+    let pending = Pending::with_key(Vec::new(), None, String::new());
+    cell_type(&pending.made);
+    assert!(pending.made.get().is_none());
+    let inline = size_of::<OnceLock<Option<HostPipeline>>>();
+    let boxed = size_of::<OnceLock<Option<Box<HostPipeline>>>>();
+    assert!(inline > boxed + size_of::<HostPipeline>() / 2);
+    eprintln!(
+        "Pending={} HostPipeline={} inline cell={} boxed cell={}",
+        size_of::<Pending>(), size_of::<HostPipeline>(), inline, boxed,
+    );
 }
 
 // SAFETY: D3D12 objects are free-threaded; the graphics state (whose input
@@ -179,7 +198,7 @@ impl Pending {
     #[cfg(test)]
     pub(crate) fn ready_for_test(shaders: Vec<Arc<Shader>>, host: Option<HostPipeline>) -> Arc<Self> {
         let p = Self::with_key(shaders, None, String::new());
-        let _ = p.made.set(host);
+        let _ = p.made.set(host.map(Box::new));
         Arc::new(p)
     }
 
@@ -499,7 +518,7 @@ impl Pending {
 
     fn publish(&self, made: Option<HostPipeline>) {
         let available = made.is_some();
-        if self.made.set(made).is_err() || self.computes() {
+        if self.made.set(made.map(Box::new)).is_err() || self.computes() {
             return;
         }
         let left_out = self.left_out_ms.load(Ordering::Relaxed);
@@ -1406,7 +1425,7 @@ pub(crate) fn waiting() -> u64 {
 /// Non-blocking peek of `p`'s host pipeline: returns `Some` only if already
 /// made, without queuing, waiting, or updating drop state.
 pub(crate) fn peek(p: &Pending) -> Option<&HostPipeline> {
-    p.made.get()?.as_ref()
+    p.made.get()?.as_deref()
 }
 
 // Select the unbudgeted first-use wait only for a base culling pipeline.
@@ -1432,7 +1451,7 @@ fn run_first_use_wait(
 /// `in_view`: whether it is for a draw into the view the title draws again in
 /// every frame (`crate::draw::State::in_settled_view`), asked only while the
 /// pipeline is not made.
-pub(crate) fn ready(p: &Arc<Pending>, in_view: impl FnOnce() -> bool) -> Option<&Option<HostPipeline>> {
+pub(crate) fn ready(p: &Arc<Pending>, in_view: impl FnOnce() -> bool) -> Option<&Option<Box<HostPipeline>>> {
     let frame = crate::frame::current();
     if p.asked.load(Ordering::Relaxed) == u64::MAX
         && p.asked.compare_exchange(u64::MAX, frame, Ordering::Relaxed, Ordering::Relaxed).is_ok()
