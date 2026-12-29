@@ -724,6 +724,59 @@ pub fn item_copy(list: usize, block: usize) -> bool {
     true
 }
 
+/// Writes one readback item's bytes and description into `dir` as
+/// `photo_<seq>_<w>x<h>_f<format>_r<rows>_p<row pitch>.{raw,txt}`.
+#[allow(clippy::too_many_arguments)]
+fn write_photo_dump(
+    dir: &std::path::Path,
+    seq: u64,
+    width: u32,
+    height: u32,
+    format: u32,
+    row_pitch: u32,
+    rows: u32,
+    subresource: u32,
+    block_size: u64,
+    bytes: &[u8],
+) -> std::io::Result<std::path::PathBuf> {
+    std::fs::create_dir_all(dir)?;
+    let stem = format!("photo_{seq}_{width}x{height}_f{format}_r{rows}_p{row_pitch}");
+    let raw = dir.join(format!("{stem}.raw"));
+    std::fs::write(&raw, bytes)?;
+    let text = format!(
+        "width={width} height={height} format={format} row_pitch={row_pitch} rows={rows} subresource={subresource} block_size={block_size}\n"
+    );
+    std::fs::write(dir.join(format!("{stem}.txt")), text)?;
+    Ok(raw)
+}
+
+/// `LARP_PHOTO_DUMP=<directory>`: writes a readback item's block bytes and
+/// its description when the title frees it, for comparing the pixels the CPU
+/// reader saw with the JPEG it saved.
+fn dump_item_block(b: &ItemBlock) {
+    let Some(dir) = std::env::var_os("LARP_PHOTO_DUMP") else {
+        return;
+    };
+    if dir.is_empty() {
+        return;
+    }
+    let dir = std::path::PathBuf::from(dir);
+    static SEQ: AtomicU64 = AtomicU64::new(0);
+    let seq = SEQ.fetch_add(1, Relaxed);
+    let fp = b.footprint.Footprint;
+    let row = fp.RowPitch as usize;
+    let len = row.saturating_mul(b.rows as usize).min(b.block.size as usize);
+    // SAFETY: the block stays mapped for its whole life (`Block::make`); the
+    // range is bounded by its allocation.
+    let bytes = unsafe { std::slice::from_raw_parts(b.block.data as *const u8, len) };
+    match write_photo_dump(
+        &dir, seq, fp.Width, fp.Height, fp.Format.0 as u32, fp.RowPitch, b.rows, b.subresource, b.block.size, bytes,
+    ) {
+        Ok(path) => tracing::info!(path = %path.display(), bytes = len, "photo dump: readback item block written"),
+        Err(e) => once!(dir = %dir.display(), error = %e, "photo dump: cannot write the block bytes"),
+    }
+}
+
 /// The title frees an item's copy destination `block`: the block goes
 /// ([`release`]). False if `block` is no block of ours.
 pub fn item_free(block: usize) -> bool {
@@ -731,6 +784,7 @@ pub fn item_free(block: usize) -> bool {
         return false;
     };
     add(ITEMS_FREED, 1);
+    dump_item_block(&b);
     release(b.block);
     true
 }
@@ -1170,7 +1224,19 @@ pub(crate) mod tests {
 
 #[cfg(test)]
 mod photo_layout_tests {
-    use super::linear_layout_pitches;
+    use super::{linear_layout_pitches, write_photo_dump};
+
+    #[test]
+    fn photo_dump_writes_bytes_and_description() {
+        let dir = std::env::temp_dir().join(format!("larp_photo_dump_test_{}", std::process::id()));
+        let bytes: Vec<u8> = (0..64u8).collect();
+        let path = write_photo_dump(&dir, 3, 960, 536, 28, 3840, 536, 0, 2058240, &bytes).expect("dump written");
+        assert_eq!(path.file_name().unwrap().to_string_lossy(), "photo_3_960x536_f28_r536_p3840.raw");
+        assert_eq!(std::fs::read(&path).unwrap(), bytes);
+        let text = std::fs::read_to_string(path.with_extension("txt")).unwrap();
+        assert!(text.contains("width=960 height=536 format=28 row_pitch=3840 rows=536 subresource=0 block_size=2058240"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn linear_layout_pitches_adjusts_padded_item_blocks() {
