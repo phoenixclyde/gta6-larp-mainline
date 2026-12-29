@@ -976,7 +976,8 @@ impl Layout {
         let tile_cols = (m.width as usize).div_ceil(bw);
 
         // One row of macro-tiles (`by`) of slice `z`, into or out of `dst`,
-        // whose first byte is linear offset `dst_at` (0: all of it).
+        // whose first byte is linear offset `dst_at` (when detiling) or tiled
+        // offset `dst_at` (when tiling); 0 means all of it.
         let tile_row = |src: &[u8], dst: &mut [u8], dst_at: usize, z: u32, by: usize| {
             let (s, inner) = self.split(first + z);
             let base = (u64::from(s) * self.slice_size + m.offset) as usize;
@@ -988,8 +989,16 @@ impl Layout {
             for bx in 0..tile_cols {
                 let x0 = bx * bw;
                 let tile_w = (m.width as usize - x0).min(bw);
-                let block_start = tile_row_base + (bx << block_log2);
-                let lin_base = linear_z + y0 * row_pitch + x0 * n - dst_at;
+                let block_start = if DETILE {
+                    tile_row_base + (bx << block_log2)
+                } else {
+                    tile_row_base + (bx << block_log2) - dst_at
+                };
+                let lin_base = if DETILE {
+                    linear_z + y0 * row_pitch + x0 * n - dst_at
+                } else {
+                    linear_z + y0 * row_pitch + x0 * n
+                };
                 let block = BlockCopy {
                     block_start,
                     block_bytes,
@@ -1003,23 +1012,56 @@ impl Layout {
             }
         };
 
-        // A large detile (a 4K mip 0 of 4 bytes a texel or a block of 16, or
-        // a 3D mip of many slices; 16 MiB or more) is split into up to 4
-        // bands of macro-tile rows across all its slices: each band writes
-        // its own rows of the linear copy. The caller runs one band and
+        // A large copy (a 4K mip 0 of 4 bytes a texel or a block of 16, or
+        // a 3D/array mip of many slices; 16 MiB or more) is split into up to
+        // 4 bands of macro-tile rows across all its slices. Detiling splits
+        // the linear copy by row; thin-mode tiling splits the tiled copy by
+        // macro-tile row so bands never overlap. The caller runs one band and
         // helper threads the others, as many as the process-wide budget has
-        // free ([`Helpers`]). Smaller ones, and tiling (which writes the
-        // tiled copy, where bands interleave), run inline: at 8 MiB (4K BC1)
-        // a large-cache desktop CPU detiles in ~0.2 ms, less than starting
-        // and joining the threads costs (+43% measured on a 5950X).
+        // free ([`Helpers`]). Smaller ones, and thick 3D tiling (where slices
+        // in one block share storage), run inline: at 8 MiB (4K BC1) a
+        // large-cache desktop CPU detiles in ~0.2 ms, less than starting and
+        // joining the threads costs (+43% measured on a 5950X).
         const PARALLEL_MIN_BYTES: usize = 16 << 20;
         let units = depth as usize * tile_rows;
-        let unit_at = |u: usize| (u / tile_rows) * depth_pitch + (u % tile_rows) * bh * row_pitch;
         let total = depth as usize * m.height as usize * bytes;
-        // Bands split the linear rows in order: they must not overlap, which
-        // a depth pitch shorter than a slice's rows would make them.
-        let ordered = depth == 1 || depth_pitch >= (m.height as usize - 1) * row_pitch + bytes;
-        let wanted = if DETILE && ordered && units >= 8 && total >= PARALLEL_MIN_BYTES {
+        let tile_row_stride = blocks_per_row << block_log2;
+        let tile_row_bytes = tile_cols << block_log2;
+        let slice_stride = self.slice_size as usize;
+        let linear_unit_at =
+            |u: usize| (u / tile_rows) * depth_pitch + (u % tile_rows) * bh * row_pitch;
+        let tiled_unit_at = |u: usize| {
+            (first as usize + u / tile_rows) * slice_stride
+                + m.offset as usize
+                + (u % tile_rows) * tile_row_stride
+        };
+        let (start, end, ordered) = if DETILE {
+            // Bands split the linear rows in order: they must not overlap,
+            // which a depth pitch shorter than a slice's rows would make them.
+            let linear_ordered =
+                depth == 1 || depth_pitch >= (m.height as usize - 1) * row_pitch + bytes;
+            (0usize, need, linear_ordered)
+        } else {
+            let tiled_ordered = !self.thick
+                && units > 0
+                && (depth == 1
+                    || self.slice_size >= ((tile_rows * blocks_per_row) as u64) << block_log2);
+            if tiled_ordered {
+                let s = tiled_unit_at(0);
+                let e = tiled_unit_at(units - 1).saturating_add(tile_row_bytes);
+                (s, e, e <= dst.len() && s <= e)
+            } else {
+                (0, 0, false)
+            }
+        };
+        let unit_at = |u: usize| {
+            if DETILE {
+                linear_unit_at(u)
+            } else {
+                tiled_unit_at(u)
+            }
+        };
+        let wanted = if ordered && units >= 8 && total >= PARALLEL_MIN_BYTES {
             std::thread::available_parallelism()
                 .map_or(1, |n| n.get())
                 .min(4)
@@ -1037,11 +1079,10 @@ impl Layout {
             return Ok(());
         }
         let per_band = units.div_ceil(workers);
-        let end = need;
         let tile_row = &tile_row;
         std::thread::scope(|scope| {
-            let mut rest = &mut dst[..end];
-            let mut at = 0usize;
+            let mut rest = &mut dst[start..end];
+            let mut at = start;
             let mut u0 = 0usize;
             while u0 < units {
                 let u1 = (u0 + per_band).min(units);
