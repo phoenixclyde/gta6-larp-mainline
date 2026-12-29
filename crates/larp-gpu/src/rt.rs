@@ -1506,11 +1506,30 @@ fn take_structures(m: &mut BTreeMap<u64, Structure>, range: std::ops::Range<u64>
     m.extract_if(range, |_, _| true).inspect(|(at, s)| note_removed(*at, s)).collect()
 }
 
+#[derive(Default)]
+struct LiveCounts {
+    bottoms: usize,
+    leases: usize,
+    spans: usize,
+    ranges: usize,
+}
+
+impl LiveCounts {
+    fn note(&mut self, top: bool, lease: bool, span: bool, range: bool) {
+        if !top {
+            self.bottoms += 1;
+            self.leases += usize::from(lease);
+            self.spans += usize::from(span);
+            self.ranges += usize::from(range);
+        }
+    }
+}
+
 /// Appends bottom-level entries and their optional holds. The table and offsets have one
 /// item per bottom level; the hold lists and ranges contain only present values.
 fn live_parts<'a, I, B, L, S, R>(
     items: I,
-    count: usize,
+    counts: LiveCounts,
     buffer_key: impl Fn(&B) -> usize,
 ) -> (Vec<u64>, Vec<u32>, Vec<B>, Vec<L>, Vec<S>, Vec<R>)
 where
@@ -1531,13 +1550,13 @@ where
     S: Clone + 'a,
     R: Clone + 'a,
 {
-    let mut table = Vec::with_capacity(count * 2);
-    let mut offsets = Vec::with_capacity(count);
+    let mut table = Vec::with_capacity(counts.bottoms * 2);
+    let mut offsets = Vec::with_capacity(counts.bottoms);
     let mut buffers = Vec::new();
-    let mut held_buffers = crate::host::FastSet::with_capacity_and_hasher(count, Default::default());
-    let mut leases = Vec::with_capacity(count);
-    let mut spans = Vec::with_capacity(count);
-    let mut ranges = Vec::with_capacity(count);
+    let mut held_buffers = crate::host::FastSet::with_capacity_and_hasher(counts.bottoms, Default::default());
+    let mut leases = Vec::with_capacity(counts.leases);
+    let mut spans = Vec::with_capacity(counts.spans);
+    let mut ranges = Vec::with_capacity(counts.ranges);
     for (top, address, gpu, offset, buffer, lease, span, range) in items {
         if top {
             continue;
@@ -1593,8 +1612,11 @@ impl LivePage {
     /// Of the structures of one page, in the order of title addresses; `None`
     /// where no bottom level is among them.
     fn of(entries: std::collections::btree_map::Range<'_, u64, Structure>) -> Option<LivePage> {
-        let count = entries.clone().filter(|(_, s)| !s.top).count();
-        if count == 0 {
+        let mut counts = LiveCounts::default();
+        for (_, s) in entries.clone() {
+            counts.note(s.top, s.lease.is_some(), s.span.is_some(), s.range.is_some());
+        }
+        if counts.bottoms == 0 {
             return None;
         }
         let items = entries.map(|(&address, s)| {
@@ -1609,7 +1631,7 @@ impl LivePage {
                 s.range.as_ref(),
             )
         });
-        let (table, offsets, buffers, leases, spans, ranges) = live_parts(items, count, |r| r.as_raw() as usize);
+        let (table, offsets, buffers, leases, spans, ranges) = live_parts(items, counts, |r| r.as_raw() as usize);
         Some(LivePage { table, offsets, holds: Arc::new(PageHolds { buffers, leases, spans }), ranges: Arc::new(ranges) })
     }
 }
@@ -1756,7 +1778,7 @@ fn assemble_live(pages: &BTreeMap<u64, LivePage>) -> Arc<Live> {
         table,
         offsets,
         ranges: Arc::new(pages.values().map(|p| p.ranges.clone()).collect()),
-        holds: Arc::new(Holds { pages: pages.values().map(|p| p.holds.clone()).collect() }),
+        holds: Arc::new(Holds::new(pages.values().map(|p| p.holds.clone()).collect())),
     })
 }
 
@@ -1770,6 +1792,26 @@ fn assemble_live(pages: &BTreeMap<u64, LivePage>) -> Arc<Live> {
 struct Holds {
     #[allow(dead_code)]
     pages: Vec<Arc<PageHolds>>,
+    noted: OnceLock<Box<[RtResource]>>,
+}
+
+impl Holds {
+    fn new(pages: Vec<Arc<PageHolds>>) -> Self {
+        Self { pages, noted: OnceLock::new() }
+    }
+
+    /// The immutable page owners already keep every buffer alive. Cache
+    /// only their read-set IDs, on the first narrow-order use of this snapshot.
+    fn noted_buffers(&self) -> &[RtResource] {
+        self.noted.get_or_init(|| {
+            let count = self.pages.iter().map(|p| p.buffers.len()).sum();
+            let mut buffers = Vec::with_capacity(count);
+            buffers.extend(self.pages.iter().flat_map(|p| p.buffers.iter()).map(rt_id));
+            buffers.sort_unstable();
+            buffers.dedup();
+            buffers.into_boxed_slice()
+        })
+    }
 }
 
 /// The [`Holds`] of the bottom levels of one [`LIVE_PAGE`].
@@ -1809,11 +1851,7 @@ fn keep_holds_noting(list: &HostList, holds: &Arc<Holds>, narrow: bool) {
     if list.first(Arc::as_ptr(holds) as usize) {
         list.hold(Box::new(Held(holds.clone())));
         if narrow {
-            let mut buffers: Vec<RtResource> =
-                holds.pages.iter().flat_map(|p| p.buffers.iter()).map(rt_id).collect();
-            buffers.sort_unstable();
-            buffers.dedup();
-            list.note_rt_resources(&buffers, &[]);
+            list.note_rt_resources(holds.noted_buffers(), &[]);
         }
     }
 }
@@ -10403,7 +10441,41 @@ mod live_pages_tests {
 
 #[cfg(test)]
 mod live_parts_tests {
-    use super::live_parts;
+    use std::sync::Arc;
+    use super::{LiveCounts, live_parts};
+
+    #[test]
+    fn optional_holds_reserve_only_the_values_that_are_kept() {
+        let resource = 17u64;
+        let hold = Arc::new(1u64);
+        for n in [0, 1, 8, 63, 512] {
+            for mode in 0..4 {
+                let items: Vec<_> = (0..n).map(|i| {
+                    let top = i % 7 == 0;
+                    let lease = (mode == 0 || (mode == 3 && i % 2 == 0)).then_some(&hold);
+                    let span = (mode == 1 || (mode == 3 && i % 2 != 0)).then_some(&hold);
+                    let range = (mode != 2 && i % 3 != 0).then_some(&hold);
+                    (top, i as u64, i as u64 * 2, i as u32, &resource, lease, span, range)
+                }).collect();
+                let mut counts = LiveCounts::default();
+                for (top, _, _, _, _, lease, span, range) in &items {
+                    counts.note(*top, lease.is_some(), span.is_some(), range.is_some());
+                }
+                let expected: Vec<_> = items.iter().filter(|x| !x.0).collect();
+                let (table, offsets, buffers, leases, spans, ranges) = live_parts(items.iter().copied(), counts, |r| *r as usize);
+                assert_eq!(table, expected.iter().flat_map(|x| [x.1, x.2]).collect::<Vec<_>>());
+                assert_eq!(offsets, expected.iter().map(|x| x.3).collect::<Vec<_>>());
+                assert_eq!(buffers.len(), usize::from(!expected.is_empty()));
+                assert_eq!(leases.len(), expected.iter().filter(|x| x.5.is_some()).count());
+                assert_eq!(spans.len(), expected.iter().filter(|x| x.6.is_some()).count());
+                assert_eq!(ranges.len(), expected.iter().filter(|x| x.7.is_some()).count());
+                assert_eq!(leases.capacity(), leases.len());
+                assert_eq!(spans.capacity(), spans.len());
+                assert_eq!(ranges.capacity(), ranges.len());
+                assert_eq!(Arc::strong_count(&hold), 1 + leases.len() + spans.len() + ranges.len());
+            }
+        }
+    }
 
     #[test]
     fn live_parts_keeps_entry_arrays_aligned_and_filters_optional_holds() {
@@ -10444,7 +10516,7 @@ mod live_parts_tests {
                 Some(&ranges[1]),
             ),
         ];
-        let (table, offsets, buffers, leases, spans, ranges) = live_parts(items, 3, |r| usize::from(*r));
+        let (table, offsets, buffers, leases, spans, ranges) = live_parts(items, LiveCounts { bottoms: 3, leases: 1, spans: 1, ranges: 2 }, |r| usize::from(*r));
         assert_eq!(table, [0x10, 0x110, 0x20, 0x220, 0x30, 0x330]);
         assert_eq!(offsets, [1, 2, 3]);
         assert_eq!(buffers, [2, 3, 4]);
@@ -10509,7 +10581,7 @@ mod live_parts_tests {
             (false, 0x10, 0x110, 1, &slab, None::<&u8>, None::<&u8>, Some(&ranges[0])),
             (false, 0x20, 0x220, 2, &slab, None, None, Some(&ranges[1])),
         ];
-        let (table, offsets, buffers, _, _, ranges) = live_parts(items, 2, |r| usize::from(*r));
+        let (table, offsets, buffers, _, _, ranges) = live_parts(items, LiveCounts { bottoms: 2, leases: 0, spans: 0, ranges: 2 }, |r| usize::from(*r));
         assert_eq!(table, [0x10, 0x110, 0x20, 0x220]);
         assert_eq!(offsets, [1, 2]);
         assert_eq!(buffers, [7]);
@@ -11094,7 +11166,7 @@ mod live_parts_tests {
                 let items = map.iter().map(|(&at, s)| {
                     (false, at, s.gpu, 0, &(), None::<&()>, None::<&()>, None::<&()>)
                 });
-                tables.push(live_parts(items, map.len(), |_| 0).0);
+                tables.push(live_parts(items, LiveCounts { bottoms: map.len(), ..Default::default() }, |_| 0).0);
             }
             for job in batch {
                 if !recording_job(job, clear) { continue; }
@@ -12891,13 +12963,11 @@ mod queue_order_notes_tests {
     const BOTTOM_COPIED: Level = Level::Bottom { positions: true };
 
     fn holds_of(buffers: &[&ID3D12Resource]) -> Arc<Holds> {
-        Arc::new(Holds {
-            pages: vec![Arc::new(PageHolds {
-                buffers: buffers.iter().map(|b| (*b).clone()).collect(),
-                leases: Vec::new(),
-                spans: Vec::new(),
-            })],
-        })
+        Arc::new(Holds::new(vec![Arc::new(PageHolds {
+            buffers: buffers.iter().map(|b| (*b).clone()).collect(),
+            leases: Vec::new(),
+            spans: Vec::new(),
+        })]))
     }
 
     /// Switched off, a structure copy notes the one bare write it noted before resources were
@@ -12911,6 +12981,7 @@ mod queue_order_notes_tests {
         let (off, _log) = mock_host_list();
         note_structure_copy(&off, false, &from, &dest, Some(&pool), false);
         keep_holds_noting(&off, &holds, false);
+        assert!(holds.noted.get().is_none());
         assert_eq!(off.rt_notes_for_test(), ([false, true, false, true], vec![], vec![]));
 
         let (on, _log) = mock_host_list();
@@ -13080,32 +13151,55 @@ mod queue_order_notes_tests {
         assert!(rt_ordered_for_test(&[&clone], &[&tracing], false));
     }
 
+    #[test]
+    fn concurrent_first_notes_share_one_immutable_buffer_set() {
+        let [a, b, c] = std::array::from_fn(|_| mock_resource());
+        let holds = holds_of(&[&a, &b, &a, &c]);
+        assert!(holds.noted.get().is_none());
+        let expected = ids(&[&a, &b, &c]);
+        let pointers = std::thread::scope(|scope| {
+            let threads: Vec<_> = (0..4).map(|_| {
+                let (holds, expected) = (&holds, &expected);
+                scope.spawn(move || {
+                    let noted = holds.noted_buffers();
+                    assert_eq!(noted, expected);
+                    noted.as_ptr() as usize
+                })
+            }).collect();
+            threads.into_iter().map(|t| t.join().unwrap()).collect::<Vec<_>>()
+        });
+        assert!(pointers.iter().all(|&p| p == pointers[0]));
+    }
+
     /// The buffers a top level holds are noted at the list's first sight of the set, with the
     /// hold, and both last until the list is reset: a second bind adds nothing and loses
     /// nothing.
     #[test]
     fn what_a_top_level_holds_is_noted_once_a_list() {
         let [slab, block, other] = std::array::from_fn(|_| mock_resource());
-        let holds = Arc::new(Holds {
-            pages: vec![
-                Arc::new(PageHolds {
-                    buffers: vec![slab.clone(), block.clone()],
-                    leases: Vec::new(),
-                    spans: Vec::new(),
-                }),
-                Arc::new(PageHolds {
-                    buffers: vec![block.clone(), other.clone()],
-                    leases: Vec::new(),
-                    spans: Vec::new(),
-                }),
-            ],
-        });
+        let holds = Arc::new(Holds::new(vec![
+            Arc::new(PageHolds {
+                buffers: vec![slab.clone(), block.clone()],
+                leases: Vec::new(),
+                spans: Vec::new(),
+            }),
+            Arc::new(PageHolds {
+                buffers: vec![block.clone(), other.clone()],
+                leases: Vec::new(),
+                spans: Vec::new(),
+            }),
+        ]));
         let (list, _log) = mock_host_list();
         keep_holds_noting(&list, &holds, true);
         let first = list.rt_notes_for_test();
         assert_eq!(first, ([true, false, false, false], ids(&[&slab, &block, &other]), vec![]));
         keep_holds_noting(&list, &holds, true);
         assert_eq!(list.rt_notes_for_test(), first);
+        let noted = holds.noted.get().unwrap().as_ptr();
+        let (other_list, _log) = mock_host_list();
+        keep_holds_noting(&other_list, &holds, true);
+        assert_eq!(other_list.rt_notes_for_test(), first);
+        assert_eq!(holds.noted.get().unwrap().as_ptr(), noted);
     }
 }
 
