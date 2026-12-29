@@ -551,7 +551,8 @@ fn drain_held_with(
     let mut at_value;
     loop {
         at_value = false;
-        let queues = lock(&WAITING).clone();
+        // The title has five queues; keep their snapshot inline under WAITING.
+        let queues = smallvec::SmallVec::<[usize; 5]>::from_slice(&lock(&WAITING));
         let mut moved = false;
         for q in queues {
             let force = presenting == Some(q);
