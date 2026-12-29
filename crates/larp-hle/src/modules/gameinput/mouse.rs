@@ -4899,6 +4899,13 @@ fn lb_key_held(cfg: &Bindings, keys: &[KeyState], mb: u32) -> bool {
         .any(|&(vk, bit)| bit == LEFT_SHOULDER && bound_vk_held(keys, mb, vk))
 }
 
+/// Whether a key of D-pad Right is held: on a pad that opens the character switch.
+fn switch_key_held(cfg: &Bindings, keys: &[KeyState], mb: u32) -> bool {
+    cfg.buttons
+        .iter()
+        .any(|&(vk, bit)| bit == RIGHT && bound_vk_held(keys, mb, vk))
+}
+
 /// Whether keyboard driving overrides stay active (driver or boat-driver seat, outside pause/shop menus).
 fn driving_active(
     keyboard_driving: bool,
@@ -4916,7 +4923,7 @@ fn driving_active(
 /// Tracks how the current hold of the driving radio key (`Q` -> D-pad Left) began:
 /// `Radio` when `Q` is pressed without `LB` held while driving (keeping D-pad Left
 /// latched across subsequent `Tab` (`LB`) presses until `Q` is released), or
-/// `TabFirst` when `LB` is already held (or driving overrides yield), preventing a
+/// `TabFirst` when `LB` or the character switch is already held (or driving overrides yield), preventing a
 /// momentary `LB` release mid-hold from re-arming `Radio`.
 fn advance_radio_latch(
     state: &mut RadioLatchState,
@@ -4981,7 +4988,9 @@ fn eval_buttons_latched(
     // Exception: when the radio key was pressed before LB (`radio_latched`), keep D-pad Left
     // latched so `Q` -> `Tab` in the radio wheel keeps stepping stations.
     let in_vehicle = driving && !lb_key_held(cfg, keys, mb);
-    let radio_active = in_vehicle || (driving && radio_latched);
+    // The character switch (D-pad Right held) has the same "next" on RB, so there
+    // the radio key keeps its on-foot action too. The horn and the headlights stay.
+    let radio_active = (in_vehicle && !switch_key_held(cfg, keys, mb)) || (driving && radio_latched);
     // At the wheel Shift / Ctrl lean, and the configurable handbrake key (default
     // Space) acts as Xbox A handbrake instead of its on-foot binding — yielding
     // back to its on-foot binding (Xbox X) in Cinematic Camera so holding Space
@@ -6069,7 +6078,7 @@ pub(super) fn mnk_pad(keys: &[KeyState]) -> PadState {
     if !driving {
         WHEEL_PHONE.lock().unwrap_or_else(|e| e.into_inner()).step(Instant::now(), false, false, false, false);
     }
-    let lb_held = lb_key_held(&cfg, keys, mb);
+    let lb_held = lb_key_held(&cfg, keys, mb) || switch_key_held(&cfg, keys, mb);
     let radio_held = any_bound_vk_held(keys, mb, &cfg.radio_vks);
     let radio_latched = {
         let mut state = RadioLatchState::from_u8(RADIO_WHEEL_LATCH.load(Ordering::Relaxed));
@@ -7124,6 +7133,24 @@ mod tests {
         assert_eq!(eval_buttons(&b, &tab_q, 0, Seat::None, false, false), LEFT_SHOULDER | RIGHT_SHOULDER);
         // Tab + H at the wheel: H has no on-foot action, so no headlights (B) either.
         assert_eq!(eval_buttons(&b, &[ks(0x09), ks(b'H')], 0, Seat::Driver, false, false), LEFT_SHOULDER);
+    }
+
+    /// At the wheel, Right Arrow opened the character switch but Q, its "next"
+    /// (RB) prompt, was the radio key, so only the middle mouse button switched.
+    #[test]
+    fn the_radio_key_goes_to_the_next_character_while_the_switch_is_open() {
+        let b = build_bindings(&preset_entries(Profile::Classic));
+        let (right, q) = (ks(0x27), ks(b'Q'));
+        for seat in [Seat::Driver, Seat::BoatDriver, Seat::None] {
+            assert_eq!(eval_buttons(&b, &[right, q], 0, seat, false, false), RIGHT | RIGHT_SHOULDER, "{seat:?}");
+        }
+        // The key alone, and the keys that are not asked for there, do as before.
+        assert_eq!(eval_buttons(&b, &[q], 0, Seat::Driver, false, false), LEFT);
+        assert_eq!(eval_buttons(&b, &[right, ks(b'G')], 0, Seat::Driver, false, false), RIGHT | LEFT_STICK);
+        assert_eq!(eval_buttons(&b, &[right, ks(b'H')], 0, Seat::Driver, false, false), RIGHT | B);
+        // A radio that was opened first stays open.
+        let held = eval_buttons_latched(&b, &[q, right], 0, Seat::Driver, true, false, true, false);
+        assert_eq!(held, LEFT | RIGHT);
     }
 
     /// #3227 / #3449: in a non-gameplay vehicle camera (Cinematic Camera, shop
