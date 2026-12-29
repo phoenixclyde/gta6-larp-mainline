@@ -716,12 +716,17 @@ pub fn view_slot_freed(handle: u64) {
 /// the making finds it over, and the next pass over the buffer views picked
 /// by index finds the slot changed.
 pub(crate) fn view_slot_returning(handle: u64) {
+    // A registry hold refreshed the slot before letting its texture go; the
+    // duplicate retained-resource probe and mirror below are skipped then.
+    let refreshed = crate::texevents::slot_returning(handle);
     if let Some((heap, index)) = shader_slot(handle)
         && let Some(Some(host)) = heap.host.get()
     {
         host.buffer_slot_returning(index);
-        if host.keeps(index) {
-            mirror_now(handle);
+        if !refreshed && host.keeps(index) {
+            // The published host is already known here, so the record goes
+            // straight to it instead of being looked up again.
+            host.mirror_by(index, handle, host::By::Drain);
         }
     }
 }

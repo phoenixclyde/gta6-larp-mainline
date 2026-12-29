@@ -363,7 +363,8 @@ pub(crate) fn take_pushed_at_submit() -> u64 {
 /// Ends the layer's holds on the host slot of the title slot at `slot`, which
 /// is about to go back to the pool.
 fn end_holds(slot: u64) {
-    crate::texevents::slot_returning(slot);
+    // [`view_slot_returning`] ends the registry hold first and skips its own
+    // probe when that already refreshed the host slot.
     crate::descriptor::view_slot_returning(slot);
 }
 

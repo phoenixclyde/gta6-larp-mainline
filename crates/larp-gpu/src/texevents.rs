@@ -4218,10 +4218,12 @@ pub(crate) fn take_freed_hold(handle: u64) -> Option<FreedHold> {
     Some(FreedHold(f))
 }
 
-pub(crate) fn slot_returning(handle: u64) {
-    let Some(f) = take_freed_hold(handle) else { return };
+/// Returns true when this already refreshed the host slot.
+pub(crate) fn slot_returning(handle: u64) -> bool {
+    let Some(f) = take_freed_hold(handle) else { return false };
     crate::descriptor::mirror_now(handle);
     drop(f);
+    true
 }
 
 /// A title slot the title freed ([`slot_freed`]) while it showed a texture
