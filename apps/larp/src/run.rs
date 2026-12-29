@@ -329,6 +329,8 @@ pub fn run(
     crate::hooks::spatial_audio_init(&hash, image.base());
     crate::hooks::capacities(&hash, image.base());
     crate::hooks::range_allocator(&hash, image.base());
+    // SAFETY: the mapped title image, never unmapped; no title thread runs yet.
+    unsafe { larp_loader::torn_down::install(&hash, image.base(), image.info().size_of_image as usize) };
     if crate::hooks::record_set_guard_enabled(std::env::var_os("LARP_RECORD_SET_GUARD").as_deref()) {
         crate::hooks::record_set_guard(&hash, image.base(), image.info().size_of_image as usize);
     }

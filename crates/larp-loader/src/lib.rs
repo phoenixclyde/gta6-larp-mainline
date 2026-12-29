@@ -75,6 +75,7 @@ pub mod title_sort_null_guard;
 mod tls;
 #[cfg(feature = "diagnostics")]
 mod tls_watch;
+pub mod torn_down;
 pub mod vehicle_notch;
 mod windows;
 pub mod zeroloops;

@@ -241,6 +241,9 @@ const RUNTIME_ONLY: &[&str] = &[
     "LARP_LAZY_BARRIERS",
     // Whether a script's read through a null address ends the title (`larp_loader::empty_reads`).
     "LARP_EMPTY_READS",
+    // The guards of what the title makes or takes down while it is in use
+    // (`larp_loader::torn_down`).
+    "LARP_TORN_DOWN_GUARDS",
     "LARP_PRELOAD",
     "LARP_AB",
     // Lifetime policy for already captured RR hit tiles; no PSO input.
@@ -2632,6 +2635,7 @@ mod tests {
         assert!(!affects_blobs(OsStr::new("LARP_ENTRY_TYPE_GUARD")));
         assert!(!affects_blobs(OsStr::new("LARP_ASYNC_SAVE_COMMITS")));
         assert!(!affects_blobs(OsStr::new("LARP_EMPTY_READS")));
+        assert!(!affects_blobs(OsStr::new("LARP_TORN_DOWN_GUARDS")));
         assert!(RUNTIME_ONLY.contains(&"LARP_DEFER_LISTS"));
         assert!(RUNTIME_ONLY.contains(&"LARP_AB"));
         assert!(RUNTIME_ONLY.contains(&"LARP_SCOPED_RT_BARRIERS"));
