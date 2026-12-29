@@ -2875,10 +2875,82 @@ fn quad_key(key: &str) -> String {
     blake3::hash(format!("{key} quad mask").as_bytes()).to_hex()[..32].to_owned()
 }
 
+// The generated pipeline identities are canonical lowercase hex. Keep the
+// map key at its original binary width instead of another String allocation
+// beside Pending::key. Unsupported text retains its exact string equality.
+enum SharedKey {
+    Binary([u8; 16]),
+    Other(String),
+}
+
+impl SharedKey {
+    fn of(text: &str) -> Self {
+        match super::manifest::hex16(text) {
+            Some(bytes) => Self::Binary(bytes),
+            None => Self::Other(text.to_owned()),
+        }
+    }
+}
+
+struct SharedIndex<T> {
+    binary: HashMap<[u8; 16], T>,
+    other: HashMap<String, T>,
+}
+
+impl<T: Clone> SharedIndex<T> {
+    fn new() -> Self {
+        Self { binary: HashMap::new(), other: HashMap::new() }
+    }
+
+    fn insert_with(&mut self, key: SharedKey, make: impl FnOnce() -> T) -> T {
+        match key {
+            SharedKey::Binary(bytes) => self.binary.entry(bytes).or_insert_with(make).clone(),
+            SharedKey::Other(text) => self.other.entry(text).or_insert_with(make).clone(),
+        }
+    }
+}
+
+#[cfg(test)]
+mod shared_index_tests {
+    use super::{Arc, HashMap, SharedIndex, SharedKey};
+    use std::cell::Cell;
+
+    #[test]
+    fn exact_key_membership_keeps_the_first_arc_and_does_not_make_on_hit() {
+        let mut old = HashMap::new();
+        let mut new = SharedIndex::new();
+        let creates = Cell::new(0);
+        let mut key_stream = Vec::new();
+        for i in 0..10000u64 {
+            let key = format!("{:032x}", u128::from(i.wrapping_mul(0x9e3779b97f4a7c15)) << 64 | u128::from(i));
+            key_stream.extend([key.clone(), key.to_uppercase(), key]);
+        }
+        key_stream.extend(["", "a", "0x1234", "ключ", "0123456789abcdef"].into_iter().map(str::to_owned));
+        for (i,key) in key_stream.iter().enumerate() {
+            let candidate = Arc::new(i);
+            let want = old.entry(key.clone()).or_insert_with(|| candidate.clone()).clone();
+            let got = new.insert_with(SharedKey::of(key), || {
+                creates.set(creates.get()+1);
+                candidate
+            });
+            assert!(Arc::ptr_eq(&got,&want), "{key:?}");
+        }
+        assert_eq!(creates.get(), old.len());
+        assert_eq!(new.binary.len()+new.other.len(),old.len());
+        // passed_over can traverse just these binary entries: the old
+        // filter_map ignored every key that did not decode canonically.
+        let expected: HashMap<_,_> = old.iter().filter_map(|(key,value)| {
+            Some((super::super::manifest::hex16(key)?, **value))
+        }).collect();
+        let actual: HashMap<_,_> = new.binary.iter().map(|(key,value)| (*key,**value)).collect();
+        assert_eq!(actual,expected);
+    }
+}
+
 /// Title pipelines by key: the title's creation of one the list named
 /// gets the one queued or made already, and so does a second creation of
 /// the same.
-static SHARED: Mutex<Option<HashMap<String, Arc<Pending>>>> = Mutex::new(None);
+static SHARED: Mutex<Option<SharedIndex<Arc<Pending>>>> = Mutex::new(None);
 
 // Read history only on the listed startup path, not on draw or queue pop.
 fn historical_preference() -> bool {
@@ -2902,13 +2974,15 @@ fn queue_listed(batch: &mut Vec<(Arc<Pending>, bool)>, ready: &mut Vec<Arc<Pendi
     }
     {
         let mut shared = SHARED.lock().unwrap_or_else(|e| e.into_inner());
-        let map = shared.get_or_insert_with(HashMap::new);
+        let map = shared.get_or_insert_with(SharedIndex::new);
         for (p, variant) in batch.drain(..) {
-            let base = map.entry(p.key.clone()).or_insert(p).clone();
+            let key = SharedKey::of(p.key());
+            let base = map.insert_with(key, || p);
             if variant {
                 let quad = Pending::quad_of(&base);
                 ready.push(base);
-                ready.push(map.entry(quad.key.clone()).or_insert_with(|| Arc::new(quad)).clone());
+                let key = SharedKey::of(quad.key());
+                ready.push(map.insert_with(key, || Arc::new(quad)));
             } else {
                 ready.push(base);
             }
@@ -2944,8 +3018,9 @@ fn queue_listed(batch: &mut Vec<(Arc<Pending>, bool)>, ready: &mut Vec<Arc<Pendi
 
 /// The one pipeline with `p`'s key.
 pub(crate) fn shared(p: Pending) -> Arc<Pending> {
+    let key = SharedKey::of(p.key());
     let mut shared = SHARED.lock().unwrap_or_else(|e| e.into_inner());
-    shared.get_or_insert_with(HashMap::new).entry(p.key.clone()).or_insert_with(|| Arc::new(p)).clone()
+    shared.get_or_insert_with(SharedIndex::new).insert_with(key, || Arc::new(p))
 }
 
 /// The pipelines passed over so far because their blobs are on disk
@@ -2954,9 +3029,11 @@ pub(super) fn passed_over() -> Vec<(super::refill::Key, Arc<Pending>)> {
     let shared = SHARED.lock().unwrap_or_else(|e| e.into_inner());
     shared
         .iter()
-        .flat_map(HashMap::values)
-        .filter(|p| p.passed.load(Ordering::Relaxed))
-        .filter_map(|p| Some((super::manifest::hex16(&p.key)?, p.clone())))
+        // Only canonical keys were eligible before; the stored binary key
+        // is the immutable Pending::key decoded at insertion.
+        .flat_map(|map| map.binary.iter())
+        .filter(|(_, p)| p.passed.load(Ordering::Relaxed))
+        .map(|(key, p)| (*key, p.clone()))
         .collect()
 }
 
@@ -11205,10 +11282,13 @@ mod tests {
         };
         let [passed, made] = [new("listed as passed over"), new("not passed over")];
         passed.passed.store(true, Ordering::Relaxed);
+        let noncanonical = shared(Pending::with_key(Vec::new(), None, "ABCDEF0123456789ABCDEF0123456789".to_owned()));
+        noncanonical.passed.store(true, Ordering::Relaxed);
         let list = passed_over();
         let listed = |p: &Arc<Pending>| list.iter().any(|(_, one)| Arc::ptr_eq(one, p));
         assert!(listed(&passed));
         assert!(!listed(&made));
+        assert!(!listed(&noncanonical));
         let (key, _) = list.iter().find(|(_, one)| Arc::ptr_eq(one, &passed)).unwrap();
         assert_eq!(super::super::manifest::hex16(passed.key()), Some(*key));
     }
