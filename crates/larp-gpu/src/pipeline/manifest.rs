@@ -495,9 +495,6 @@ const RUNTIME_ONLY: &[&str] = &[
     // Photo-reader row pitch correction (`copyback`): CPU-side reader layout
     // only, never a pipeline's description or translation.
     "LARP_PHOTO_LAYOUT",
-    // Readback item's COPY_SOURCE layout bracket (`list` `copy_into_block`):
-    // barrier selection only, never a pipeline's description or translation.
-    "LARP_PHOTO_COPY_BRACKET",
     // Readback item block dump (`copyback` `buffers`): writes the block bytes
     // for analysis only, never a pipeline's description or translation.
     "LARP_PHOTO_DUMP",
@@ -2647,8 +2644,6 @@ mod tests {
         assert!(!affects_blobs(OsStr::new("LARP_FREED_WRITE_PROBE")));
         assert!(RUNTIME_ONLY.contains(&"LARP_PHOTO_LAYOUT"));
         assert!(!affects_blobs(OsStr::new("LARP_PHOTO_LAYOUT")));
-        assert!(RUNTIME_ONLY.contains(&"LARP_PHOTO_COPY_BRACKET"));
-        assert!(!affects_blobs(OsStr::new("LARP_PHOTO_COPY_BRACKET")));
         assert!(RUNTIME_ONLY.contains(&"LARP_PHOTO_DUMP"));
         assert!(!affects_blobs(OsStr::new("LARP_PHOTO_DUMP")));
         assert!(RUNTIME_ONLY.contains(&"LARP_WRITE_DEST_CHECK"));
