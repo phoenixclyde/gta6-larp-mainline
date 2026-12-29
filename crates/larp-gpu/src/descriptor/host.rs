@@ -716,7 +716,7 @@ pub(crate) struct HostHeap {
     /// ([`HostHeap::buffer_slot_freeing`], [`HostHeap::buffer_slot_returning`]).
     buffer_held: Box<[std::sync::atomic::AtomicU64]>,
     /// Of those and of the slots that left the set: the ones written since
-    /// [`HostHeap::buffer_changes`] last took them.
+    /// [`HostHeap::take_buffer_changes`] last took them.
     changed: Mutex<std::collections::HashSet<u32>>,
     /// Diagnostics: per slot (the title's, then the dynamic ones), why the
     /// placed texture view it was last made from reads nothing
@@ -750,6 +750,40 @@ pub(crate) enum By {
     /// object of the title's ([`names_title_texture`]), places nothing and
     /// waits for nothing. Any other slot, and its hold, is left as it is.
     Ahead,
+}
+
+/// Atomically detach this pass's notifications. Only an empty spare goes
+/// back to the writers; notifications arriving after the swap stay there
+/// for the next pass. Draining and sorting happen outside this lock.
+fn swap_buffer_changes(
+    changed: &Mutex<std::collections::HashSet<u32>>,
+    spare: &mut std::collections::HashSet<u32>,
+) {
+    debug_assert!(spare.is_empty());
+    let mut changed = changed.lock().unwrap_or_else(|e| e.into_inner());
+    std::mem::swap(&mut *changed, spare);
+}
+
+#[cfg(test)]
+#[test]
+fn detached_buffer_changes_do_not_lose_writes_to_the_next_pass() {
+    let changes = std::sync::Arc::new(Mutex::new(std::collections::HashSet::from([2u32, 3])));
+    let mut spare = std::collections::HashSet::with_capacity(16);
+    let spare_capacity = spare.capacity();
+    swap_buffer_changes(&changes, &mut spare);
+    // Producer can mark the same slot again, plus a new one, while detached
+    // notifications are still being processed outside the change lock.
+    let producer = changes.clone();
+    std::thread::spawn(move || {
+        let mut changed = producer.lock().unwrap();
+        assert_eq!(changed.capacity(), spare_capacity);
+        changed.extend([3, 7]);
+    }).join().unwrap();
+    assert_eq!(spare, std::collections::HashSet::from([2, 3]));
+    spare.clear();
+    swap_buffer_changes(&changes, &mut spare);
+    assert_eq!(spare, std::collections::HashSet::from([3, 7]));
+    assert!(changes.lock().unwrap().is_empty());
 }
 
 /// Whether a making of a title slot takes the slot's record for changed
@@ -2409,13 +2443,19 @@ impl HostHeap {
 
     /// The title slots whose buffer view was written, or went, since the
     /// last call.
+    pub(crate) fn take_buffer_changes(&self, spare: &mut std::collections::HashSet<u32>) {
+        swap_buffer_changes(&self.changed, spare);
+    }
+
+    #[cfg(test)]
     pub(crate) fn buffer_changes(&self) -> Vec<u32> {
-        let mut changed = self.changed.lock().unwrap_or_else(|e| e.into_inner());
-        std::mem::take(&mut *changed).into_iter().collect()
+        let mut changed = std::collections::HashSet::new();
+        self.take_buffer_changes(&mut changed);
+        changed.into_iter().collect()
     }
 
     /// Whether title slot `index` is among those the next
-    /// [`HostHeap::buffer_changes`] gives.
+    /// [`HostHeap::take_buffer_changes`] gives.
     #[cfg(feature = "diagnostics")]
     pub(crate) fn buffer_changed(&self, index: u32) -> bool {
         self.changed.lock().unwrap_or_else(|e| e.into_inner()).contains(&index)
@@ -2431,7 +2471,7 @@ impl HostHeap {
 
     /// The title gave title slot `index` back to its view pool
     /// (`super::view_slot_freed`): if the slot is among those holding
-    /// buffer views, the next [`HostHeap::buffer_changes`] gives it, as it
+    /// buffer views, the next [`HostHeap::take_buffer_changes`] gives it, as it
     /// does a slot written, and whatever looks at it then finds no view
     /// there; a slot held back from the pool ([`HostHeap::buffer_slot_freeing`])
     /// is given when its hold ends instead. Counted.
@@ -2499,7 +2539,7 @@ impl HostHeap {
 
     /// `crate::slotfree` is about to give title slot `index` back to the
     /// title's pool: a hold of [`HostHeap::buffer_slot_freeing`] ends, and a
-    /// buffer view slot is given by the next [`HostHeap::buffer_changes`],
+    /// buffer view slot is given by the next [`HostHeap::take_buffer_changes`],
     /// whose look at it finds no view there and makes it null.
     pub(crate) fn buffer_slot_returning(&self, index: u32) {
         let was_held = self.set_buffer_held(index, false);

@@ -3208,6 +3208,83 @@ impl Watches {
     }
 }
 
+/// Keep modest scratch capacity per heap; a full pass over tens of
+/// thousands of slots must not pin its high-water memory indefinitely.
+const KEEP_HEAP_PASS_SLOTS: usize = 4096;
+
+fn recycle_pass_slots(slots: &mut Vec<u32>) -> Vec<u32> {
+    if slots.capacity() > KEEP_HEAP_PASS_SLOTS {
+        Vec::new()
+    } else {
+        slots.clear();
+        std::mem::take(slots)
+    }
+}
+
+fn recycle_pass_changes(mut changed: std::collections::HashSet<u32>) -> std::collections::HashSet<u32> {
+    if changed.capacity() > KEEP_HEAP_PASS_SLOTS {
+        Default::default()
+    } else {
+        changed.clear();
+        changed
+    }
+}
+
+/// Membership during the ascending, unique list of named slots.
+/// The diagnostics sweep appends a different ordered slice after these;
+/// it uses the original binary lookup instead of this cursor.
+#[inline]
+fn written_in_pass(written: &[u32], cursor: &mut usize, index: u32, sorted: bool) -> bool {
+    if !sorted { return written.binary_search(&index).is_ok(); }
+    while let Some(&slot) = written.get(*cursor) {
+        if slot >= index { return slot == index; }
+        *cursor += 1;
+    }
+    false
+}
+
+#[cfg(test)]
+mod heap_pass_scratch_tests {
+    use super::{KEEP_HEAP_PASS_SLOTS, recycle_pass_changes, recycle_pass_slots, written_in_pass};
+
+    #[test]
+    fn heap_pass_membership_matches_binary_search_in_named_and_swept_slots() {
+        for step in [1, 3, 17, 256, 83_001] {
+            let written: Vec<u32> = (0..83_000).step_by(step).collect();
+            let mut cursor = 0;
+            // Some held slots are skipped; the remaining named prefix is ascending.
+            for index in (0..83_000).filter(|i| i % 11 != 0) {
+                assert_eq!(written_in_pass(&written, &mut cursor, index, true), written.binary_search(&index).is_ok());
+            }
+            // Diagnostics may append a separate sweep that goes backwards.
+            for index in [0, 256, 3, 82_999, 17, u32::MAX] {
+                assert_eq!(written_in_pass(&written, &mut cursor, index, false), written.binary_search(&index).is_ok());
+            }
+        }
+        let mut cursor = 0;
+        assert!(!written_in_pass(&[], &mut cursor, 0, true));
+    }
+
+    #[test]
+    fn heap_pass_scratch_retains_only_small_empty_storage() {
+        let mut v = Vec::from([1u32, 3, 9]);
+        let cap = v.capacity();
+        let kept = recycle_pass_slots(&mut v);
+        assert!(v.is_empty() && kept.is_empty());
+        assert_eq!(kept.capacity(), cap);
+        let mut big = Vec::with_capacity(KEEP_HEAP_PASS_SLOTS + 1);
+        assert_eq!(recycle_pass_slots(&mut big).capacity(), 0);
+        assert!(big.capacity() > KEEP_HEAP_PASS_SLOTS); // owner can drop it off-lock
+        let mut changes = std::collections::HashSet::from([2u32, 4, 6]);
+        let cap = changes.capacity();
+        changes = recycle_pass_changes(changes);
+        assert!(changes.is_empty());
+        assert_eq!(changes.capacity(), cap);
+        changes.reserve(KEEP_HEAP_PASS_SLOTS + 1);
+        assert_eq!(recycle_pass_changes(changes).capacity(), 0);
+    }
+}
+
 /// The pass's slots of one host heap, with what names the ones to look at
 /// again: a release by the entry of the view it ends, a change of host
 /// copies by the memory it is told for.
@@ -3227,6 +3304,9 @@ struct Picks<T = crate::shadow::Shadow> {
     by_watch: Watches,
     /// Backing changes blocked by an earlier list, distinct from title writes.
     retry: Vec<u32>,
+    pass_changed: std::collections::HashSet<u32>,
+    pass_written: Vec<u32>,
+    pass_slots: Vec<u32>,
     /// Per host copy that slots' views read (by the copy's address): what
     /// they read of it ([`Span`]). Kept as slots are taken and put: a pass
     /// refreshes each copy over the span its views cover, and working the
@@ -3251,6 +3331,9 @@ impl<T> Default for Picks<T> {
             by_entry: Default::default(),
             by_watch: Default::default(),
             retry: Vec::new(),
+            pass_changed: Default::default(),
+            pass_written: Vec::new(),
+            pass_slots: Vec::new(),
             spans: Default::default(),
             views: 0,
             kept: Default::default(),
@@ -8590,11 +8673,17 @@ impl State {
         let ended = crate::descriptor::ended_count();
         let changes = crate::descriptor::stage::changes_in(picks.seq, seq);
         let entries = crate::descriptor::ended_in(picks.ended, ended);
-        let mut slots = host.buffer_changes();
-        let mut written_slots = slots.clone();
-        written_slots.sort_unstable();
-        written_slots.dedup();
-        let written = slots.len();
+        // Swap in an empty change set while holding its lock, then detach its
+        // notifications to reusable vectors outside that lock.
+        let mut changed = std::mem::take(&mut picks.pass_changed);
+        host.take_buffer_changes(&mut changed);
+        let mut written_slots = std::mem::take(&mut picks.pass_written);
+        written_slots.extend(changed.drain());
+        picks.pass_changed = recycle_pass_changes(changed);
+        written_slots.sort_unstable(); // The change set already contains unique slots.
+        let written = written_slots.len();
+        let mut slots = std::mem::take(&mut picks.pass_slots);
+        slots.extend_from_slice(&written_slots);
         slots.append(&mut picks.retry);
         let mut why = [0u64; 5];
         let all = match (picks.passes, changes, entries) {
@@ -8673,6 +8762,8 @@ impl State {
         // it is named below.
         static GONE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
         let mut alive = !GONE.load(Ordering::Relaxed) && crate::descriptor::host::device_removed().is_none();
+        let mut written_cursor = 0;
+        let any_written = !written_slots.is_empty();
         for (n, &index) in slots.iter().enumerate() {
             // A buffer view slot the title freed keeps what it reads until
             // the title's pool has it back (`HostHeap::buffer_slot_freeing`),
@@ -8688,7 +8779,11 @@ impl State {
             let swept = (n >= named)
                 .then(|| (host.buffer_changed(index), crate::descriptor::stage::seq(), crate::descriptor::ended_count()));
             let handle = heap.handle(index);
-            let was_written = written_slots.binary_search(&index).is_ok();
+            #[cfg(feature = "diagnostics")]
+            let sorted = n < named;
+            #[cfg(not(feature = "diagnostics"))]
+            let sorted = true;
+            let was_written = any_written && written_in_pass(&written_slots, &mut written_cursor, index, sorted);
             if picks.defer_taken(
                 index,
                 was_written,
@@ -8776,10 +8871,15 @@ impl State {
         // With `held_as_set` the copies the pass only has the list hold come
         // as one object, kept from pass to pass, and the spans are those of
         // the other copies alone.
+        let slot_count = slots.len();
+        picks.pass_written = recycle_pass_slots(&mut written_slots);
+        picks.pass_slots = recycle_pass_slots(&mut slots);
         let (spans, held) = picks.pass_copies(held_as_set);
         // Refresh can defer work on the list. Let heap destruction acquire
         // HEAP_PICKS independently of that work.
         drop(kept);
+        drop(written_slots);
+        drop(slots);
         drop(slots_zone);
         // What `Shadow::owned_use` does for each of the set's copies in a
         // build without diagnostics (no other build has a copy in the set,
@@ -8810,7 +8910,7 @@ impl State {
         pass.finish();
         let copies = spans.len() + held.as_ref().map_or(0, |(set, _)| set.len());
         let micros = u64::try_from(started.elapsed().as_micros()).unwrap_or(u64::MAX);
-        HEAP_PASS_VIEWS[0].fetch_add(slots.len() as u64, Ordering::Relaxed);
+        HEAP_PASS_VIEWS[0].fetch_add(slot_count as u64, Ordering::Relaxed);
         HEAP_PASS_VIEWS[1].fetch_add(copies as u64, Ordering::Relaxed);
         HEAP_BUFFER_PASSES.fetch_add(1, Ordering::Relaxed);
         HEAP_BUFFER_MICROS.fetch_add(micros, Ordering::Relaxed);
@@ -8826,7 +8926,7 @@ impl State {
         if u64::from(views) > seen + seen / 2 {
             LOGGED.store(u64::from(views), Ordering::Relaxed);
             tracing::debug!(
-                slots = slots.len(),
+                slots = slot_count,
                 views,
                 copies,
                 // (Of the copies brought up to date alone, where the others
