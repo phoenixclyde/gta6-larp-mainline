@@ -5499,23 +5499,135 @@ impl Sent {
     }
 }
 
-// D3D12 preserves untouched root constants. Keep one call even when
-// unchanged words separate the first and last changed word.
+/// The words of a root parameter that `new` changes, from the first to the last
+/// one: D3D12 keeps the constants a call leaves out. One call even when unchanged
+/// words lie between them.
+///
+/// One pass sets a bit for every word that differs, four words at a time, which
+/// answers "nothing changed", the first and the last word at once. A stage's
+/// parameter has at most 24 words (`larp_shader::emit::user_words_cap`).
+///
+/// No compare of the whole slices before it: in play about 2 blocks of 100 are
+/// unchanged (`RootConstantsSame` in the `LARP_CARD_TIMES` report), and the other
+/// 98 would pay for it.
 fn constant_span(old: Option<&[u32]>, new: &[u32]) -> std::ops::Range<usize> {
-    let Some(old) = old.filter(|v| v.len() == new.len()) else {
+    // A root signature has room for 64 words in all, so the bits hold every
+    // parameter; a longer one is sent whole.
+    let Some(old) = old.filter(|v| v.len() == new.len() && new.len() <= u64::BITS as usize) else {
         return 0..new.len();
     };
-    if old == new {
+    const BLOCK: usize = 4;
+    let ((old_blocks, old_rest), (blocks, rest)) = (old.as_chunks::<BLOCK>(), new.as_chunks::<BLOCK>());
+    let (mut changed, mut at) = (0u64, 0);
+    for (a, b) in old_blocks.iter().zip(blocks) {
+        let bits = u64::from(a[0] != b[0])
+            | u64::from(a[1] != b[1]) << 1
+            | u64::from(a[2] != b[2]) << 2
+            | u64::from(a[3] != b[3]) << 3;
+        changed |= bits << at;
+        at += BLOCK;
+    }
+    for (a, b) in old_rest.iter().zip(rest) {
+        changed |= u64::from(a != b) << at;
+        at += 1;
+    }
+    if changed == 0 {
         return 0..0;
     }
-    let first = old.iter().zip(new).position(|(a, b)| a != b).unwrap();
-    let tail = old[first + 1..]
-        .iter()
-        .rev()
-        .zip(new.iter().rev())
-        .take_while(|(a, b)| a == b)
-        .count();
-    first..new.len() - tail
+    changed.trailing_zeros() as usize..(u64::BITS - changed.leading_zeros()) as usize
+}
+
+#[cfg(test)]
+#[test]
+fn constant_span_exact_boundaries() {
+    for len in 1..=64 {
+        let old = vec![0; len];
+        let mut new = old.clone();
+        assert_eq!(constant_span(Some(&old), &new), 0..0);
+        for first in 0..len {
+            for last in first..len {
+                new[first] = 1;
+                new[last] = 2;
+                assert_eq!(constant_span(Some(&old), &new), first..last + 1);
+                new[first] = 0;
+                new[last] = 0;
+            }
+        }
+    }
+}
+
+/// Past the 64 words a root signature holds there is no bit for a word: the
+/// whole parameter is sent, never a part of it.
+#[cfg(test)]
+#[test]
+fn constants_past_a_root_signature_are_sent_whole() {
+    let old = vec![0; 65];
+    let mut new = old.clone();
+    new[64] = 1;
+    assert_eq!(constant_span(Some(&old), &new), 0..65);
+}
+
+/// cargo test --release -p larp-gpu --lib constant_span_throughput -- --ignored --nocapture
+#[cfg(test)]
+#[test]
+#[ignore]
+fn constant_span_throughput() {
+    use std::hint::black_box;
+    /// Whether anything changed, then a search from each end.
+    fn from_both_ends(old: Option<&[u32]>, new: &[u32]) -> std::ops::Range<usize> {
+        let Some(old) = old.filter(|v| v.len() == new.len()) else {
+            return 0..new.len();
+        };
+        if old == new {
+            return 0..0;
+        }
+        let first = old.iter().zip(new).position(|(a, b)| a != b).expect("unequal words remain");
+        let tail = old[first + 1..]
+            .iter()
+            .rev()
+            .zip(new.iter().rev())
+            .take_while(|(a, b)| a == b)
+            .count();
+        first..new.len() - tail
+    }
+    type Scan = fn(Option<&[u32]>, &[u32]) -> std::ops::Range<usize>;
+    const SCANS: [Scan; 2] = [from_both_ends, constant_span];
+    const CALLS: usize = 100_000;
+    let mut seed = 0x9E37_79B9u32;
+    let mut random = || {
+        seed ^= seed << 13;
+        seed ^= seed >> 17;
+        seed ^= seed << 5;
+        seed
+    };
+    println!("words, changed: ns per call from both ends, in one pass (best of 15)");
+    for len in [4usize, 8, 12, 16, 20, 24] {
+        let old = vec![0u32; len];
+        for changes in [0, 1, 2, 4] {
+            // Changed words at random places, as many cases as a predictor cannot learn.
+            let cases: Vec<Vec<u32>> = (0..1024)
+                .map(|_| {
+                    let mut new = old.clone();
+                    for _ in 0..changes {
+                        new[random() as usize % len] = 1;
+                    }
+                    new
+                })
+                .collect();
+            let mut best = [f64::MAX; 2];
+            for _ in 0..15 {
+                for (best, scan) in best.iter_mut().zip(SCANS) {
+                    let scan = black_box(scan);
+                    let start = std::time::Instant::now();
+                    for i in 0..CALLS {
+                        black_box(scan(Some(black_box(&old)), black_box(&cases[i % cases.len()])));
+                    }
+                    *best = best.min(start.elapsed().as_nanos() as f64 / CALLS as f64);
+                }
+            }
+            println!("{len}, {changes}: {:.1} {:.1}", best[0], best[1]);
+        }
+    }
 }
 #[cfg(test)]
 mod name_again_tests {
