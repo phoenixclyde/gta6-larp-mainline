@@ -295,8 +295,9 @@ pub fn mapping_change(origin: MappingOrigin, map: bool, pages: u64) {
 }
 pub use watch::{
     ViewShort, kernel_write_begins, kernel_wrote, title_memory_reading, title_memory_remapped,
-    title_memory_remapping,
+    title_memory_mapped, title_memory_refreshed, title_memory_remapping, title_memory_unmapped,
     title_memory_view_again, title_memory_view_call, title_memory_view_cut, title_memory_view_short,
+    title_memory_view_stays,
 };
 
 #[cfg(windows)]

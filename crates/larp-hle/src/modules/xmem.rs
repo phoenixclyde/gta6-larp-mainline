@@ -2411,9 +2411,11 @@ fn lift(physical: &mut Physical, at: usize) -> Option<(usize, Slice)> {
             error = %std::io::Error::last_os_error(),
             "physical pages: lifting neighbour view failed; keeping ownership"
         );
+        larp_gpu::title_memory_view_stays(at, size);
         notify_view(at, size, slice.section.0 as usize, (slice.index * PAGE) as u64);
         return None;
     }
+    larp_gpu::title_memory_unmapped(at, size);
     physical.views.remove(&at);
     physical.placeholders.one(at, size);
     larp_gpu::title_memory_view_call(false, size / PAGE, physical.views.len());
@@ -2878,6 +2880,7 @@ fn map(physical: &mut Physical, base: usize, len: usize, slice: Slice, fresh: (u
             UnmapViewOfFile2(GetCurrentProcess(), view, MEM_PRESERVE_PLACEHOLDER)
         });
         if unmapped != 0 {
+            larp_gpu::title_memory_unmapped(base, len);
             physical.placeholders.one(base, len);
         } else {
             tracing::warn!(
@@ -2890,10 +2893,12 @@ fn map(physical: &mut Physical, base: usize, len: usize, slice: Slice, fresh: (u
         }
         return false;
     }
+    #[cfg(test)]
+    test_faults::at_mapped(base, len);
     // New contents, read-write: the GPU side's copies no longer guard it.
     let (from, to) = (fresh.0.clamp(base, base + len), fresh.1.clamp(base, base + len));
     if from < to {
-        notify_remapped(from, to - from);
+        notify_mapped(from, to - from);
     }
     // What the range shows now: what the GPU side reads in place, and the
     // addresses that show the same bytes (`larp_gpu` `titleviews`).
@@ -3255,11 +3260,13 @@ fn unmap(physical: &mut Physical, base: usize, len: usize) -> bool {
                 "physical pages: unmapping view failed; keeping ownership"
             );
             if ready {
+                larp_gpu::title_memory_view_stays(at, size);
                 notify_view(at, size, slice.section.0 as usize, (slice.index * PAGE) as u64);
             }
             all_unmapped = false;
             continue;
         }
+        larp_gpu::title_memory_unmapped(at, size);
         physical.views.remove(&at);
         // A placeholder of exactly the view's range (what is mapped again
         // of it below splits it).
@@ -3397,6 +3404,14 @@ fn notify_remapped(at: usize, len: usize) {
     test_faults::record_gpu(test_faults::GpuEvent::Remapped { at, len });
 }
 
+/// [`notify_remapped`] for contents that are mapped already.
+#[inline]
+fn notify_mapped(at: usize, len: usize) {
+    larp_gpu::title_memory_mapped(at, len);
+    #[cfg(test)]
+    test_faults::record_gpu(test_faults::GpuEvent::Remapped { at, len });
+}
+
 #[inline]
 fn unmap_view_call(at: usize, size: usize, call: impl FnOnce() -> BOOL) -> BOOL {
     #[cfg(test)]
@@ -3424,6 +3439,7 @@ mod test_faults {
         fail_map: Option<Box<dyn FnMut(usize, usize) -> bool>>,
         fail_commit: Option<Box<dyn FnMut(usize, usize) -> bool>>,
         fail_unmap: Option<Box<dyn FnMut(usize, usize) -> bool>>,
+        on_mapped: Option<Box<dyn FnMut(usize, usize)>>,
         events: Option<Vec<GpuEvent>>,
     }
 
@@ -3445,9 +3461,39 @@ mod test_faults {
         fail_unmap: Option<Box<dyn FnMut(usize, usize) -> bool>>,
     ) -> Guard {
         STATE.with(|s| {
-            *s.borrow_mut() = State { fail_map, fail_commit, fail_unmap, events: Some(Vec::new()) };
+            *s.borrow_mut() = State { fail_map, fail_commit, fail_unmap, on_mapped: None, events: Some(Vec::new()) };
         });
         Guard
+    }
+
+    /// What another thread does at two moments of a change of mapping:
+    /// `unmapping` when the GPU side was told that a view goes and it is
+    /// still there, `mapped` when a view is there and the GPU side was not
+    /// told yet. Each gets the view's address and size.
+    pub(super) fn between(
+        mut unmapping: impl FnMut(usize, usize) + 'static,
+        mapped: impl FnMut(usize, usize) + 'static,
+    ) -> Guard {
+        let unmapping = move |at, size| {
+            unmapping(at, size);
+            false
+        };
+        STATE.with(|s| {
+            *s.borrow_mut() = State {
+                fail_unmap: Some(Box::new(unmapping)),
+                on_mapped: Some(Box::new(mapped)),
+                ..State::default()
+            };
+        });
+        Guard
+    }
+
+    pub(super) fn at_mapped(base: usize, len: usize) {
+        STATE.with(|s| {
+            if let Some(f) = s.borrow_mut().on_mapped.as_mut() {
+                f(base, len);
+            }
+        });
     }
 
     pub(super) fn take_events() -> Vec<GpuEvent> {
@@ -5333,6 +5379,124 @@ mod tests {
         XMemMapPhysicalPages(base as *mut c_void, 4, std::ptr::null());
         placeholders_there(base);
         assert_eq!(XMemFreePhysicalPages(4, p.as_ptr()), 1);
+    }
+
+    /// Title memory at `at` as the guards should have it: a write is let
+    /// through, and the next refresh sees it.
+    fn write_is_seen(at: usize, value: u64) {
+        let protection = query_region(at).unwrap().Protect;
+        let refreshed = larp_gpu::title_memory_refreshed(at, PAGE).expect("a view");
+        if protection == PAGE_READWRITE {
+            assert!(!refreshed.is_empty(), "{at:#x}: writable, and taken for unwritten");
+        }
+        // Guarded now, and known to be: the fault of this write is taken.
+        assert_eq!(query_region(at).unwrap().Protect, windows_sys::Win32::System::Memory::PAGE_READONLY);
+        // SAFETY: a mapped view of the test's; a guard opens it on the way.
+        unsafe { (at as *mut u64).write_volatile(value) };
+        assert!(!larp_gpu::title_memory_refreshed(at, PAGE).expect("a view").is_empty(), "{at:#x}: a write not seen");
+    }
+
+    /// Whether a refresh would open `at` for a write: read-only pages must
+    /// have a guard's note, or the title's write ends the process.
+    fn read_only_without_a_note(at: usize) -> bool {
+        // A second asking finds a guarded block unwritten; one without a
+        // note is reported written though nothing can write it.
+        query_region(at).unwrap().Protect == windows_sys::Win32::System::Memory::PAGE_READONLY
+            && !larp_gpu::title_memory_refreshed(at, PAGE).expect("a view").is_empty()
+    }
+
+    /// A refresh guards a view between the moment the runtime says it goes and
+    /// the moment it is gone. Page 0 is mapped again as a part of a longer
+    /// view, with the same bytes, so nothing else gives that guard up.
+    #[test]
+    fn a_guard_armed_while_a_view_goes_does_not_outlive_it() {
+        let _guard = physical_bytes_guard();
+        let (base, _) = placeholders_cut(&[], &[], None);
+        let (mut count, mut p) = (2usize, [0usize; 2]);
+        assert_eq!(XMemAllocatePhysicalPages(0, &mut count, p.as_mut_ptr()), 1);
+        assert_eq!(XMemMapPhysicalPages(base as *mut c_void, 1, &p[0]) as usize, base);
+        let armed = std::rc::Rc::new(std::cell::Cell::new(0));
+        let seen = armed.clone();
+        let hook = test_faults::between(
+            move |at, _| {
+                larp_gpu::title_memory_refreshed(at, PAGE);
+                if at == base && query_region(at).unwrap().Protect != PAGE_READWRITE {
+                    seen.set(seen.get() + 1);
+                }
+            },
+            |_, _| {},
+        );
+        // Lifted to be joined with the page after it.
+        assert_eq!(XMemMapPhysicalPages((base + PAGE) as *mut c_void, 1, &p[1]) as usize, base + PAGE);
+        assert_eq!(armed.get(), 1, "the refresh did not guard the view");
+        write_is_seen(base, 1);
+        // Cut again when the page after it goes.
+        assert_eq!(
+            XMemMapPhysicalPages((base + PAGE) as *mut c_void, 1, std::ptr::null()) as usize,
+            base + PAGE
+        );
+        assert_eq!(armed.get(), 2, "the refresh did not guard the view");
+        write_is_seen(base, 2);
+        drop(hook);
+        XMemMapPhysicalPages(base as *mut c_void, 1, std::ptr::null());
+        assert_eq!(XMemFreePhysicalPages(2, p.as_ptr()), 1);
+    }
+
+    /// A refresh guards a new view before the runtime tells of it: the page
+    /// must not stay read-only with the note gone.
+    #[test]
+    fn a_guard_armed_on_a_view_not_told_of_yet_leaves_no_page_read_only() {
+        let _guard = physical_bytes_guard();
+        let (base, _) = placeholders_cut(&[], &[], None);
+        let (mut count, mut p) = (3usize, [0usize; 3]);
+        assert_eq!(XMemAllocatePhysicalPages(0, &mut count, p.as_mut_ptr()), 1);
+        for pages in [1usize, 3] {
+            let armed = std::rc::Rc::new(std::cell::Cell::new(0));
+            let seen = armed.clone();
+            let hook = test_faults::between(
+                |_, _| {},
+                move |at, len| {
+                    larp_gpu::title_memory_refreshed(at, len);
+                    seen.set(seen.get() + usize::from(query_region(at).unwrap().Protect != PAGE_READWRITE));
+                },
+            );
+            assert_eq!(XMemMapPhysicalPages(base as *mut c_void, pages, p.as_ptr()) as usize, base);
+            assert!(armed.get() > 0, "the refresh did not guard the view");
+            for k in 0..pages {
+                assert!(!read_only_without_a_note(base + k * PAGE), "page {k} of {pages}");
+                write_is_seen(base + k * PAGE, k as u64);
+            }
+            drop(hook);
+            assert_eq!(XMemMapPhysicalPages(base as *mut c_void, pages, std::ptr::null()) as usize, base);
+        }
+        assert_eq!(XMemFreePhysicalPages(3, p.as_ptr()), 1);
+    }
+
+    /// The system keeps a guarded view it was asked to take away: its guards
+    /// were given up, so its pages must be writable again.
+    #[test]
+    fn a_view_that_would_not_go_is_writable_again() {
+        let _guard = physical_bytes_guard();
+        let (base, _) = placeholders_cut(&[], &[], None);
+        let (mut count, mut p) = (2usize, [0usize; 2]);
+        assert_eq!(XMemAllocatePhysicalPages(0, &mut count, p.as_mut_ptr()), 1);
+        // Taken away for good, and lifted to be joined with the next page.
+        for lifted in [false, true] {
+            assert_eq!(XMemMapPhysicalPages(base as *mut c_void, 1, &p[0]) as usize, base);
+            larp_gpu::title_memory_refreshed(base, PAGE);
+            assert_ne!(query_region(base).unwrap().Protect, PAGE_READWRITE, "the refresh did not guard the view");
+            let fault = test_faults::install(None, None, Some(Box::new(move |at, _| at == base)));
+            if lifted {
+                assert_eq!(XMemMapPhysicalPages((base + PAGE) as *mut c_void, 1, &p[1]) as usize, base + PAGE);
+            } else {
+                assert!(XMemMapPhysicalPages(base as *mut c_void, 1, std::ptr::null()).is_null());
+            }
+            drop(fault);
+            assert!(!read_only_without_a_note(base), "lifted: {lifted}");
+            write_is_seen(base, 1);
+            assert_eq!(XMemMapPhysicalPages(base as *mut c_void, 2, std::ptr::null()) as usize, base);
+        }
+        assert_eq!(XMemFreePhysicalPages(2, p.as_ptr()), 1);
     }
 
     /// A failed `UnmapViewOfFile2` in `unmap` or `lift` keeps the live view
