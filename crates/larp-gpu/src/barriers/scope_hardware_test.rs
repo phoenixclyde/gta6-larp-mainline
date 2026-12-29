@@ -228,7 +228,13 @@ impl Callback<Mutex<Vec<i32>>> {
     }
 
     pub(crate) fn assert_no_warnings(&self) {
-        let messages = self.2.lock().unwrap().clone();
+        self.assert_nothing_but(&[]);
+    }
+
+    /// No warnings or errors of other numbers than `known`.
+    pub(crate) fn assert_nothing_but(&self, known: &[i32]) {
+        let mut messages = self.2.lock().unwrap().clone();
+        messages.retain(|id| !known.contains(id));
         assert!(messages.is_empty(), "D3D12 warning/error IDs: {messages:?}");
         eprintln!("D3D12 Debug Layer: 0 warnings/errors");
     }

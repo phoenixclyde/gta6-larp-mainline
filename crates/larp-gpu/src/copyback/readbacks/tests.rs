@@ -24,7 +24,7 @@ fn each_copied_buffer_is_named_once_and_an_unknown_writer_asks_for_everything() 
         ([(false, &a), (true, &b), (true, &b)], false),
         ([(true, &a), (true, &b), (false, &b)], false),
     ] {
-        assert_eq!(plan_barriers(copied.into_iter(), &mut batch), known);
+        assert_eq!(barriers::plan_copy_reads(copied.into_iter(), &mut batch), known);
         assert_eq!(batch.len(), 2);
         for (barrier, expected) in batch.iter().zip([&a, &b]) {
             // Any access before, the copy's read after: the whole buffer.
