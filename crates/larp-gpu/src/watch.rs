@@ -1258,6 +1258,15 @@ fn protect(g: &mut Guards, from: usize, to: usize) {
 /// Makes blocks `[from, to)` read-only and notes them guarded and clean;
 /// block by block if they span views, leaving out any that fail, and
 /// noting those not committed (unmapped) absent.
+///
+/// Only what views of the runtime's show ([`crate::titleviews::shown`]).
+/// A range is taken for view memory by its first pages ([`is_view`]), and
+/// a window around whatever a shader names by address can go on over other
+/// memory of the process. Heaps of Windows' lay there, and made read-only
+/// they hung the game: a write of the heap's own faulted with the heap's
+/// lock held, one to the list of handlers with the lock every fault needs,
+/// and an allocation of ours under the guards' lock waited for that lock.
+/// Such blocks get no guard and count as written at every look.
 fn protect_run(g: &mut Guards, from: usize, to: usize) {
     let _zone = larp_tracy::zone!("guards: protect blocks");
     use windows_sys::Win32::System::Memory::{PAGE_READONLY, VirtualProtect};
@@ -1279,18 +1288,38 @@ fn protect_run(g: &mut Guards, from: usize, to: usize) {
             g.guarded_at.extend((from..to).map(|b| (b, now)));
         }
     };
-    if set(from, to) {
+    let titles = |from: usize, to: usize| crate::titleviews::shown(from * BLOCK, (to - from) * BLOCK);
+    if titles(from, to) && set(from, to) {
         note(g, from, to);
     } else {
         for block in from..to {
-            if set(block, block + 1) {
+            if titles(block, block + 1) && set(block, block + 1) {
                 note(g, block, block + 1);
             } else if block < uncommitted_end(block) {
                 g.absent.insert(block);
+            } else {
+                foreign(block);
             }
         }
     }
     protect_aliases(g, from, to);
+}
+
+/// Blocks a look found to be committed and no view of the runtime's
+/// ([`protect_run`]), since the start.
+static FOREIGN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// `block` lies in a range taken for view memory and is none of the title's:
+/// said the first times.
+fn foreign(block: usize) {
+    let n = FOREIGN.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+    if n <= 4 || n.is_power_of_two() {
+        tracing::info!(
+            n,
+            at = format_args!("{:#x}", block * BLOCK),
+            "guards: memory within a range of the title's that is not its own, left as it is"
+        );
+    }
 }
 
 /// The runtime mapped a view at `[at, at + len)` of bytes that other views
@@ -3279,6 +3308,7 @@ mod tests {
             let base = placed.expect("a view with an allocation right behind it");
             let first = base / BLOCK;
             assert_eq!(pieces(first, first + 8), [(first, first + 4, Piece::View), (first + 4, first + 8, Piece::Other)]);
+            crate::titleviews::title_memory_view(base, half, 0x5ECB, 0);
 
             let mut g = empty_guards();
             protect_views(&mut g, first, first + 8);
@@ -3291,9 +3321,55 @@ mod tests {
             ((base + half) as *mut u8).write_volatile(1);
 
             UnmapViewOfFile(MEMORY_MAPPED_VIEW_ADDRESS { Value: base as *mut _ });
+            crate::titleviews::views_gone(base, half);
             VirtualFree((base + half) as *mut _, 0, MEM_RELEASE);
             CloseHandle(mapping);
         }
+    }
+
+    /// Within a range taken for view memory, only the blocks the runtime's
+    /// views show are made read-only; other committed memory of the process
+    /// (a heap of Windows') keeps write access and counts as written at
+    /// every look.
+    #[test]
+    fn memory_that_is_not_the_titles_is_never_made_read_only() {
+        use windows_sys::Win32::System::Memory::{
+            MEMORY_BASIC_INFORMATION, MEM_COMMIT, MEM_RELEASE, MEM_RESERVE, PAGE_READONLY, PAGE_READWRITE,
+            VirtualAlloc, VirtualFree, VirtualQuery,
+        };
+        let protection = |at: usize| {
+            // SAFETY: plain data filled in by the query.
+            let mut info: MEMORY_BASIC_INFORMATION = unsafe { std::mem::zeroed() };
+            // SAFETY: a valid out pointer of the right size.
+            unsafe { VirtualQuery(at as *const _, &mut info, size_of_val(&info)) };
+            info.Protect
+        };
+        // SAFETY: new memory of the test's own, released below.
+        let at = unsafe { VirtualAlloc(std::ptr::null(), 4 * BLOCK, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE) } as usize;
+        assert!(at != 0 && at % BLOCK == 0);
+        crate::titleviews::title_memory_view(at, 2 * BLOCK, 0x5ECA, 0);
+        let pages = |from: usize, to: usize| ((at + from * BLOCK) / PAGE..(at + to * BLOCK) / PAGE).collect::<Vec<_>>();
+        let first = at / BLOCK;
+        let mut g = empty_guards();
+        let before = FOREIGN.load(Ordering::Relaxed);
+        protect_run(&mut g, first, first + 4);
+        assert_eq!(g.protected.iter().copied().collect::<Vec<_>>(), (first..first + 2).collect::<Vec<_>>());
+        assert_eq!(g.clean, g.protected);
+        assert!(g.absent.is_empty());
+        assert_eq!(
+            [0, 1, 2, 3].map(|k| protection(at + k * BLOCK)),
+            [PAGE_READONLY, PAGE_READONLY, PAGE_READWRITE, PAGE_READWRITE]
+        );
+        assert!(FOREIGN.load(Ordering::Relaxed) >= before + 2, "the blocks no view shows are foreign");
+        // Every later look reports the title's blocks clean and the others
+        // written, leaving the others writable.
+        assert_eq!(guard_view_locked(&mut g, first, first + 4), pages(2, 4));
+        assert_eq!(guard_view_locked(&mut g, first, first + 4), pages(2, 4));
+        assert!(writable(at + 2 * BLOCK) && writable(at + 3 * BLOCK));
+        assert!(set_blocks(first, first + 2, PAGE_READWRITE));
+        crate::titleviews::views_gone(at, 2 * BLOCK);
+        // SAFETY: the test's own allocation, its pages writable again.
+        assert!(unsafe { VirtualFree(at as *mut _, 0, MEM_RELEASE) } != 0);
     }
 
     #[test]

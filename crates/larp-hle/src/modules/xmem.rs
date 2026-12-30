@@ -5405,11 +5405,13 @@ mod tests {
             && !larp_gpu::title_memory_refreshed(at, PAGE).expect("a view").is_empty()
     }
 
-    /// A refresh guards a view between the moment the runtime says it goes and
-    /// the moment it is gone. Page 0 is mapped again as a part of a longer
-    /// view, with the same bytes, so nothing else gives that guard up.
+    /// A refresh while a view goes (titleviews already told it gone, before
+    /// the system unmaps it) lays no guard on it: the page stays writable.
+    /// Once the view mapped in its place is told of, a refresh guards it and
+    /// the write is seen. Page 0 is mapped again as a part of a longer view,
+    /// with the same bytes, so nothing else gives a guard up.
     #[test]
-    fn a_guard_armed_while_a_view_goes_does_not_outlive_it() {
+    fn a_guard_armed_while_a_view_goes_is_not_laid_until_the_new_view_is_told() {
         let _guard = physical_bytes_guard();
         let (base, _) = placeholders_cut(&[], &[], None);
         let (mut count, mut p) = (2usize, [0usize; 2]);
@@ -5426,26 +5428,38 @@ mod tests {
             },
             |_, _| {},
         );
-        // Lifted to be joined with the page after it.
+        // Lifted to be joined with the page after it: the hook's refresh
+        // runs after titleviews was told the old view goes, before the new
+        // view is told, and leaves the page writable.
         assert_eq!(XMemMapPhysicalPages((base + PAGE) as *mut c_void, 1, &p[1]) as usize, base + PAGE);
-        assert_eq!(armed.get(), 1, "the refresh did not guard the view");
+        assert_eq!(armed.get(), 0, "a refresh before titleviews is told of the new view laid a guard");
+        assert!(!read_only_without_a_note(base));
         write_is_seen(base, 1);
+        // A write opens the guard and leaves the page writable until the next
+        // refresh, so the second hook sees only what its own refresh does.
+        // SAFETY: a mapped view of the test's; the guard opens it on the way.
+        unsafe { (base as *mut u64).write_volatile(1) };
+        assert_eq!(query_region(base).unwrap().Protect, PAGE_READWRITE);
         // Cut again when the page after it goes.
         assert_eq!(
             XMemMapPhysicalPages((base + PAGE) as *mut c_void, 1, std::ptr::null()) as usize,
             base + PAGE
         );
-        assert_eq!(armed.get(), 2, "the refresh did not guard the view");
+        assert_eq!(armed.get(), 0, "a refresh before titleviews is told of the new view laid a guard");
+        assert!(!read_only_without_a_note(base));
         write_is_seen(base, 2);
         drop(hook);
         XMemMapPhysicalPages(base as *mut c_void, 1, std::ptr::null());
         assert_eq!(XMemFreePhysicalPages(2, p.as_ptr()), 1);
     }
 
-    /// A refresh guards a new view before the runtime tells of it: the page
-    /// must not stay read-only with the note gone.
+    /// A refresh before the runtime tells titleviews of a new view (the
+    /// mapped hook) lays no guard on any page of it: they stay read-write
+    /// and no page is left read-only without the note gone. Once the map
+    /// finishes and tells of the view, a refresh guards it and the write is
+    /// seen.
     #[test]
-    fn a_guard_armed_on_a_view_not_told_of_yet_leaves_no_page_read_only() {
+    fn a_guard_armed_on_a_view_not_told_of_yet_is_not_laid_until_it_is_told() {
         let _guard = physical_bytes_guard();
         let (base, _) = placeholders_cut(&[], &[], None);
         let (mut count, mut p) = (3usize, [0usize; 3]);
@@ -5457,11 +5471,16 @@ mod tests {
                 |_, _| {},
                 move |at, len| {
                     larp_gpu::title_memory_refreshed(at, len);
-                    seen.set(seen.get() + usize::from(query_region(at).unwrap().Protect != PAGE_READWRITE));
+                    let (mut off, mut read_only) = (0usize, 0usize);
+                    while off < len {
+                        read_only += usize::from(query_region(at + off).unwrap().Protect != PAGE_READWRITE);
+                        off += PAGE;
+                    }
+                    seen.set(seen.get() + read_only);
                 },
             );
             assert_eq!(XMemMapPhysicalPages(base as *mut c_void, pages, p.as_ptr()) as usize, base);
-            assert!(armed.get() > 0, "the refresh did not guard the view");
+            assert_eq!(armed.get(), 0, "a refresh before titleviews is told of the view laid a guard");
             for k in 0..pages {
                 assert!(!read_only_without_a_note(base + k * PAGE), "page {k} of {pages}");
                 write_is_seen(base + k * PAGE, k as u64);
