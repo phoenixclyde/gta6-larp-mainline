@@ -762,7 +762,7 @@
 ### 0.3 本轮进度（脚本生成，勿手改）
 
 <!-- PROGRESS:START -->
-Last computed: **2026-12-31 00:52** (by `mainline/scripts/plan_status.py`)
+Last computed: **2026-12-31 01:00** (by `mainline/scripts/plan_status.py`)
 
 - 总事项: 734（有效 727，取消 7）
 - 状态: DONE 276 · DOING 71 · NEXT 0 · TODO 361 · BLOCKED 19 · CANCELLED 7
@@ -1005,6 +1005,7 @@ Last computed: **2026-12-31 00:52** (by `mainline/scripts/plan_status.py`)
 | R-20261230-12 | 2026-12-30 23:31 | 276/725 | 38.1% (加权 42.9%) | R-162: Guard C (bit35 third site title+0x229624 flush worker) -> B37 built (Cache NONE, 50073D0554D77E64) + car PID 18312 launched (post PASS, guards placed 3 sites); 3 ports T-651/652/653 DONE (jaxe bvh_geometry, jaxe ffx removed-device, lumegx watch protect_run shown-scope) with tests |
 | R-20261230-13 | 2026-12-30 23:50 | 276/726 | 38.0% (加权 42.8%) | (见 §0 本轮记录) |
 | R-20261231-01 | 2026-12-31 00:52 | 276/727 | 38.0% (加权 42.8%) | R-163: B37 (Guard C) ran 85 world-min (75min monitors PASS, median 32.9 fps) then exited 0x80000003 int3: MI_SECURE caught mimalloc freelist entry 0x8037C5F500 encoded next flipped at bit35 only (decodes to logged 0xC000008037C56630) -> T-734 P1 DOING (single-bit bit35 family, hardware/XMP line raised); B38 = HEAD 6ce2bcd3 (B37 + T-651/652/653) built BA069205D5EF090F, deployed, launched PID 23752 post PASS |
+| R-20261231-02 | 2026-12-31 01:00 | 276/727 | 38.0% (加权 42.8%) | (见 §0 本轮记录) |
 <!-- HISTORY:END -->
 
 ### 0.5 总账（唯一台账，按编号）
