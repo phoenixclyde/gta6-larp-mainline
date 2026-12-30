@@ -1139,6 +1139,11 @@ pub fn plan(safe: bool, strict: bool, cache_dir: &Path, given: Given) -> Plan {
             value: "0".to_owned(),
             why: "keep the ordinary ray reconstruction hit snapshot cache policy",
         },
+        Override {
+            var: "LARP_WATER_DISTURBER_ORDER",
+            value: "0".to_owned(),
+            why: "no hooks in the title's water code while recovering",
+        },
     ];
     if strict {
         overrides.extend([
@@ -1374,6 +1379,19 @@ mod tests {
         assert_eq!(plan.stream_budget, Some(3000));
         assert_eq!(plan.card_budget, Some(5000));
         assert_eq!(banner(&plan), "");
+    }
+
+    #[test]
+    fn safe_mode_places_no_water_hooks() {
+        const ORDER: &str = "LARP_WATER_DISTURBER_ORDER";
+        assert_eq!(value(&plan(false, false, &cache(), Given::default()), ORDER), None);
+        for (safe, strict) in [(true, false), (true, true), (false, true)] {
+            let p = plan(safe, strict, &cache(), Given::default());
+            for p in [p.clone(), p.clone().from_previous_crash(false), p.from_previous_crash(true)] {
+                assert_eq!(value(&p, ORDER), Some("0"));
+                assert_eq!(p.overrides.iter().filter(|o| o.var == ORDER).count(), 1);
+            }
+        }
     }
 
     #[test]
