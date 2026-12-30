@@ -1,5 +1,5 @@
 {
-  "generated": "2026-12-29T08:20:56Z",
+  "generated": "2026-12-30T07:55:06Z",
   "sources": {
     "aetos": {
       "commit": "61f0ea8e20",
@@ -49,31 +49,31 @@
       "url": "https://github.com/sanzaru-js/BedLarp"
     },
     "jaxe": {
-      "commit": "8175d28ac2",
-      "commit_msg": "Merge pull request #938 from JaxeMaster/fix/map-reticle-pointer",
-      "commit_time": "2026-12-29T08:20:49Z",
+      "commit": "4db77fe97a",
+      "commit_msg": "perf(gpu): enable automatic submission and streaming policies",
+      "commit_time": "2026-12-30T00:09:36Z",
       "default_branch": "main",
       "errors": [],
       "kind": "github",
       "name": "JaxeMaster/Jaxe",
-      "pushed_at": "2026-12-29T08:20:49Z",
-      "stars": 111,
+      "pushed_at": "2026-12-30T00:10:19Z",
+      "stars": 114,
       "url": "https://github.com/JaxeMaster/Jaxe",
       "version": "v2026.12.29.1",
       "version_name": "jaxe v2026.12.29.1 (AMD)",
       "version_time": "2026-12-29T00:33:35Z"
     },
     "larpcity-larp": {
-      "commit": "3d15001203",
-      "commit_msg": "fix(hle/audio): an input filled again waits behind the one already there (#1683)",
-      "commit_time": "2026-12-29T03:29:50Z",
+      "commit": "01d42d501e",
+      "commit_msg": "perf(gpu): let Windows page smaller groups of shared render targets (#1768)",
+      "commit_time": "2026-12-30T05:22:34Z",
       "errors": [],
       "kind": "gitea",
       "name": "larpcity/larp (upstream)",
-      "pushed_at": "2026-12-29T06:48:07Z",
+      "pushed_at": "2026-12-30T06:48:25Z",
       "url": "https://git.larpcity.xyz/larpcity/larp",
-      "version": "v1.4.0",
-      "version_time": "2026-12-27T14:47:16Z"
+      "version": "v1.4.1",
+      "version_time": "2026-12-30T04:25:01Z"
     },
     "lmb": {
       "commit": "8e9044a022",
@@ -84,7 +84,7 @@
       "kind": "github",
       "name": "larp-more-better/larp-more-better",
       "pushed_at": "2026-12-26T16:20:23Z",
-      "stars": 2784,
+      "stars": 2874,
       "url": "https://github.com/larp-more-better/larp-more-better",
       "version": "v0.9.1",
       "version_name": "Larp More Better v0.9.1 — Hotfix",
@@ -98,42 +98,42 @@
       "errors": [],
       "kind": "github",
       "name": "gabztoo/LumeGX-RDNA1",
-      "pushed_at": "2026-12-29T05:07:34Z",
-      "stars": 136,
+      "pushed_at": "2026-12-30T05:18:04Z",
+      "stars": 142,
       "url": "https://github.com/gabztoo/LumeGX-RDNA1",
       "version": "v1.0.17",
       "version_name": "LumeGX 1.0.17 — RDNA 1",
       "version_time": "2026-12-29T04:58:51Z"
     },
     "pandik": {
-      "commit": "d1163536a3",
-      "commit_msg": "3.3: fine textures before they are in view, shade under cars with an upscaler, camera cuts in frame generation",
-      "commit_time": "2026-12-28T20:31:31Z",
+      "commit": "eee554e3dd",
+      "commit_msg": "3.3.1: the port starts on a new install (launch.ps1 knows light_probes), and a self-test for it",
+      "commit_time": "2026-12-29T22:14:33Z",
       "default_branch": "main",
       "errors": [],
       "kind": "github",
       "name": "WERFESR/PANDIK-WERFESR-SHADDER",
-      "pushed_at": "2026-12-28T20:44:02Z",
+      "pushed_at": "2026-12-29T22:20:58Z",
       "stars": 3,
       "url": "https://github.com/WERFESR/PANDIK-WERFESR-SHADDER",
-      "version": "v3.3",
-      "version_name": "PANDİK v3.3",
-      "version_time": "2026-12-28T20:44:03Z"
+      "version": "v3.3.1",
+      "version_name": "PANDİK v3.3.1",
+      "version_time": "2026-12-29T22:20:59Z"
     },
     "revive": {
-      "commit": "629f4dd08f",
-      "commit_msg": "fix(graphics): stabilize water, volume textures, foliage and reflective windows (#345)",
-      "commit_time": "2026-12-22T12:03:01Z",
+      "commit": "33103b0cdd",
+      "commit_msg": "fix(gpu): sanitize NVIDIA ExecuteIndirect records & counts in scratch memory (#371)",
+      "commit_time": "2026-12-30T00:17:19Z",
       "default_branch": "main",
       "errors": [],
       "kind": "github",
       "name": "VictoryX-dev/Revive",
-      "pushed_at": "2026-12-28T07:43:31Z",
-      "stars": 67,
+      "pushed_at": "2026-12-30T00:57:04Z",
+      "stars": 69,
       "url": "https://github.com/VictoryX-dev/Revive",
-      "version": "dev-2026.12.22-126-629f4dd",
-      "version_name": "Project ReVIve development build dev-2026.12.22-126-629f4dd",
-      "version_time": "2026-12-22T12:42:10Z"
+      "version": "dev-2026.12.30-130-33103b0",
+      "version_name": "Project ReVIve development build dev-2026.12.30-130-33103b0",
+      "version_time": "2026-12-30T00:57:04Z"
     },
     "sixseven": {
       "commit": "14785f5e8f",
@@ -151,19 +151,19 @@
       "version_time": "2026-12-17T22:59:18Z"
     },
     "tequila": {
-      "commit": "dc9231d5cb",
-      "commit_msg": "Release v0.8.2: bump version, update shader pins, CHANGELOG, README, and ATTRIBUTION",
-      "commit_time": "2026-12-29T01:20:29Z",
+      "commit": "4d901129a0",
+      "commit_msg": "Docs: credit linx in v1.0.0 attribution",
+      "commit_time": "2026-12-30T04:13:31Z",
       "default_branch": "main",
       "errors": [],
       "kind": "github",
       "name": "recompdev/tequila",
-      "pushed_at": "2026-12-29T01:37:37Z",
-      "stars": 2049,
+      "pushed_at": "2026-12-30T04:13:33Z",
+      "stars": 2403,
       "url": "https://github.com/recompdev/tequila",
-      "version": "v0.8.2",
-      "version_name": "Tequila v0.8.2",
-      "version_time": "2026-12-29T01:37:38Z"
+      "version": "v1.0.0",
+      "version_name": "Tequila v1.0.0",
+      "version_time": "2026-12-30T04:03:15Z"
     },
     "vodka": {
       "commit": "e71f45ab58",
@@ -214,26 +214,26 @@
       "kind": "github",
       "name": "wizard369op/wizardslop",
       "pushed_at": "2026-12-19T01:55:41Z",
-      "stars": 29,
+      "stars": 30,
       "url": "https://github.com/wizard369op/wizardslop",
       "version": "larpslop-0.7.3",
       "version_name": "LARPSLOP 0.7.3 — Experimental FSR Hybrid 4× and launcher improvements",
       "version_time": "2026-12-19T01:56:16Z"
     },
     "xsemu": {
-      "commit": "b80d476bb6",
-      "commit_msg": "Runners: Dec 29 pass: Clancy v3.1.3, Tequila v0.8.2, larp (GIMZZY) 6, jaxe v2026.12.29.1; Darner v2026.12.28.0",
-      "commit_time": "2026-12-29T07:07:23Z",
+      "commit": "dd5b69f0a9",
+      "commit_msg": "Runners: add Xiaohu (v4.1.1) (#787)",
+      "commit_time": "2026-12-30T07:42:04Z",
       "default_branch": "main",
       "errors": [],
       "kind": "github",
       "name": "zortos293/XSEmu",
-      "pushed_at": "2026-12-29T07:07:24Z",
-      "stars": 1696,
+      "pushed_at": "2026-12-30T07:42:04Z",
+      "stars": 1695,
       "url": "https://github.com/zortos293/XSEmu",
-      "version": "v0.7.10",
-      "version_name": "XSEmu 0.7.10",
-      "version_time": "2026-12-25T15:26:27Z"
+      "version": "v0.7.11",
+      "version_name": "XSEmu 0.7.11",
+      "version_time": "2026-12-30T01:46:28Z"
     }
   }
 }
