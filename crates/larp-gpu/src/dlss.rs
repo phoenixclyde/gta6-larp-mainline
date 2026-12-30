@@ -3087,6 +3087,28 @@ fn retire(ctx: &Context, holders: &AtomicUsize, contexts: &AtomicUsize) {
     }
 }
 
+/// Upscales `pass`: ray reconstruction where it runs (`rr`), super resolution
+/// where it does not or the frame goes without it. Whether it was ray
+/// reconstruction. Nothing on a removed device: NGX records through the
+/// driver as AMD's upscaler does, which faults there ([`crate::fsrfg::runtime`])
+/// and hides the removal.
+fn upscale_pass(pass: &Pass, state: &mut crate::draw::State, rr: Option<&RrInputs>, mask: &Mask) -> (Upscaled, bool) {
+    if crate::fsrfg::device_removed() {
+        SKIPPED.fetch_add(1, Relaxed);
+        return (Upscaled::default(), false);
+    }
+    let by_rr = rr.map_or(Upscaled::default(), |rr| ray_reconstruct(pass, state, rr, mask));
+    if by_rr.reset.is_some() {
+        crate::rr::note_used();
+        after_ray_reconstruction(pass.ctx, rr.and_then(|rr| rr.headroom));
+        return (by_rr, true);
+    }
+    pass.ctx.rr_streak.store(0, Relaxed);
+    let mut done = super_resolve(pass, state, mask);
+    done.recorded |= by_rr.recorded;
+    (done, false)
+}
+
 /// `ffxDispatch(context, description)`: on an FSR context the runtime's
 /// dispatch ([`crate::fsr::dispatch`]), else DLSS evaluated where the
 /// title's list stands.
@@ -3280,19 +3302,7 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
             auto_exposure: ctx.flags & FFX_AUTO_EXPOSURE != 0 || exposure.is_none(),
         };
         let mask = Mask::of(list, &Reactive { mask: reactive, stated: reactive_state, title_inputs, title_out });
-        // Ray reconstruction where it runs; super resolution where it does
-        // not, or the frame goes without it.
-        let mut done = rr.as_ref().map_or(Upscaled::default(), |rr| ray_reconstruct(&pass, state, rr, &mask));
-        let by_rr = done.reset.is_some();
-        if by_rr {
-            crate::rr::note_used();
-            after_ray_reconstruction(ctx, rr.as_ref().and_then(|rr| rr.headroom));
-        } else {
-            ctx.rr_streak.store(0, Relaxed);
-            let recorded = done.recorded;
-            done = super_resolve(&pass, state, &mask);
-            done.recorded |= recorded;
-        }
+        let (done, by_rr) = upscale_pass(&pass, state, rr.as_ref(), &mask);
         if let Some(reset) = done.reset {
             EVALUATED.fetch_add(1, Relaxed);
             RESETS.fetch_add(u64::from(reset), Relaxed);
@@ -3994,6 +4004,24 @@ mod tests {
         check(&ctx, 4, 2_016_001, true);
         check(&ctx, 5, 2_032_001, false);
         check(&other, 2, 2_048_001, false);
+    }
+
+    #[test]
+    fn a_removed_device_is_not_given_to_ngx() {
+        use crate::fsrfg::REMOVED_FOR_TEST;
+        let (ngx, ctx) = (fake::ngx(), context());
+        let (list, _log) = crate::host::pix_test_support::mock_host_list();
+        let mut state = crate::draw::State::default();
+        REMOVED_FOR_TEST.set(true);
+        let done = super::upscale_pass(&pass(&ngx, &ctx, &list, 1), &mut state, None, &NO_MASK);
+        REMOVED_FOR_TEST.set(false);
+        assert_eq!(done, (super::Upscaled { reset: None, recorded: false }, false));
+        assert!(fake::created().is_empty(), "a feature was made on a removed device");
+        assert_eq!(fake::evaluated(), 0);
+        // The control: with the device there it upscales, with its history begun anew.
+        let (done, by_rr) = super::upscale_pass(&pass(&ngx, &ctx, &list, 2), &mut state, None, &NO_MASK);
+        assert_eq!((done.reset, by_rr), (Some(true), false));
+        assert_eq!((fake::created(), fake::evaluated()), (vec![SR], 1));
     }
 
     #[test]
