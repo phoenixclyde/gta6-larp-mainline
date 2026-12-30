@@ -562,9 +562,23 @@ impl Library {
 
 static API: [OnceLock<Api>; 2] = [const { OnceLock::new() }; 2];
 
-/// The runtime, once [`prepare`] loaded it.
+/// The runtime, once [`prepare`] loaded it. `None` too once the host device
+/// was removed: the runtime goes on there, makes its objects, gets none and
+/// calls them, which ends the run before the removal is reported.
 pub fn api(library: Library) -> Option<&'static Api> {
-    API[library.index()].get()
+    let api = API[library.index()].get()?;
+    live_runtime(api, crate::descriptor::host::device_removed())
+}
+
+/// `api` while the host device is there; once it was removed the runtime is
+/// not given out again and why is logged once.
+fn live_runtime<'a>(api: &'a Api, removed: Option<String>) -> Option<&'a Api> {
+    let Some(reason) = removed else { return Some(api) };
+    static SAID: std::sync::Once = std::sync::Once::new();
+    SAID.call_once(|| {
+        tracing::error!(%reason, "FidelityFX: the host device was removed; the runtime is not called any more")
+    });
+    None
 }
 
 /// A [`BackendDx12`] for the host device; `None` before the device is made.
@@ -1084,6 +1098,46 @@ mod effects_tests {
             Path::new(r"Z:\no\such\a.dll"),
             Path::new(r"Z:\no\other\a.dll")
         ));
+    }
+}
+
+#[cfg(test)]
+mod api_tests {
+    use super::{Api, Context, Header, OK, live_runtime};
+
+    unsafe extern "C" fn unused_create(_: *mut Context, _: *mut Header, _: *const std::ffi::c_void) -> u32 {
+        OK
+    }
+    unsafe extern "C" fn unused_destroy(_: *mut Context, _: *const std::ffi::c_void) -> u32 {
+        OK
+    }
+    unsafe extern "C" fn unused_configure(_: *mut Context, _: *const Header) -> u32 {
+        OK
+    }
+    unsafe extern "C" fn unused_query(_: *mut Context, _: *mut Header) -> u32 {
+        OK
+    }
+    unsafe extern "C" fn unused_dispatch(_: *mut Context, _: *const Header) -> u32 {
+        OK
+    }
+
+    /// The runtime is handed out while the device is there, and is none once
+    /// the removal is reported: the runtime is not called on it.
+    #[test]
+    fn the_runtime_is_none_once_the_host_device_was_removed() {
+        let api = Api {
+            create: unused_create,
+            destroy: unused_destroy,
+            configure: unused_configure,
+            query: unused_query,
+            dispatch: unused_dispatch,
+        };
+        let live = live_runtime(&api, None);
+        assert!(live.is_some(), "the control: a live device gets the runtime");
+        assert!(
+            live_runtime(&api, Some("the device was removed".to_owned())).is_none(),
+            "a removed device gets no runtime"
+        );
     }
 }
 
