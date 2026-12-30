@@ -1773,8 +1773,25 @@ impl Late {
 
     fn begin_read<F: Fn(u64, u64)>(&self, by_drain: bool, unreserve: F) -> Option<Reading<'_, F>> {
         let mut state = self.state();
-        while by_drain && matches!(*state, Bytes::Reading) {
-            state = self.settled.wait(state).unwrap_or_else(|e| e.into_inner());
+        if by_drain && matches!(*state, Bytes::Reading) {
+            // The drain holds the submissions' lock: wait in one-second beats
+            // and say when a worker's read has been long.
+            let began = std::time::Instant::now();
+            let mut said = false;
+            while matches!(*state, Bytes::Reading) {
+                state = self
+                    .settled
+                    .wait_timeout(state, std::time::Duration::from_secs(1))
+                    .unwrap_or_else(|e| e.into_inner())
+                    .0;
+                if !said && matches!(*state, Bytes::Reading) && began.elapsed() >= std::time::Duration::from_secs(2) {
+                    said = true;
+                    tracing::warn!(
+                        address = format_args!("{:#x}", self.address),
+                        "texture events: a drain still waits for a texture worker's read after 2 s"
+                    );
+                }
+            }
         }
         if !matches!(*state, Bytes::Waiting) {
             return None;
@@ -2030,6 +2047,18 @@ const LATE_MAX_WORKERS: usize = 3;
 const LATE_BACKLOG: usize = 0;
 /// Bound speculative work independently of the upload byte budget. The
 /// ordered pending queue owns the jobs and the drain handles overflow.
+/// After a read panicked: the entry goes to a finished read with no copy, so
+/// the drain goes without it (the texture keeps what it held) instead of
+/// reading it again under the submissions lock. See 3e39858287 (vodka-rdna).
+fn abandon_read(late: &Late) {
+    let mut state = late.state();
+    if matches!(*state, Bytes::Reading | Bytes::Waiting) {
+        *state = Bytes::Read(None, 0);
+    }
+    drop(state);
+    late.settled.notify_all();
+}
+
 const LATE_QUEUE_CAP: usize = 1024;
 
 fn late_pool_workers(logical_cpus: usize, guard: bool) -> usize {
@@ -2050,7 +2079,17 @@ fn late_pool() -> Option<&'static Arc<crate::work_queue::WorkQueue<std::sync::We
             crate::host::frame_thread,
             |late: std::sync::Weak<Late>| {
                 if let Some(late) = late.upgrade() {
-                    read_late(&late, false);
+                    let failed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| read_late(&late, false))).is_err();
+                    if failed {
+                        abandon_read(&late);
+                        static SAID: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+                        if !SAID.swap(true, std::sync::atomic::Ordering::Relaxed) {
+                            tracing::error!(
+                                address = format_args!("{:#x}", late.address),
+                                "texture events: a texture worker's read panicked; that texture goes without its copy (said once)"
+                            );
+                        }
+                    }
                 }
             },
         )
