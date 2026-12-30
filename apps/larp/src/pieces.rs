@@ -340,9 +340,13 @@ extern "system" fn bvh_geometry(out: usize, geometry: usize, opaque: u64, own_fo
         put::<u32>(out + 0x24, get::<u32>(format));
         put::<u32>(out + 0x1C, get::<u32>(format + 0x138) >> 10);
         put::<u32>(out + 0x20, indices);
-        if packed != 0 || ib == 0 {
+        if packed != 0 {
+            put::<u64>(out + 0x10, get::<u64>(get::<usize>(packed) + 0x38));
+            put::<u8>(out + 0x19, 0x35);
+        } else if ib == 0 {
+            // No indices. Keep address, format and count consistent.
             put::<u64>(out + 0x10, 0);
-            put::<u8>(out + 0x19, 0x39);
+            put::<u8>(out + 0x19, 0);
         } else {
             put::<u64>(out + 0x10, get::<u64>(ib + 0x38));
             put::<u8>(out + 0x19, if get::<u16>(ib + 0xC) & 0xFFF == 2 { 0x39 } else { 0x2A });
@@ -352,11 +356,6 @@ extern "system" fn bvh_geometry(out: usize, geometry: usize, opaque: u64, own_fo
             put::<u8>(out + 0x18, get::<u8>(format + 0x104));
             put::<u16>(out + 0x1A, u16::from(get::<u8>(format + 0xD0)));
         }
-        if packed != 0 {
-            put::<u64>(out + 0x10, get::<u64>(get::<usize>(packed) + 0x38));
-            put::<u8>(out + 0x19, 0x35);
-        }
-        put::<u64>(out + 0x28, 0);
     }
     0
 }
@@ -570,7 +569,7 @@ pub fn install(blake3_hex: &str, base: usize) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{buffer_extent, bvh_index_count};
+    use super::{buffer_extent, bvh_geometry, bvh_index_count};
 
     #[test]
     fn bvh_skips_index_metadata_without_a_buffer() {
@@ -587,6 +586,47 @@ mod tests {
         assert_eq!(bvh_index_count(0, 0x2000, read), 24);
         assert_eq!(bvh_index_count(0x1000, 0, read), 15);
         assert_eq!(bvh_index_count(0x1000, 0x2000, read), 15);
+    }
+
+    #[test]
+    fn bvh_geometry_without_indices_keeps_vertices_and_packed_takes_precedence() {
+        // All backing arrays live through the real hook, including the
+        // format and both buffers. Start with stale index fields to exercise
+        // clearing.
+        let mut format = [0u32; 80];
+        format[0] = 18;
+        format[0x138 / 4] = 12 << 10;
+        let mut vb = [0usize; 9];
+        vb[7] = 0x110000;
+        vb[8] = format.as_ptr() as usize;
+        let mut ib = [0usize; 8];
+        ib[1] = 12 | (2 << 32);
+        ib[7] = 0x120000;
+        let packed = [ib.as_ptr() as usize, 7 << 16];
+        for (has_ib, has_packed, count, kind) in [
+            (true, false, 12, 57),
+            (false, true, 21, 53),
+            (true, true, 21, 53),
+            (false, false, 0, 0),
+        ] {
+            let mut geometry = [0usize; 9];
+            geometry[1] = vb.as_ptr() as usize;
+            if has_ib {
+                geometry[2] = ib.as_ptr() as usize;
+            }
+            if has_packed {
+                geometry[8] = packed.as_ptr() as usize;
+            }
+            let mut out = [0xffu8; 48];
+            bvh_geometry(out.as_mut_ptr() as usize, geometry.as_ptr() as usize, 1, 0);
+            let word = |i| u32::from_le_bytes(out[i..i + 4].try_into().unwrap());
+            assert_eq!(word(8), 0x110000);
+            assert_eq!(word(0x10), if count == 0 { 0 } else { 0x120000 }, "ib={has_ib} packed={has_packed}");
+            assert_eq!(word(0x14), 0);
+            assert_eq!(out[0x19], kind, "ib={has_ib} packed={has_packed}");
+            assert_eq!(word(0x20), count, "ib={has_ib} packed={has_packed}");
+            assert_eq!(word(0x24), 18);
+        }
     }
 
     #[test]
