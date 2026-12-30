@@ -234,6 +234,11 @@ The F10 unit tests set `LARP_TEST_F10_CONTROLS_CHILD` to the parent test process
 | `LARP_XMA_DUMP` | `<folder>` | unset (off) | Diagnostics builds only (`--features diagnostics`): saves the context words (`<n>-<index>.ctx`) and input buffer 0 (`.xma`) of the first 32 voices enabled, for testing the decoder outside the title. |
 | `LARP_XMA_WORKERS` | `1` or `2` (read once when the first XMA voice is enabled; restart to change) | `1` | Decoder worker cap. Production stays serial by default until a representative busy multi-voice 1-vs-2 benchmark shows a net win; set `2` to opt into two partitioned workers for A/B measurement. |
 
+### Game behavior & save
+| Variable | Values | Default | Description |
+|---|---|---|---|
+| `LARP_BUFFER_DEADLINE` | on/off switch words (`1`, `on`, `true`, `yes` / `0`, `off`, `false`, `no`) | `1` (on) | On retail build 1.0.2.1 only, counts how long the title waits for a buffer in milliseconds of its unpaused clock instead of in frames, so that a high frame rate does not end the wait early. A save, which the title gives 100 frames for each piece of memory it needs, waits up to 15 seconds for each before `Couldn't save` is shown; other requests wait as long as their frames take on the console at 30 FPS. The deadline comparison handles the 32-bit clock wrapping. Read once at startup; `0` is a rollback switch. Remove after save stability is verified on Windows NVIDIA, Windows AMD and Linux/Proton. |
+
 ### Mods, AMD Workarounds, Performance & Diagnostics
 | Variable | Values | Default | Description |
 |---|---|---|---|

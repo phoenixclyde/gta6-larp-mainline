@@ -1554,6 +1554,15 @@ pub struct FenceWait {
     pub default_compare: usize,
 }
 
+/// The title's save-buffer request and expiry entry points for a supported build.
+#[derive(Debug, Clone, Copy)]
+pub struct BufferRequest {
+    /// Function that requests a save buffer.
+    pub request: Function,
+    /// Function that reports whether a save buffer has expired.
+    pub expired: Function,
+}
+
 /// The hooks of one build.
 #[derive(Debug, Clone, Copy)]
 pub struct Hooks {
@@ -1685,6 +1694,8 @@ pub struct Hooks {
     /// which faults at `title+0x1e7923` reading `[0x1c]`
     /// (`apps/larp` `hooks.rs` `title_sort_null_guard`).
     pub title_sort_null: Option<TitleSortNull>,
+    /// Save-buffer entry points, when their prologues are known for this build.
+    pub buffer_request: Option<BufferRequest>,
     /// Offsets in the image of `mov r8d, 10h` (`41 B8 10 00 00 00`), the
     /// alignment each function that uploads a constant buffer passes to
     /// the transient pool's allocator for it: the deferred uploads
@@ -2862,6 +2873,18 @@ const HOOKS: &[Hooks] = &[Hooks {
             0x83, 0x7E, 0x24, 0x02, 0x7D, 0x0C, 0x48, 0x83, 0xC6, 0x30, 0x48, 0x83, 0xC7, 0xD0, 0x75, 0xF0, 0xEB, 0x0A,
             0x48, 0x89, 0xF1, 0xE8, 0x0C, 0x00, 0x00, 0x00, 0xEB, 0xEA,
         ],
+    }),
+    buffer_request: Some(BufferRequest {
+        request: Function {
+            rva: 0x142_0E90,
+            entry: &[0x41, 0x57, 0x41, 0x56, 0x56],
+            rip_relative: &[],
+        },
+        expired: Function {
+            rva: 0x259_67D0,
+            entry: &[0x56, 0x48, 0x83, 0xEC, 0x20],
+            rip_relative: &[],
+        },
     }),
     population: Some(Population {
         // sub rsp, 48h; vmovaps [rsp+30h], xmm7.

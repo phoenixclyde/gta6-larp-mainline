@@ -816,6 +816,8 @@ const RUNTIME_ONLY: &[&str] = &[
     // How the process ends.
     "LARP_CLEAN_EXIT",
     "LARP_ASYNC_SAVE_COMMITS",
+    // How long the title waits for a save's memory.
+    "LARP_BUFFER_DEADLINE",
     "LARP_SKIP_INTRO",
     "LARP_GAME_LANGUAGE",
     "LARP_SKIP_BINK",
@@ -2400,6 +2402,21 @@ mod tests {
         assert_eq!(identity("LARP_CROWD_DENSITY"), unset);
         assert_eq!(identity("LARP_TRAFFIC_DENSITY"), unset);
         assert_ne!(identity("LARP_RESOLUTION"), unset, "control: a description input");
+    }
+
+    #[test]
+    fn save_buffer_deadline_keeps_the_warm_manifest() {
+        let identity = |key: &str, value: &str| {
+            let mut p = parts();
+            p.env = blob_env(std::iter::once((OsString::from(key), OsString::from(value))));
+            p.identity()
+        };
+        let mut unset = parts();
+        unset.env.clear();
+        let unset = unset.identity();
+        assert_eq!(identity("LARP_BUFFER_DEADLINE", "0"), unset);
+        assert_eq!(identity("LARP_BUFFER_DEADLINE", "1"), unset);
+        assert_ne!(identity("LARP_BUFFER_DEADLINE_EXTRA", "1"), unset);
     }
 
     #[test]

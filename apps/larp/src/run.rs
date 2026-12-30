@@ -1,5 +1,8 @@
 use std::path::Path;
 
+#[path = "buffer_deadline.rs"]
+mod buffer_deadline;
+
 use anyhow::{Context, Result};
 
 use crate::{Console, Unimplemented};
@@ -480,6 +483,12 @@ pub fn run(
     larp_hle::runtime::set_title_dll_loader(Box::new(move |file| {
         late.load(file, show).map_err(|e| format!("{e:#}"))
     }));
+    // How long the title waits for a save's memory. Its two functions store and read one
+    // deadline, so one of them replaced alone must not run.
+    if buffer_deadline::enabled() {
+        buffer_deadline::install(&hash, image.base())
+            .context("the save buffer's deadline could not be placed (LARP_BUFFER_DEADLINE=0 starts without it)")?;
+    }
     // Start only after setup succeeds, immediately before title code can run.
     // The guard joins its worker before the mapped image is released.
     let _title_watchdog = quiet_title_watchdog(image.base(), &original_hash);
