@@ -86,6 +86,7 @@ pub mod population;
 pub mod first_move;
 pub mod rainrange;
 pub mod reflection_size;
+pub mod reflection_tiles;
 pub mod namehash;
 pub mod runtime;
 pub mod mapmouse;

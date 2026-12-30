@@ -407,6 +407,11 @@ pub fn run(
     // the title runs.
     // SAFETY: the mapped title image; no title thread runs yet.
     unsafe { larp_hle::reflection_size::install(&hash, image.base()) };
+    // The reflections' second list of tiles keeps its own buffers over a change of the global
+    // illumination setting (LARP_REFLECTION_TILE_LISTS, build 1.0.2.1 only), before the title runs.
+    // SAFETY: the mapped title image; no title thread runs yet.
+    unsafe { larp_hle::reflection_tiles::install(&hash, image.base(), image.info().size_of_image as usize) };
+    // SAFETY: the mapped title image; no title thread runs yet.
     // Hair in the sun shadowed as hair at every setting of the ray-traced local shadows
     // (LARP_HAIR_SUN_SHADOWS, build 1.0.2.1 only), before the title runs.
     // SAFETY: the mapped title image; no title thread runs yet.

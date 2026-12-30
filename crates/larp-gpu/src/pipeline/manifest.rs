@@ -677,6 +677,9 @@ const RUNTIME_ONLY: &[&str] = &[
     // pipelines, but the settings file does the same and `Parts::aniso16`
     // holds the outcome, so the variable's spelling is not hashed again.
     "LARP_ANISO_16",
+    // Which buffers the reflections second list of tiles is made over after a
+    // change of the setting (larp_hle::reflection_tiles): pointers of the title data.
+    "LARP_REFLECTION_TILE_LISTS",
     // The way a thing just made is said to have moved (`larp_hle::first_move`):
     // one store of the title's CPU code, a word of its instance records.
     "LARP_FIRST_MOVE",
