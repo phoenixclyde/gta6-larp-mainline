@@ -39,7 +39,9 @@
 //! by the Coroq contributors (GPL-3.0-or-later). Most of the objects that are
 //! gone, with why they are, were worked out by the PengVIn authors, and some by
 //! OreoFR (Mandy), edwardteach247 (ButterCream) and the authors of
-//! larp-more-better, all GPL-3.0-or-later. The answers here are our own.
+//! larp-more-better, all GPL-3.0-or-later. The effects of a sound mix come
+//! from Suspect, by way of KittenSX, and the late helper from WingVIn (both
+//! GPL-3.0-or-later too). The answers here are our own.
 
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -222,7 +224,25 @@ const PAIR_ENDS: (usize, &[u8]) = (0x51c_3534, &[0xe8, 0x17, 0x01, 0x00, 0x00]);
 /// mov rbp, [rsp+88h]; inc edi; jmp.
 const NEXT_FIXED: (usize, &[u8]) = (0x131_ab2a, &[0x48, 0x8b, 0xac, 0x24, 0x88, 0x00, 0x00, 0x00, 0xff, 0xc7, 0xe9]);
 
-const GONE: [Gone; 7] = [
+/// The next of a mix's effects: inc rdi; cmp rdi, 24h; jne. Two loops have it.
+const NEXT_EFFECT: &[u8] = &[0x48, 0xff, 0xc7, 0x48, 0x83, 0xff, 0x24, 0x75, 0xea];
+/// The end of the function that hands commands to a mix's effects, where one
+/// for an empty place goes: nop; add rsp, 90h.
+const COMMAND_DONE: (usize, &[u8]) = (0x4ee_e5ce, &[0x90, 0x48, 0x81, 0xc4, 0x90, 0x00, 0x00, 0x00]);
+
+/// A question to an effect that is gone, through its table of functions, whose
+/// address is 0 now: `mov rax, [rax+field]` or `call [rax+field]`.
+const fn effect(
+    at: usize,
+    code: &'static [u8],
+    reads: &'static [usize],
+    end: usize,
+    end_code: &'static [u8],
+) -> Gone {
+    Gone { at, code, reads, end, end_code, or_else: None }
+}
+
+const GONE: [Gone; 18] = [
     // An object made of others hands its state on to each, and later asks each
     // what it is. One of them is gone: the call through its table of functions
     // finds none. The loops go on with their next.
@@ -294,6 +314,67 @@ const GONE: [Gone; 7] = [
         end_code: &[
             0x48, 0x83, 0xc4, 0x28, 0x5b, 0x5f, 0x5e, 0x41, 0x5c, 0x41, 0x5e, 0x41, 0x5f, 0xc5, 0xf8, 0x77, 0xc3,
         ],
+        or_else: None,
+    },
+    // A mix of sounds has 36 places for effects. An effect is taken down
+    // before its place is emptied (title+0x7AD20), and in between it can be
+    // without a table of functions. Each of these goes on as for an empty place.
+    // Whether every effect is done: it has nothing left to do.
+    // mov rax, [rax+40h]
+    effect(0x4e5_984b, &[0x48, 0x8b, 0x40, 0x40], &[0x40], 0x4e5_983d, NEXT_EFFECT),
+    // All are done, and each is told: call [rax+18h]
+    effect(0x4e5_978c, &[0xff, 0x50, 0x18], &[0x18], 0x4e5_977b, NEXT_EFFECT),
+    // A step of the mix. The first is in a function of its own that has put
+    // nothing on the stack yet: any `ret` is its end, here that of its caller.
+    // The second is what its caller asks the same effect next: mov rax,
+    // [rax+50h] | ret; then mov rax, [rax+48h] | inc r14; cmp r14, 24h; je
+    effect(
+        0x4e5_9bca,
+        &[0x48, 0x8b, 0x40, 0x50],
+        &[0x50],
+        0x4e5_9b3f,
+        &[0xc3, 0x8b, 0x96, 0xf8, 0x07, 0x00, 0x00],
+    ),
+    effect(
+        0x4e5_9ae4,
+        &[0x48, 0x8b, 0x40, 0x48],
+        &[0x48],
+        0x4e5_9aa0,
+        &[0x49, 0xff, 0xc6, 0x49, 0x83, 0xfe, 0x24, 0x74, 0x61],
+    ),
+    // An effect is taken out: its place is emptied and gets the number for no
+    // effect, as after the title's own taking down. Its memory is not given
+    // back here: who took it down has done so, or does.
+    // call [rax+20h] | mov qword ptr [rsi+rdi*8+508h], 0
+    effect(
+        0x7_acf6,
+        &[0xff, 0x50, 0x20],
+        &[0x20],
+        0x7_ad3d,
+        &[0x48, 0xc7, 0x84, 0xfe, 0x08, 0x05, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00],
+    ),
+    // Commands to an effect: a number, a whole number, many of both, data.
+    // mov rax, [rax+28h], [rax+30h] or [rax+38h]
+    effect(0x4ee_e4ec, &[0x48, 0x8b, 0x40, 0x28], &[0x28], COMMAND_DONE.0, COMMAND_DONE.1),
+    effect(0x4ee_e543, &[0x48, 0x8b, 0x40, 0x30], &[0x30], COMMAND_DONE.0, COMMAND_DONE.1),
+    effect(0x4ee_e65a, &[0x48, 0x8b, 0x40, 0x28], &[0x28], COMMAND_DONE.0, COMMAND_DONE.1),
+    effect(0x4ee_e682, &[0x48, 0x8b, 0x40, 0x30], &[0x30], COMMAND_DONE.0, COMMAND_DONE.1),
+    effect(0x4ee_e6ed, &[0x48, 0x8b, 0x40, 0x38], &[0x38], COMMAND_DONE.0, COMMAND_DONE.1),
+    // A thread shares its work on moving bodies with helpers, works on it too,
+    // and waits for them only then. Its own work can end the sharing and take
+    // away what is shared (title+0x1C888FD) before a helper has begun. The
+    // helper leaves by the title's own way for one that comes when the work is
+    // over. Until here it has set two marks and three counters of its own
+    // thread, and that way takes back these five.
+    // Behind that way's first instruction stands `mov rcx, gs:[58h]`, which
+    // the loader has made a call by now (`tls.rs`), so it is not compared.
+    // mov eax, [rdi+170h] | mov eax, [the thread's number]
+    Gone {
+        at: 0x4ba_e4fb,
+        code: &[0x8b, 0x87, 0x70, 0x01, 0x00, 0x00],
+        reads: &[0x170],
+        end: 0x4ba_e5ff,
+        end_code: &[0x8b, 0x05, 0x27, 0xa5, 0x25, 0x02],
         or_else: None,
     },
 ];
@@ -379,13 +460,34 @@ struct ScriptRead {
     gives: Gives,
 }
 
-/// The mapped image, and its script reads by their place.
+/// Reads that are answered together or not at all: an answer at one of them
+/// leads the title to the next, or they are about the same object, which the
+/// title would only end at a moment later. Every other read stands for itself.
+const TOGETHER: &[&[usize]] = &[
+    // The ground under a point: the best hit, and its two callers' next read.
+    &[0x33a_db05, 0x33a_e9a0, 0x33a_e356],
+    // An object made of others.
+    &[0xda_b0f1, 0xda_b162],
+    // Two bodies that may have met.
+    &[0x51c_3516, 0x51c_351f],
+    // An object that broke in two.
+    &[0x131_a8c5, 0x131_a90e],
+    // An effect of a mix.
+    &[
+        0x4e5_984b, 0x4e5_978c, 0x4e5_9bca, 0x4e5_9ae4, 0x7_acf6, 0x4ee_e4ec, 0x4ee_e543, 0x4ee_e65a, 0x4ee_e682,
+        0x4ee_e6ed,
+    ],
+];
+
+/// The mapped image, its script reads by their place, and the reads that are
+/// not answered, in order.
 struct Image {
     base: usize,
     script: Vec<ScriptRead>,
+    left_out: Vec<usize>,
 }
 
-/// None: another build, other code, or switched off.
+/// None: another build, other code everywhere, or switched off.
 static IMAGE: OnceLock<Image> = OnceLock::new();
 static ANSWERED: AtomicU64 = AtomicU64::new(0);
 
@@ -402,17 +504,39 @@ pub fn install(hash: &str, base: usize, size: usize) {
         tracing::debug!("empty reads: another build; {WITHOUT}");
         return;
     }
-    let found = Image::with(base, |rva, code| {
+    let (image, other) = Image::with(base, |rva, code| {
         rva.checked_add(code.len()).is_some_and(|end| end <= size)
             // SAFETY: inside the mapped image; only read.
             && unsafe { std::slice::from_raw_parts((base + rva) as *const u8, code.len()) } == code
     });
-    match found {
-        Ok(image) => {
-            let _ = IMAGE.set(image);
-        }
-        Err(rva) => tracing::warn!("empty reads: the code at title+{rva:#x} is not the code expected; {WITHOUT}"),
+    if !other.is_empty() {
+        tracing::warn!("empty reads: {}", missing(&image, &other));
     }
+    if image.left_out.len() < reads() {
+        let _ = IMAGE.set(image);
+    }
+}
+
+/// How many reads are listed.
+fn reads() -> usize {
+    NOTHING_FOUND.len() + GONE.len() + STAND_INS.len() + SCRIPT_READS.iter().map(|(_, at)| at.len()).sum::<usize>()
+}
+
+/// What the log says of an image with other code at the places `other`.
+fn missing(image: &Image, other: &[usize]) -> String {
+    let named = |places: &[usize]| {
+        // An image with other code everywhere would fill the log.
+        let first: Vec<_> = places.iter().take(12).map(|at| format!("title+{at:#x}")).collect();
+        let more = if places.len() > first.len() { ", ..." } else { "" };
+        format!("{}{more}", first.join(", "))
+    };
+    format!(
+        "the code at {} is not the code expected; {} of {} reads through a null address still end the title: {}",
+        named(other),
+        image.left_out.len(),
+        reads(),
+        named(&image.left_out)
+    )
 }
 
 /// Whether the exception was one of the reads. `context` then goes on as the
@@ -461,45 +585,57 @@ fn say(rva: usize, times: u64) {
 }
 
 impl Image {
-    /// The image at `base`, if `holds` says of every place that it has the
-    /// code expected; else the first that does not.
-    fn with(base: usize, holds: impl Fn(usize, &[u8]) -> bool) -> Result<Self, usize> {
-        for search in &NOTHING_FOUND {
-            for (rva, code) in [(search.at, search.code), (search.end, search.end_code)] {
-                if !holds(rva, code) {
-                    return Err(rva);
-                }
+    /// The image at `base`, without the reads whose code is not the code
+    /// expected, as `holds` says of a place and the bytes there, and without
+    /// those that go [`TOGETHER`] with one of them; and the places with other
+    /// code.
+    fn with(base: usize, holds: impl Fn(usize, &[u8]) -> bool) -> (Self, Vec<usize>) {
+        let (mut left_out, mut other) = (Vec::new(), Vec::new());
+        // The read at `at`, by all the code it goes by.
+        let mut compare = |at: usize, places: &[(usize, &[u8])]| {
+            let differ = places.iter().filter(|(rva, code)| !holds(*rva, code)).map(|(rva, _)| *rva);
+            let before = other.len();
+            other.extend(differ);
+            if other.len() != before {
+                left_out.push(at);
             }
+        };
+        for search in &NOTHING_FOUND {
+            compare(search.at, &[(search.at, search.code), (search.end, search.end_code)]);
         }
         for gone in &GONE {
-            let ends = [Some((gone.end, gone.end_code)), gone.or_else];
-            for (rva, code) in std::iter::once((gone.at, gone.code)).chain(ends.into_iter().flatten()) {
-                if !holds(rva, code) {
-                    return Err(rva);
-                }
+            let ends = [Some((gone.at, gone.code)), Some((gone.end, gone.end_code)), gone.or_else];
+            compare(gone.at, &ends.into_iter().flatten().collect::<Vec<_>>());
+        }
+        for value in &STAND_INS {
+            compare(value.at, &[(value.at, value.code)]);
+        }
+        for (code, places) in SCRIPT_READS {
+            for &at in *places {
+                compare(at, &[(at, *code)]);
             }
         }
-        if let Some(value) = STAND_INS.iter().find(|v| !holds(v.at, v.code)) {
-            return Err(value.at);
+        for group in TOGETHER {
+            if group.iter().any(|at| left_out.contains(at)) {
+                left_out.extend(*group);
+            }
+        }
+        for places in [&mut left_out, &mut other] {
+            places.sort_unstable();
+            places.dedup();
         }
         let mut script = Vec::new();
         for (code, places) in SCRIPT_READS {
             let i = Decoder::new(64, code, DecoderOptions::NONE).decode();
             let register = i.op0_register().full_register().number() as u8;
             let gives = match i.mnemonic() {
-                Mnemonic::Mov | Mnemonic::Movzx | Mnemonic::Movsx => Gives::Zero(register),
                 Mnemonic::Cmp => Gives::ComparedWithZero(register),
-                _ => return Err(places[0]),
+                _ => Gives::Zero(register),
             };
-            for &at in *places {
-                if !holds(at, code) {
-                    return Err(at);
-                }
-                script.push(ScriptRead { at, len: code.len(), gives });
-            }
+            script.extend(places.iter().map(|&at| ScriptRead { at, len: code.len(), gives }));
         }
         script.sort_unstable_by_key(|r| r.at);
-        Ok(Self { base, script })
+        (Self { base, script, left_out }, other)
     }
 
     /// The place of the read that was answered.
@@ -514,6 +650,9 @@ impl Image {
             return None;
         }
         let rva = (context.Rip as usize).checked_sub(self.base)?;
+        if self.left_out.binary_search(&rva).is_ok() {
+            return None;
+        }
         if let Ok(i) = self.script.binary_search_by_key(&rva, |r| r.at) {
             let read = &self.script[i];
             match read.gives {
@@ -568,7 +707,9 @@ mod tests {
     const BASE: usize = 0x1_4000_0000;
 
     fn image() -> Image {
-        Image::with(BASE, |_, _| true).ok().expect("every place holds its code")
+        let (image, other) = Image::with(BASE, |_, _| true);
+        assert!(image.left_out.is_empty() && other.is_empty());
+        image
     }
 
     fn read_of(address: usize, at: usize) -> EXCEPTION_RECORD {
@@ -665,16 +806,66 @@ mod tests {
         }
     }
 
+    /// Every listed read, with the places of the code it goes by.
+    fn listed() -> Vec<(usize, Vec<usize>)> {
+        let mut listed: Vec<_> = NOTHING_FOUND.iter().map(|s| (s.at, vec![s.at, s.end])).collect();
+        listed.extend(GONE.iter().map(|g| {
+            (g.at, [Some(g.at), Some(g.end), g.or_else.map(|e| e.0)].into_iter().flatten().collect())
+        }));
+        listed.extend(STAND_INS.iter().map(|v| (v.at, vec![v.at])));
+        listed.extend(SCRIPT_READS.iter().flat_map(|(_, at)| at.iter().map(|&at| (at, vec![at]))));
+        listed
+    }
+
+    /// Other code at a place takes away the reads that go by it and those that
+    /// belong to them, and no other.
     #[test]
-    fn other_code_at_any_place_leaves_the_title_alone() {
-        let mut places: Vec<usize> = SCRIPT_READS.iter().flat_map(|(_, at)| at.iter().copied()).collect();
-        places.extend(NOTHING_FOUND.iter().flat_map(|s| [s.at, s.end]));
-        places.extend(GONE.iter().flat_map(|g| [Some(g.at), Some(g.end), g.or_else.map(|e| e.0)]).flatten());
-        places.extend(STAND_INS.iter().map(|v| v.at));
-        assert_eq!(places.len(), 49 + 10 + 16 + 9);
-        for other in places {
-            assert_eq!(Image::with(BASE, |rva, _| rva != other).err(), Some(other), "{other:#x}");
+    fn other_code_at_a_place_leaves_out_only_what_goes_by_it() {
+        let listed = listed();
+        assert_eq!(listed.len(), reads());
+        assert_eq!(reads(), 49 + 5 + 18 + 9);
+        let places: Vec<usize> = listed.iter().flat_map(|(_, by)| by.iter().copied()).collect();
+        assert_eq!(places.len(), 49 + 10 + 38 + 9);
+        for place in places {
+            let (image, other) = Image::with(BASE, |rva, _| rva != place);
+            assert_eq!(other, [place]);
+            let by = |at: &usize| listed.iter().any(|(read, by)| read == at && by.contains(&place));
+            for (at, _) in &listed {
+                let group = TOGETHER.iter().find(|group| group.contains(at));
+                let expected = by(at) || group.is_some_and(|group| group.iter().any(by));
+                assert_eq!(image.left_out.contains(at), expected, "{at:#x} with other code at {place:#x}");
+            }
         }
+        // Each of those that go together is a listed read, and in one group.
+        let mut together: Vec<usize> = TOGETHER.concat();
+        assert!(together.iter().all(|at| listed.iter().any(|(read, _)| read == at)));
+        together.sort_unstable();
+        assert!(together.is_sorted_by(|a, b| a < b));
+    }
+
+    /// The way out of a late helper has other code: the helper ends the title,
+    /// and a script's read, a search and an effect of a mix are answered.
+    #[test]
+    fn a_read_that_is_left_out_takes_no_other_with_it() {
+        let (image, other) = Image::with(BASE, |rva, _| rva != 0x4ba_e5ff);
+        let asked = |at: usize, address: usize| {
+            let mut c = context(at, &[]);
+            let answered = image.answer(&read_of(address, at), &mut c).is_some();
+            assert_eq!(c.Rip != (BASE + at) as u64, answered, "{at:#x}");
+            answered
+        };
+        assert!(!asked(0x4ba_e4fb, 0x170));
+        assert!(asked(0x3de_5030, 0x2c) && asked(0x4aa_d563, 8) && asked(0x4e5_984b, 0x40));
+        assert_eq!(
+            missing(&image, &other),
+            "the code at title+0x4bae5ff is not the code expected; 1 of 81 reads through a null address still end the \
+             title: title+0x4bae4fb"
+        );
+        // Other code everywhere: none is left, and the line stays short.
+        let (image, other) = Image::with(BASE, |_, _| false);
+        assert_eq!(image.left_out.len(), reads());
+        let line = missing(&image, &other);
+        assert!(line.contains("81 of 81 reads") && line.len() < 600, "{line}");
     }
 
     /// A place without its code would be taken whatever is there.
@@ -710,6 +901,20 @@ mod tests {
             (0x131_a90e, 0, 5, 0x131_ab2a),
             (0x6e_03db, 0x8, 0, 0x6e_039a),
             (0x6e_03db, 0xa, 2, 0x6e_039a),
+            // An effect of a mix: done, told, asked twice in a step, taken out.
+            (0x4e5_984b, 0x40, 0, 0x4e5_983d),
+            (0x4e5_978c, 0x18, 0, 0x4e5_977b),
+            (0x4e5_9bca, 0x50, 0, 0x4e5_9b3f),
+            (0x4e5_9ae4, 0x48, 0, 0x4e5_9aa0),
+            (0x7_acf6, 0x20, 0, 0x7_ad3d),
+            // The commands to one: all to the same end.
+            (0x4ee_e4ec, 0x28, 0, 0x4ee_e5ce),
+            (0x4ee_e543, 0x30, 0, 0x4ee_e5ce),
+            (0x4ee_e65a, 0x28, 0, 0x4ee_e5ce),
+            (0x4ee_e682, 0x30, 0, 0x4ee_e5ce),
+            (0x4ee_e6ed, 0x38, 0, 0x4ee_e5ce),
+            // A helper that begins after the work was taken away.
+            (0x4ba_e4fb, 0x170, 5, 0x4ba_e5ff),
         ];
         for (at, address, eax, end) in ends {
             let mut c = context(at, &[]);
@@ -720,6 +925,19 @@ mod tests {
             let mut c = context(at, &[]);
             assert_eq!(image().answer(&read_of(address + 0x10, at), &mut c), None, "{at:#x}: another field");
             assert_eq!(c.Rip, (BASE + at) as u64);
+        }
+        // Every place in the table is one of those above.
+        assert!(GONE.iter().all(|g| ends.iter().any(|e| e.0 == g.at)));
+    }
+
+    /// The address of a read of nothing is the field in the instruction, but
+    /// for the collector's, whose object can hold a mark.
+    #[test]
+    fn each_gone_objects_read_is_the_one_its_instruction_makes() {
+        for gone in &GONE {
+            let i = Decoder::new(64, gone.code, DecoderOptions::NONE).decode();
+            assert_eq!(i.memory_displacement64() as usize, gone.reads[0], "{:#x}", gone.at);
+            assert_eq!(i.len(), gone.code.len(), "{:#x}", gone.at);
         }
     }
 
@@ -807,7 +1025,7 @@ mod tests {
             assert!(!code.is_null());
             base
         };
-        assert!(PLACED.set(Image::with(base, |_, _| true).ok().unwrap()).is_ok());
+        assert!(PLACED.set(Image::with(base, |_, _| true).0).is_ok());
         // SAFETY: the handler answers this image's reads and passes the rest on.
         let added = unsafe { AddVectoredExceptionHandler(1, Some(handler)) };
         assert!(!added.is_null());
