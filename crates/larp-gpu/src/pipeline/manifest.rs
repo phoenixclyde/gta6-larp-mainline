@@ -233,8 +233,9 @@ const RUNTIME_ONLY: &[&str] = &[
     "LARP_FAST_BIND_DIRTY",
     // Only which submissions of the two host queues wait for each other.
     "LARP_NARROW_RT_ORDER",
-    // Only barriers between draws.
+    // Only barriers between draws or dispatches.
     "LARP_MESH_FENCE",
+    "LARP_EXPOSURE_WAIT",
     // What the title is told of a pack entry without a type (`larp_loader::entry_type`).
     "LARP_ENTRY_TYPE_GUARD",
     "LARP_DSTORAGE_CACHE_ZLIB",
@@ -281,6 +282,7 @@ const RUNTIME_ONLY: &[&str] = &[
     // Whether pipelines are created from blobs that are there already.
     "LARP_DRIVER_CACHE_FILL",
     // Host worker count/affinity only. No shader or PSO description changes.
+    "LARP_CORES",
     "LARP_THIN_THREADS",
     "LARP_THIN_CAP_16T",
     // How the title's threads take turns at its shared tables of views
@@ -290,6 +292,10 @@ const RUNTIME_ONLY: &[&str] = &[
     // Which processors the runtime's background threads run on
     // (`crate::driverthreads`).
     "LARP_BACKGROUND_QUIET",
+    // Which cores background work runs on in play (`crate::background`).
+    "LARP_BACKGROUND_EFFICIENT",
+    // Only suppresses the startup dialog on an unsupported CPU.
+    "LARP_NO_MESSAGEBOX",
     "LARP_LOG",
     // Only logging: submission phase breakdown of long frames.
     "LARP_LOG_HITCH_DETAIL",
@@ -1967,6 +1973,9 @@ mod tests {
             ("LARP_CABLE_BARRIER", "1"),
             ("LARP_TRACY_FINE", "1"),
             ("LARP_TRACY_WAIT", "10"),
+            ("LARP_CORES", "free"),
+            ("LARP_EXPOSURE_WAIT", "0"),
+            ("LARP_NO_MESSAGEBOX", "1"),
             ("LARP_ZONE_TRACE", "frames.jsonl"),
             ("LARP_INDIRECT_PARTS", "4"),
             ("LARP_INDIRECT_PARTS", "6"),
@@ -2101,6 +2110,9 @@ mod tests {
             "LARP_WINDOW_BARRIER_2",
             "LARP_CABLE_BARRIER_2",
             "LARP_ALIAS_HEAP_MAX_MB_2",
+            "LARP_CORES_2",
+            "LARP_EXPOSURE_WAIT_2",
+            "LARP_NO_MESSAGEBOX_2",
             "LARP_SAFE_MODE",
         ] {
             let mut changed = base.clone();
