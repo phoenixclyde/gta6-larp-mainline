@@ -989,6 +989,11 @@ pub fn plan(safe: bool, strict: bool, cache_dir: &Path, given: Given) -> Plan {
             value: "0".to_owned(),
             why: "keep the ordinary spare-pool retention policy",
         },
+        Override {
+            var: "LARP_PHASE_RING_WAIT",
+            value: "0".to_owned(),
+            why: "leave the title's recording queue and its lock unchanged",
+        },
         // It only saves card memory, so it is off while recovering.
         Override {
             var: "LARP_RT_LIVE_IDLE_TRIM",
@@ -1092,6 +1097,21 @@ pub fn plan(safe: bool, strict: bool, cache_dir: &Path, given: Given) -> Plan {
             var: "LARP_FG_PARKED_MVFG_TRIM",
             value: "0".to_owned(),
             why: "keep the ordinary manual MVFG context lifetime",
+        },
+        Override {
+            var: "LARP_TORN_DOWN_GUARDS",
+            value: "0".to_owned(),
+            why: "leave the title's object creation and cleanup unchanged",
+        },
+        Override {
+            var: "LARP_DETAIL_POINTS_GUARD",
+            value: "1".to_owned(),
+            why: "keep the vehicle detail list within the stack space available after a pause",
+        },
+        Override {
+            var: "LARP_LOD_GOVERNOR",
+            value: "0".to_owned(),
+            why: "keep the chosen object-detail distance fixed while recovering",
         },
         Override {
             var: "LARP_STAGING_CARD_CAP",
@@ -1659,6 +1679,21 @@ mod tests {
             }
         }
         assert_eq!(value(&plan(false, false, &cache(), Given::default()), "LARP_MVFG_SCALED_DEPTH_TRIM"), None);
+    }
+
+    #[test]
+    fn recovery_keeps_the_stack_bound_and_leaves_cleanup_alone() {
+        for (key, expected) in [
+            ("LARP_TORN_DOWN_GUARDS", "0"),
+            ("LARP_DETAIL_POINTS_GUARD", "1"),
+        ] {
+            assert_eq!(value(&plan(false, false, &cache(), Given::default()), key), None);
+            for (safe, strict) in [(true, false), (false, true), (true, true)] {
+                let p = plan(safe, strict, &cache(), Given::default());
+                assert_eq!(value(&p, key), Some(expected), "{key}");
+                assert_eq!(value(&p.from_previous_crash(false), key), Some(expected), "{key}");
+            }
+        }
     }
 
     #[test]
