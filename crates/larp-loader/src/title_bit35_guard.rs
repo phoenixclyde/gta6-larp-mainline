@@ -1,14 +1,16 @@
-//! Pointers of the title that flipped bit 35 (`0x8_0000_0000`) at two
+//! Pointers of the title that flipped bit 35 (`0x8_0000_0000`) at three
 //! observed crash sites, repaired where a committed twin proves the value.
 //!
-//! Two crashes after long runs faulted inside the title reading a reserved,
-//! never-committed address (both on worker threads; B33 `title+0x500dbee`,
-//! B34 `title+0x4dd4463`). In each minidump the bad pointer was a live heap
-//! pointer with bit 35 cleared (`ptr - 0x8_0000_0000`): B33's `rdx`
-//! `0x5_2ce56540` against the caller's own parent `0xd_2ce56540`, and B34's
-//! `r15` `0x6_be6737d0` against the `0xe_be6737d0` that 75 neighbouring
-//! entries of the same vertex-feed list use. This is the single-bit-35
-//! pointer family already recorded (T-321, T-582), not a ring lifetime bug.
+//! Three crashes after long runs faulted inside the title reading a reserved,
+//! never-committed address (all on worker threads; B33 `title+0x500dbee`,
+//! B34 `title+0x4dd4463`, B36 rerun `title+0x229624`). In each minidump the
+//! bad pointer was a live heap pointer with bit 35 cleared (`ptr - 0x8_0000_0000`):
+//! B33's `rdx` `0x5_2ce56540` against the caller's own parent `0xd_2ce56540`,
+//! B34's `r15` `0x6_be6737d0` against the `0xe_be6737d0` that 75 neighbouring
+//! entries of the same vertex-feed list use, and the flush worker's `rax`
+//! `0x6_8f065520` against the slot's own `0xe_8f065520`. This is the
+//! single-bit-35 pointer family already recorded (T-321, T-582), not a ring
+//! lifetime bug.
 //!
 //! **Bounds ctor (`title+0x500dbee`)**: `mov eax, [rdx+0x300]` builds a
 //! bounds helper (`this=rcx`, `src=rdx`) from a child's geometry record;
@@ -21,7 +23,17 @@
 //! iterating 0x10-byte descriptors (`rsi`, object pointer at `+0`, u16 index
 //! at `+0xc`); `r15 = [rsi]` was the corrupt entry's object pointer.
 //!
-//! The handler recognizes only an access violation at those two instructions
+//! **Flush worker (`title+0x229624`)**: `cmp byte [rax+0x411], 1` reads a
+//! state byte of the slot's second shared sub-object; `rax` was loaded from
+//! the `+0x90` handle of the scene object `r14` (`title+0x22961d`), a
+//! 16-byte copy of the slot's `+0x50/+0x58` handle pair (`+0x50` is the
+//! other handle, matched against `[r14+0x88]`). The slot's own `[rbx+0x58]`
+//! still holds the bit-35 twin. Entry chain: `0x2215ea0` thread, `0x221c1f0`
+//! worker loop, `0x2570310` dispatcher (`call [rsi+0x30]`), thunk
+//! `0x3d770b0` (`mov rcx, [0xa943760]; jmp 0x50ec270`), flush job
+//! `title+0x50ec270` (`call 0x229490`), scene refresh `title+0x229490`.
+//!
+//! The handler recognizes only an access violation at those three instructions
 //! with the exact register/stack shape of the crashing calls, the bad pointer
 //! inside a private `MEM_RESERVE` region with no access, and the bit-35 twin
 //! committed and readable across the offsets the title reads next. It then
@@ -92,6 +104,34 @@ const FEED_RETURN_A: usize = 0x35d_190f;
 const FEED_RETURN_B: usize = 0x35d_19bd;
 /// The faulting read is `[r15+0x130]` (u16); the twin must cover it.
 const FEED_TWIN_SPAN: usize = 0x132;
+
+/// Flush-worker scene refresh (`title+0x229490..0x2297d9`) prologue and site.
+const FLUSH_PROLOGUE: usize = 0x22_9490;
+const FLUSH_PROLOGUE_BYTES: [u8; 21] = [
+    0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x56, 0x57, 0x55, 0x53, 0x48, 0x83, 0xec, 0x58, 0xc5, 0xf8, 0x29, 0x74, 0x24,
+];
+const FLUSH_SITE: usize = 0x22_9624;
+const FLUSH_SITE_BYTES: [u8; 15] = [
+    0x80, 0xb8, 0x11, 0x04, 0x00, 0x00, 0x01, 0x41, 0x8a, 0x86, 0x71, 0x02, 0x00, 0x00, 0x75,
+];
+/// `mov rax, [r14+0x90]` just before the fault (`title+0x22961d`).
+const FLUSH_LOAD: usize = 0x22_961d;
+const FLUSH_LOAD_BYTES: [u8; 7] = [0x49, 0x8b, 0x86, 0x90, 0x00, 0x00, 0x00];
+/// The flush job's `call 0x229490` (`title+0x50ec2e6`).
+const FLUSH_CALL: usize = 0x50ec_2e6;
+const FLUSH_CALL_BYTES: [u8; 5] = [0xe8, 0xa5, 0xd1, 0x13, 0xfb];
+/// The dispatcher's `call [rsi+0x30]` (`title+0x257035b`).
+const FLUSH_DISPATCH: usize = 0x2570_35b;
+const FLUSH_DISPATCH_BYTES: [u8; 3] = [0xff, 0x56, 0x30];
+/// The dispatch thunk `mov rcx, [0xa943760]; jmp 0x50ec270` (`title+0x3d770b0`).
+const FLUSH_THUNK: usize = 0x3d77_0b0;
+const FLUSH_THUNK_BYTES: [u8; 12] = [0x48, 0x8b, 0x0d, 0xa9, 0xc6, 0xbc, 0x06, 0xe9, 0xb4, 0x51, 0x37, 0x01];
+/// Return addresses of the three callers at `[rsp+0x98]`, `+0x148`, `+0x198`.
+const FLUSH_RETURN_INNER: usize = 0x50ec_2eb;
+const FLUSH_RETURN_JOB: usize = 0x2570_35e;
+const FLUSH_RETURN_LOOP: usize = 0x221c_29c;
+/// The faulting read is `[rax+0x411]` (a byte); the twin must cover it.
+const FLUSH_TWIN_SPAN: usize = 0x412;
 
 /// A candidate repair: the bit-35 twin and whether bit 35 was cleared in the
 /// bad value.
@@ -278,6 +318,87 @@ fn feed_fix(context: &CONTEXT, base: usize) -> Option<FeedFix> {
     Some(FeedFix { entry, bad, repair })
 }
 
+/// The exact frame shape of the flush-worker fault (`title+0x229624`):
+/// returns `(a, bad, slot)` when the scene object's copied handle, the
+/// slot's own twin handle and the three return addresses match the crash.
+/// Read-only.
+fn flush_shape(context: &CONTEXT, base: usize) -> Option<(u64, u64, u64)> {
+    let a = context.R14;
+    let bad = context.Rax;
+    let slot = context.Rbx;
+    let rsi = context.Rsi;
+    if a & 0x7 != 0 || slot & 0x7 != 0 {
+        return None;
+    }
+    if !readable_range(a, 0xa0) || !readable_range(slot, 0x60) {
+        return None;
+    }
+    if context.Rdi != rsi.checked_add(8)? || !readable_range(rsi, 8) {
+        return None;
+    }
+    if read_qword(a.checked_add(0x90)?)? != bad {
+        return None;
+    }
+    if read_qword(a.checked_add(0x98)?)? != slot {
+        return None;
+    }
+    if read_qword(a.checked_add(0x88)?)? != read_qword(slot.checked_add(0x50)?)? {
+        return None;
+    }
+    let rsp = context.Rsp;
+    let base = base as u64;
+    if read_qword(rsp.checked_add(0x98)?)? != base.checked_add(FLUSH_RETURN_INNER as u64)? {
+        return None;
+    }
+    if read_qword(rsp.checked_add(0x148)?)? != base.checked_add(FLUSH_RETURN_JOB as u64)? {
+        return None;
+    }
+    if read_qword(rsp.checked_add(0x198)?)? != base.checked_add(FLUSH_RETURN_LOOP as u64)? {
+        return None;
+    }
+    Some((a, bad, slot))
+}
+
+/// The repaired flush-worker details, after the shape and candidate checks.
+struct FlushFix {
+    a: u64,
+    slot: u64,
+    bad: u64,
+    repair: Repair,
+}
+
+impl FlushFix {
+    /// Puts the twin back into the scene object's `+0x90` handle and into
+    /// `rax`; the caller then resumes the same instruction.
+    fn apply(&self, context: &mut CONTEXT) {
+        // SAFETY: `flush_fix` confirmed the slot at `a+0x90` is writable.
+        unsafe {
+            (self.a.wrapping_add(0x90) as *mut u64).write_unaligned(self.repair.twin);
+        }
+        context.Rax = self.repair.twin;
+    }
+}
+
+fn flush_fix_with(
+    context: &CONTEXT,
+    base: usize,
+    candidate: impl FnOnce(u64, usize) -> Option<Repair>,
+) -> Option<FlushFix> {
+    let (a, bad, slot) = flush_shape(context, base)?;
+    let repair = candidate(bad, FLUSH_TWIN_SPAN)?;
+    if read_qword(slot.checked_add(0x58)?)? != repair.twin {
+        return None;
+    }
+    if !writable_range(a.checked_add(0x90)?, 8) {
+        return None;
+    }
+    Some(FlushFix { a, slot, bad, repair })
+}
+
+fn flush_fix(context: &CONTEXT, base: usize) -> Option<FlushFix> {
+    flush_fix_with(context, base, repair_candidate)
+}
+
 /// What the handler does for a matching fault.
 static GUARD: AtomicPtr<usize> = AtomicPtr::new(null_mut());
 /// Repairs made since process start, capped at [`REPAIR_CAP`].
@@ -327,7 +448,7 @@ unsafe fn handle(info: *mut EXCEPTION_POINTERS) -> i32 {
     let base = unsafe { *guard };
     let rip = context.Rip as usize;
     let faulted = record.ExceptionInformation[1] as u64;
-    if rip != base + BOUNDS_SITE && rip != base + FEED_SITE {
+    if rip != base + BOUNDS_SITE && rip != base + FEED_SITE && rip != base + FLUSH_SITE {
         return EXCEPTION_CONTINUE_SEARCH;
     }
     if rip == base + BOUNDS_SITE {
@@ -422,6 +543,49 @@ unsafe fn handle(info: *mut EXCEPTION_POINTERS) -> i32 {
             }
         }
     }
+    if rip == base + FLUSH_SITE {
+        if let Some(fix) = flush_fix(context, base) {
+            let Some(want) = fix.bad.checked_add(0x411) else {
+                return EXCEPTION_CONTINUE_SEARCH;
+            };
+            if faulted != want {
+                return EXCEPTION_CONTINUE_SEARCH;
+            }
+            loop {
+                let done = REPAIRED.load(Ordering::Relaxed);
+                if done >= REPAIR_CAP {
+                    if !CAP_SAID.swap(true, Ordering::Relaxed) {
+                        larp_core::deferred_log::log(format_args!(
+                            "title bit35: repair cap of {REPAIR_CAP} reached at title+{:#x}, fault goes on",
+                            rip.wrapping_sub(base)
+                        ));
+                    }
+                    return EXCEPTION_CONTINUE_SEARCH;
+                }
+                if REPAIRED
+                    .compare_exchange_weak(done, done.saturating_add(1), Ordering::AcqRel, Ordering::Relaxed)
+                    .is_ok()
+                {
+                    fix.apply(context);
+                    let n = done.saturating_add(1);
+                    if n <= 8 || n.is_power_of_two() {
+                        larp_core::deferred_log::log(format_args!(
+                            "title bit35: repaired flush-worker handle pointer at title+{:#x} ({n}/{REPAIR_CAP}): tid={} site=flush bad={:#x} twin={:#x} bit35_was_{} a={:#x} slot={:#x}",
+                            rip.wrapping_sub(base),
+                            unsafe { GetCurrentThreadId() },
+                            fix.bad,
+                            fix.repair.twin,
+                            if fix.repair.bit35_was_clear { "clear" } else { "set" },
+                            fix.a,
+                            fix.slot
+                        ));
+                    }
+                    return EXCEPTION_CONTINUE_EXECUTION;
+                }
+            }
+        }
+        return EXCEPTION_CONTINUE_SEARCH;
+    }
     EXCEPTION_CONTINUE_SEARCH
 }
 
@@ -438,15 +602,21 @@ pub enum Install {
     RegistrationFailed,
 }
 
-/// The four byte checks, by name and offset in the image.
-const CHECKS: [(&str, usize, &[u8]); 4] = [
+/// The ten byte checks, by name and offset in the image.
+const CHECKS: [(&str, usize, &[u8]); 10] = [
     ("bounds prologue", BOUNDS_PROLOGUE, &BOUNDS_PROLOGUE_BYTES),
     ("bounds site", BOUNDS_SITE, &BOUNDS_SITE_BYTES),
     ("feed prologue", FEED_PROLOGUE, &FEED_PROLOGUE_BYTES),
     ("feed site", FEED_SITE, &FEED_SITE_BYTES),
+    ("flush prologue", FLUSH_PROLOGUE, &FLUSH_PROLOGUE_BYTES),
+    ("flush site", FLUSH_SITE, &FLUSH_SITE_BYTES),
+    ("flush load", FLUSH_LOAD, &FLUSH_LOAD_BYTES),
+    ("flush call", FLUSH_CALL, &FLUSH_CALL_BYTES),
+    ("flush dispatch", FLUSH_DISPATCH, &FLUSH_DISPATCH_BYTES),
+    ("flush thunk", FLUSH_THUNK, &FLUSH_THUNK_BYTES),
 ];
 
-/// The last offset the four checks reach, checked against the image size.
+/// The last offset the ten checks reach, checked against the image size.
 fn check_end(image_size: usize) -> Result<usize, SiteMismatch> {
     let mut end = 0;
     for &(site, at, bytes) in &CHECKS {
@@ -465,7 +635,7 @@ fn check_bytes(image: &[u8]) -> Result<(), SiteMismatch> {
     check_named_sites(image, &CHECKS)
 }
 
-/// Checks the mapped image at `base` for the four expected code places.
+/// Checks the mapped image at `base` for the ten expected code places.
 ///
 /// # Safety
 /// `base` is the base of a mapped image of `image_size` bytes.
@@ -483,7 +653,7 @@ unsafe fn check_mapped(base: usize, image_size: usize) -> Result<(), SiteMismatc
 /// # Safety
 /// The image is mapped at `base`, stays so, and no title thread runs yet.
 pub unsafe fn install(hash: &str, base: usize, image_size: usize) {
-    const WITHOUT: &str = "pointers that lost bit 35 keep ending the run at title+0x500dbee / +0x4dd4463";
+    const WITHOUT: &str = "pointers that lost bit 35 keep ending the run at title+0x500dbee / +0x4dd4463 / +0x229624";
     if larp_core::switch::asked(SWITCH) == Some(false) {
         tracing::info!("title bit35: the title's code stays as it is ({SWITCH}=0); {WITHOUT}");
         return;
@@ -508,7 +678,7 @@ pub unsafe fn install(hash: &str, base: usize, image_size: usize) {
         return;
     }
     // SAFETY: the handler reads only validated memory and changes the
-    // context only for its two sites.
+    // context only for its three sites.
     if unsafe { AddVectoredExceptionHandler(1, Some(on_fault)) }.is_null() {
         GUARD.store(null_mut(), Ordering::Release);
         // SAFETY: ours, and no longer stored.
@@ -517,9 +687,10 @@ pub unsafe fn install(hash: &str, base: usize, image_size: usize) {
         return;
     }
     tracing::info!(
-        "hook: title bit-35 pointer repair placed (title+{:#x}, title+{:#x})",
+        "hook: title bit-35 pointer repair placed (title+{:#x}, title+{:#x}, title+{:#x})",
         BOUNDS_SITE,
-        FEED_SITE
+        FEED_SITE,
+        FLUSH_SITE
     );
 }
 
@@ -570,13 +741,27 @@ mod tests {
         assert_eq!(CHECKS[1], ("bounds site", BOUNDS_SITE, BOUNDS_SITE_BYTES.as_slice()));
         assert_eq!(CHECKS[2], ("feed prologue", FEED_PROLOGUE, FEED_PROLOGUE_BYTES.as_slice()));
         assert_eq!(CHECKS[3], ("feed site", FEED_SITE, FEED_SITE_BYTES.as_slice()));
+        assert_eq!(CHECKS[4], ("flush prologue", FLUSH_PROLOGUE, FLUSH_PROLOGUE_BYTES.as_slice()));
+        assert_eq!(CHECKS[5], ("flush site", FLUSH_SITE, FLUSH_SITE_BYTES.as_slice()));
+        assert_eq!(CHECKS[6], ("flush load", FLUSH_LOAD, FLUSH_LOAD_BYTES.as_slice()));
+        assert_eq!(CHECKS[7], ("flush call", FLUSH_CALL, FLUSH_CALL_BYTES.as_slice()));
+        assert_eq!(CHECKS[8], ("flush dispatch", FLUSH_DISPATCH, FLUSH_DISPATCH_BYTES.as_slice()));
+        assert_eq!(CHECKS[9], ("flush thunk", FLUSH_THUNK, FLUSH_THUNK_BYTES.as_slice()));
+        assert_eq!(CHECKS.len(), 10);
+        assert_eq!(FLUSH_SITE_BYTES.as_slice(), &[0x80, 0xb8, 0x11, 0x04, 0x00, 0x00, 0x01, 0x41, 0x8a, 0x86, 0x71, 0x02, 0x00, 0x00, 0x75]);
         // The same byte tables, at relocated offsets in a small image.
-        let mut image = vec![0u8; 0x80];
-        let sites: [(&str, usize, &[u8]); 4] = [
+        let mut image = vec![0u8; 0x140];
+        let sites: [(&str, usize, &[u8]); 10] = [
             ("bounds prologue", 0x00, BOUNDS_PROLOGUE_BYTES.as_slice()),
             ("bounds site", 0x10, BOUNDS_SITE_BYTES.as_slice()),
             ("feed prologue", 0x28, FEED_PROLOGUE_BYTES.as_slice()),
             ("feed site", 0x40, FEED_SITE_BYTES.as_slice()),
+            ("flush prologue", 0x60, FLUSH_PROLOGUE_BYTES.as_slice()),
+            ("flush site", 0x80, FLUSH_SITE_BYTES.as_slice()),
+            ("flush load", 0xA0, FLUSH_LOAD_BYTES.as_slice()),
+            ("flush call", 0xC0, FLUSH_CALL_BYTES.as_slice()),
+            ("flush dispatch", 0xE0, FLUSH_DISPATCH_BYTES.as_slice()),
+            ("flush thunk", 0x100, FLUSH_THUNK_BYTES.as_slice()),
         ];
         for &(_, at, bytes) in &sites {
             image[at..at + bytes.len()].copy_from_slice(bytes);
@@ -710,5 +895,141 @@ mod tests {
         put_d(&mut entry4, 0xc, 0x3c);
         assert_eq!(feed_shape(&context, base), None);
         assert!(repair_candidate(context.R15, FEED_TWIN_SPAN).is_none());
+    }
+
+    /// The crash's slot pair: the first handle `0xe8f0f36d0` (intact) and
+    /// the bad second handle `0x68f065520` whose twin is `0xe8f065520`.
+    const FLUSH_FIRST: u64 = 0xE8F0_F36D0;
+    const FLUSH_BAD: u64 = 0x6_8F065520;
+
+    /// Crash-like flush frame: `a` is the scene object (0x6100-pool entry),
+    /// `slot` the 0x88-byte slot record, `this` the container at `rsi`.
+    fn flush_context(
+        stack: &mut [u8],
+        a: &mut [u8],
+        slot: &mut [u8],
+        this: &mut [u8],
+        base: usize,
+    ) -> CONTEXT {
+        let rsp = stack.as_mut_ptr() as u64;
+        let a_at = a.as_ptr() as u64;
+        let slot_at = slot.as_ptr() as u64;
+        let this_at = this.as_ptr() as u64;
+        let twin = FLUSH_BAD ^ BIT35;
+        put_q(stack, 0x98, (base + FLUSH_RETURN_INNER) as u64);
+        put_q(stack, 0x148, (base + FLUSH_RETURN_JOB) as u64);
+        put_q(stack, 0x198, (base + FLUSH_RETURN_LOOP) as u64);
+        put_q(a, 0x88, FLUSH_FIRST);
+        put_q(a, 0x90, FLUSH_BAD);
+        put_q(a, 0x98, slot_at);
+        put_q(slot, 0x50, FLUSH_FIRST);
+        put_q(slot, 0x58, twin);
+        // SAFETY: a zeroed CONTEXT is valid storage; only the fields read are set.
+        let mut context: CONTEXT = unsafe { std::mem::zeroed() };
+        context.R14 = a_at;
+        context.Rax = FLUSH_BAD;
+        context.Rbx = slot_at;
+        context.Rsi = this_at;
+        context.Rdi = this_at + 8;
+        context.Rsp = rsp;
+        context
+    }
+
+    #[test]
+    fn flush_shape_accepts_the_crash_frame_and_rejects_changes() {
+        let base = 0x7FFA_7C9F_0000usize;
+        let mut stack = vec![0u8; 0x1c0];
+        let mut a = vec![0u8; 0x140];
+        let mut slot = vec![0u8; 0x88];
+        let mut this = vec![0u8; 0x10];
+        let mut context = flush_context(&mut stack, &mut a, &mut slot, &mut this, base);
+        let a_at = a.as_ptr() as u64;
+        let slot_at = slot.as_ptr() as u64;
+        assert_eq!(flush_shape(&context, base), Some((a_at, FLUSH_BAD, slot_at)));
+
+        // Wrong rax (must equal the copied handle at [r14+0x90]).
+        let saved = context.Rax;
+        context.Rax = saved + 8;
+        assert_eq!(flush_shape(&context, base), None);
+        context.Rax = saved;
+
+        // Wrong/unaligned r14.
+        context.R14 = a_at + 1;
+        assert_eq!(flush_shape(&context, base), None);
+        context.R14 = a_at + 8;
+        assert_eq!(flush_shape(&context, base), None);
+        context.R14 = a_at;
+
+        // Wrong/unaligned rbx.
+        context.Rbx = slot_at + 1;
+        assert_eq!(flush_shape(&context, base), None);
+        context.Rbx = slot_at + 8;
+        assert_eq!(flush_shape(&context, base), None);
+        context.Rbx = slot_at;
+
+        // rdi must be rsi+8 and rsi readable.
+        context.Rdi = context.Rsi;
+        assert_eq!(flush_shape(&context, base), None);
+        context.Rdi = context.Rsi + 8;
+        context.Rsi = 0;
+        assert_eq!(flush_shape(&context, base), None);
+        context.Rsi = a_at; // any readable address is fine for the gate
+        context.Rdi = context.Rsi + 8;
+        assert_eq!(flush_shape(&context, base), Some((a_at, FLUSH_BAD, slot_at)));
+
+        // The first handle must still match the slot's mirror.
+        put_q(&mut a, 0x88, FLUSH_FIRST ^ 0x10);
+        assert_eq!(flush_shape(&context, base), None);
+        put_q(&mut a, 0x88, FLUSH_FIRST);
+
+        // Each of the three caller return addresses is required.
+        for at in [0x98usize, 0x148, 0x198] {
+            let saved = {
+                let mut b = [0u8; 8];
+                b.copy_from_slice(&stack[at..at + 8]);
+                u64::from_le_bytes(b)
+            };
+            put_q(&mut stack, at, saved + 1);
+            assert_eq!(flush_shape(&context, base), None, "stack slot {at:#x}");
+            put_q(&mut stack, at, 0);
+            assert_eq!(flush_shape(&context, base), None, "stack slot {at:#x} zero");
+            put_q(&mut stack, at, saved);
+        }
+        assert_eq!(flush_shape(&context, base), Some((a_at, FLUSH_BAD, slot_at)));
+
+        // A heap bad pointer is neither reserved-private nor has a readable twin.
+        assert_eq!(repair_candidate(FLUSH_BAD, FLUSH_TWIN_SPAN), None);
+        assert!(flush_fix(&context, base).is_none());
+    }
+
+    #[test]
+    fn flush_fix_needs_the_slot_twin_mirror_and_applies_to_the_copy() {
+        let base = 0x7FFA_7C9F_0000usize;
+        let mut stack = vec![0u8; 0x1c0];
+        let mut a = vec![0u8; 0x140];
+        let mut slot = vec![0u8; 0x88];
+        let mut this = vec![0u8; 0x10];
+        let mut context = flush_context(&mut stack, &mut a, &mut slot, &mut this, base);
+        let a_at = a.as_ptr() as u64;
+        let slot_at = slot.as_ptr() as u64;
+        let twin = FLUSH_BAD ^ BIT35;
+        let candidate = |_: u64, span: usize| {
+            assert_eq!(span, FLUSH_TWIN_SPAN);
+            Some(Repair { twin, bit35_was_clear: true })
+        };
+        let fix = flush_fix_with(&context, base, candidate).expect("mirror holds the twin");
+        // The slot's own handle must equal the candidate's twin.
+        put_q(&mut slot, 0x58, twin ^ 0x1000);
+        assert!(flush_fix_with(&context, base, candidate).is_none());
+        put_q(&mut slot, 0x58, twin);
+        // No candidate (e.g. bad not in the reserved arena, twin not committed) rejects.
+        assert!(flush_fix_with(&context, base, |_, _| None).is_none());
+        // Applying the fix writes the twin into the scene object's copy and rax.
+        fix.apply(&mut context);
+        assert_eq!(context.Rax, twin);
+        assert_eq!(read_qword(a_at + 0x90), Some(twin));
+        assert_eq!(read_qword(a_at + 0x88), Some(FLUSH_FIRST));
+        assert_eq!(read_qword(a_at + 0x98), Some(slot_at));
+        assert_eq!(read_qword(slot_at + 0x58), Some(twin));
     }
 }
