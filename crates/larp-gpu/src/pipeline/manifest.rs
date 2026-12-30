@@ -685,6 +685,8 @@ const RUNTIME_ONLY: &[&str] = &[
     "LARP_FIRST_MOVE",
     // Which corners a structure gets whose positions are still loading (`rt::zeros_while_loading`).
     "LARP_RT_LOADING_ZEROS",
+    // What stands in the structure traced where none is built (`rt::make_empty`).
+    "LARP_RT_EMPTY_HOLDS_ONE",
     // Which dispatches are left out while a structure they trace is not built (`rt::unbuilt`).
     "LARP_DROP_UNBUILT_RT",
     // Which thread asks the title for its frame reset, and when.
@@ -2352,6 +2354,7 @@ mod tests {
         }
         assert!(!affects_blobs(OsStr::new("LARP_RT_HIGH_FULL_REFLECTIONS")));
         assert!(!affects_blobs(OsStr::new("LARP_RT_LOADING_ZEROS")));
+        assert!(!affects_blobs(OsStr::new("LARP_RT_EMPTY_HOLDS_ONE")));
         assert!(!affects_blobs(OsStr::new("LARP_DROP_UNBUILT_RT")));
         assert_ne!(with(Some(("LARP_RESOLUTION", "3840x2160"))), base);
     }

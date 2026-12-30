@@ -201,6 +201,8 @@ struct Ready {
     /// and its cached GPU virtual address.
     empty: ID3D12Resource,
     empty_gpu: u64,
+    /// The bottom level in it ([`FAR_OFF`]), if it holds one.
+    _far_off: Option<ID3D12Resource>,
     /// The bottom level an instance names whose own is not there ([`make_stand_in`]), and its
     /// address (0 without one: such an instance names none).
     _stand_in: Option<ID3D12Resource>,
@@ -347,16 +349,25 @@ fn make_ready() -> Option<Ready> {
         CountsHeap::CpuShared => unreachable!(),
     };
     crate::host::name(&counts, || "host ray tracing counts".into());
-    let empty = make_empty(host, &device)?;
-    // SAFETY: live buffers owned by `Ready` for the process lifetime.
-    let empty_gpu = unsafe { empty.GetGPUVirtualAddress() };
-    let counts_gpu = unsafe { counts.GetGPUVirtualAddress() };
     let stand_in = make_stand_in(host, &device);
     if stand_in.is_none() {
         tracing::warn!("host ray tracing: no stand-in for structures that are not there");
     }
-    // SAFETY: as above.
+    // SAFETY: live buffers owned by `Ready` for the process lifetime.
     let stand_in_gpu = stand_in.as_ref().map_or(0, |s| unsafe { s.GetGPUVirtualAddress() });
+    let asked = larp_core::switch::asked("LARP_RT_EMPTY_HOLDS_ONE");
+    let far_off = empty_holds_one(asked, crate::host::is_amd_on_windows()).then(|| make_triangle(host, &device, &FAR_OFF)).flatten();
+    if let Some(far_off) = &far_off {
+        crate::host::name(far_off, || "host ray tracing: the empty top level's far triangle".into());
+        tracing::info!(
+            "host ray tracing: the empty structure holds one triangle thousands of kilometres away \
+             (LARP_RT_EMPTY_HOLDS_ONE=0 leaves it out)"
+        );
+    }
+    // SAFETY: as above.
+    let empty = make_empty(host, &device, far_off.as_ref().map(|f| unsafe { f.GetGPUVirtualAddress() }))?;
+    // SAFETY: as above.
+    let (empty_gpu, counts_gpu) = unsafe { (empty.GetGPUVirtualAddress(), counts.GetGPUVirtualAddress()) };
     Some(Ready {
         device,
         decoded: Mutex::new(Vec::new()),
@@ -364,6 +375,7 @@ fn make_ready() -> Option<Ready> {
         positions,
         empty,
         empty_gpu,
+        _far_off: far_off,
         _stand_in: stand_in,
         stand_in_gpu,
         counts,
@@ -737,7 +749,45 @@ const X_WITHOUT: usize = 8;
 const X_ARRAYS_MOVED: usize = 9;
 static POS: [AtomicU64; 10] = [const { AtomicU64::new(0) }; 10];
 
-/// The empty top level, built on a list of ours and run now.
+/// `LARP_RT_EMPTY_HOLDS_ONE`: whether [`make_empty`]'s top level holds [`FAR_OFF`], by itself on
+/// AMD cards under Windows.
+fn empty_holds_one(asked: Option<bool>, amd: bool) -> bool {
+    asked.unwrap_or(amd)
+}
+
+/// Where [`FAR_OFF`] stands, in the title's metres: thousands of kilometres off the map, and in
+/// no even direction from its middle.
+const OUT_OF_REACH: [f32; 3] = [11.0e6, -9.0e6, 7.0e6];
+
+/// How long the sides of [`FAR_OFF`] are. The numbers an `f32` can hold are at most a metre
+/// apart there, so its corners are three places, and a point between them is one too. Seen from
+/// the map it covers less than a part in 10^14 of the sky.
+const FAR_OFF_SIDE: f32 = 4.0;
+
+/// The corners of the one triangle of an empty top level ([`make_empty`]).
+const FAR_OFF: [f32; 9] = {
+    let [x, y, z] = OUT_OF_REACH;
+    [x, y, z, x + FAR_OFF_SIDE, y, z, x, y + FAR_OFF_SIDE, z]
+};
+
+/// An instance of the bottom level at `bottom`, where that has its triangles. Every ray's mask
+/// takes it: one that none takes may be left out of the structure.
+fn instance_of(bottom: u64) -> D3D12_RAYTRACING_INSTANCE_DESC {
+    D3D12_RAYTRACING_INSTANCE_DESC {
+        Transform: [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0],
+        _bitfield1: 0xff << 24,
+        _bitfield2: 0,
+        AccelerationStructure: bottom,
+    }
+}
+
+/// The empty top level, built on a list of ours and run now: what every query traces that finds
+/// no top level of the title's. It has no instance, or one of the bottom level at `holds`, whose
+/// one triangle ([`FAR_OFF`]) no ray of the world comes near.
+///
+/// The one is for AMD cards ([`empty_holds_one`]): Flamingo measured an RX 6600 that was lost
+/// (0x887A0005) in the first frame of the world with a top level that holds nothing, and not
+/// with one that holds a triangle whose corners are as far off as these, a metre apart.
 ///
 /// On an Intel card under Windows (`crate::host::is_intel`) it and its scratch are committed
 /// buffers of their own, not places in a heap of ours; a UAV barrier follows the build, the
@@ -746,16 +796,27 @@ static POS: [AtomicU64; 10] = [const { AtomicU64::new(0) }; 10];
 /// traces this one, from the first world frame on. From MaxiMaster3557's cnf-larp-arc-b580
 /// (`1474ba18`), one of the changes a B580 no longer hung with (#2246). Every other host
 /// makes and builds it as before.
-fn make_empty(host: &'static crate::host::Host, device: &ID3D12Device5) -> Option<ID3D12Resource> {
-    let inputs = D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS {
-        Type: D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL,
-        DescsLayout: D3D12_ELEMENTS_LAYOUT_ARRAY,
-        ..Default::default()
-    };
-    let list = host.new_list().ok()?;
-    let structure = build_ours(host, device, list, &inputs)?;
+fn make_empty(host: &'static crate::host::Host, device: &ID3D12Device5, holds: Option<u64>) -> Option<ID3D12Resource> {
+    let structure = make_top(host, device, holds.map(instance_of))?;
     crate::host::name(&structure, || "host ray tracing: the empty top level".into());
     Some(structure)
+}
+
+/// A top level of `instance` alone, or of none.
+fn make_top(
+    host: &'static crate::host::Host,
+    device: &ID3D12Device5,
+    instance: Option<D3D12_RAYTRACING_INSTANCE_DESC>,
+) -> Option<ID3D12Resource> {
+    let list = host.new_list().ok()?;
+    let mut instances = 0;
+    if let Some(instance) = instance {
+        let (at, data) = list.scratch(size_of_val(&instance) as u64)?;
+        // SAFETY: that much upload memory, the list's until it is reset, on 256 bytes.
+        unsafe { data.cast::<D3D12_RAYTRACING_INSTANCE_DESC>().write(instance) };
+        instances = at;
+    }
+    build_ours(host, device, list, &host_inputs(true, 0, u32::from(instance.is_some()), &[], instances))
 }
 
 /// How wide [`make_stand_in`]'s triangle is, in the title's metres.
@@ -772,19 +833,25 @@ const STAND_IN: [f32; 9] = [0.0, 0.0, 0.0, STAND_IN_WIDTH, 0.0, 0.0, 0.0, STAND_
 ///
 /// Its build has run when this returns: either queue may build a top level that names it.
 fn make_stand_in(host: &'static crate::host::Host, device: &ID3D12Device5) -> Option<ID3D12Resource> {
-    let list = host.new_list().ok()?;
-    let (at, data) = list.scratch(size_of_val(&STAND_IN) as u64)?;
-    // SAFETY: that much upload memory, the list's until it is reset.
-    unsafe { std::ptr::copy_nonoverlapping(STAND_IN.as_ptr().cast::<u8>(), data, size_of_val(&STAND_IN)) };
-    let triangle = [stand_in_triangle(at)];
-    let inputs = host_inputs(false, FAST_TRACE, 0, &triangle, 0);
-    let structure = build_ours(host, device, list, &inputs)?;
-    crate::host::settle_for_fence();
+    let structure = make_triangle(host, device, &STAND_IN)?;
     crate::host::name(&structure, || "host ray tracing: the stand-in for a missing structure".into());
     Some(structure)
 }
 
-/// The triangle whose corners ([`STAND_IN`]) lie at `at`.
+/// A bottom level of the one triangle with these `corners`. Its build has run when this returns.
+fn make_triangle(host: &'static crate::host::Host, device: &ID3D12Device5, corners: &[f32; 9]) -> Option<ID3D12Resource> {
+    let list = host.new_list().ok()?;
+    let (at, data) = list.scratch(size_of_val(corners) as u64)?;
+    // SAFETY: that much upload memory, the list's until it is reset.
+    unsafe { std::ptr::copy_nonoverlapping(corners.as_ptr().cast::<u8>(), data, size_of_val(corners)) };
+    let triangle = [stand_in_triangle(at)];
+    let inputs = host_inputs(false, FAST_TRACE, 0, &triangle, 0);
+    let structure = build_ours(host, device, list, &inputs)?;
+    crate::host::settle_for_fence();
+    Some(structure)
+}
+
+/// The triangle whose corners ([`STAND_IN`], [`FAR_OFF`]) lie at `at`.
 fn stand_in_triangle(at: u64) -> D3D12_RAYTRACING_GEOMETRY_DESC {
     D3D12_RAYTRACING_GEOMETRY_DESC {
         Type: D3D12_RAYTRACING_GEOMETRY_TYPE_TRIANGLES,
@@ -2226,6 +2293,10 @@ fn say_left_out() {
 fn tells_left_out(n: u64, told: u64, last: u64, frame: u64) -> bool {
     n != 0 && n >= told.saturating_mul(2) && n != told && last != frame
 }
+
+#[cfg(test)]
+#[path = "rt/empty_tests.rs"]
+mod empty_tests;
 
 #[cfg(test)]
 #[path = "rt/unbuilt_tests.rs"]
