@@ -267,6 +267,10 @@ const RUNTIME_ONLY: &[&str] = &[
     "LARP_PIPELINE_GRACE_MS",
     "LARP_PIPELINE_HOT_HISTORY",
     "LARP_PIPELINE_HOLD_PRIORITY",
+    "LARP_PIPELINE_HOLD_RESERVE",
+    // Whether an entry waits for room in the title's ring of recording jobs
+    // (`apps/larp` `subrender::room`).
+    "LARP_PHASE_RING_WAIT",
     "LARP_PIPELINE_BLOBS_MEMORY_MB",
     // Host-only pipeline compile scheduling and post-warmup DXIL memory
     // release: neither alters shader translations or PSO descriptions, so A/B
@@ -2632,6 +2636,7 @@ mod tests {
         assert!(RUNTIME_ONLY.contains(&"LARP_CAPTURE_FRAMES"));
         assert!(RUNTIME_ONLY.contains(&"LARP_CAPTURE_FULL"));
         assert!(!affects_blobs(OsStr::new("LARP_COMPUTE_RUN")));
+        assert!(!affects_blobs(OsStr::new("LARP_PHASE_RING_WAIT")));
         assert!(!affects_blobs(OsStr::new("LARP_INDIRECT_MISSING_GUARD")));
         assert!(!affects_blobs(OsStr::new("LARP_MVFG_SCALED_DEPTH_TRIM")));
         assert!(affects_blobs(OsStr::new("LARP_MVFG_SCALED_DEPTH_TRIM_EXTRA")));
