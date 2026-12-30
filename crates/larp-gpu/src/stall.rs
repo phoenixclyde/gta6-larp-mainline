@@ -338,7 +338,7 @@ fn parse_stall_s(value: Option<&str>) -> u64 {
 
 #[cfg(test)]
 mod tests {
-    use super::{Doing, Removal, at_text, card_wait_names, number_of, parse_stall_s, stack_reason};
+    use super::{Doing, Removal, at_text, card_wait_names, number_of, parse_stall_s, stack_reason, still_s};
 
     #[test]
     fn every_doing_round_trips_through_its_number() {
@@ -407,6 +407,14 @@ mod tests {
     }
 
     #[test]
+    fn time_in_which_the_player_holds_the_window_is_no_stall() {
+        assert_eq!(still_s(25, 90_000, 0), 25, "never held");
+        assert_eq!(still_s(25, 90_000, 89_500), 0, "held now");
+        assert_eq!(still_s(60, 90_000, 69_000), 21, "let go 21 s ago, and still no frame");
+        assert_eq!(still_s(5, 90_000, 20_000), 5, "held long before the last frame");
+    }
+
+    #[test]
     fn parse_stall_s_reads_a_padded_number_and_defaults_to_20() {
         assert_eq!(parse_stall_s(None), 20);
         assert_eq!(parse_stall_s(Some("30")), 30);
@@ -427,6 +435,28 @@ mod tests {
         assert_eq!(stack_reason(3), None);
         assert_eq!(stack_reason(0), None);
     }
+}
+
+/// When the player last held the title's window ([`title_window_held`]), by
+/// [`now_ms`]; 0 for never.
+static HELD: AtomicU64 = AtomicU64::new(0);
+
+/// The player holds the title's window by its title bar, its border or its menu:
+/// Windows then runs a loop of its own on the window's thread, and the title
+/// begins no frame until the player lets go. That is no freeze, neither for the
+/// title's 30-second watchdog nor for the stall reports. To be called about once
+/// a second from that loop, so that a thread which really hangs in it is not
+/// covered.
+pub fn title_window_held() {
+    crate::drivercache::beat();
+    HELD.store(now_ms().max(1), Relaxed);
+}
+
+/// How long the title stands still by itself, of `s` seconds without a frame:
+/// only the time since the player let go of the window counts (`held` as
+/// [`HELD`] has it, at `now`).
+fn still_s(s: u64, now: u64, held: u64) -> u64 {
+    if held == 0 { s } else { s.min(now.saturating_sub(held) / 1000) }
 }
 
 /// Starts the thread that watches for stalls, once.
@@ -464,6 +494,7 @@ pub(crate) fn start() {
                         ));
                     }
                 }
+                let s = still_s(s, now_ms(), HELD.load(Relaxed));
                 if (said == 0 && s >= after_s()) || (said == 1 && s >= 3 * after_s()) {
                     said += 1;
                     let waits = crate::pager::streaming_wait().map_or_else(String::new, |w| format!("; {w}"));
