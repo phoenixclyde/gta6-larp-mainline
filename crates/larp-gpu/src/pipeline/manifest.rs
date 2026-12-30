@@ -698,6 +698,8 @@ const RUNTIME_ONLY: &[&str] = &[
     // back with nothing recorded (`host`). An A/B of any of them keeps the
     // warm manifest.
     "LARP_DESCRIPTOR_STRIPES",
+    // How far a written buffer view reaches; no pipeline's description names it.
+    "LARP_WRITTEN_VIEW_SLACK",
     // Record-read synchronization only; no change to the bound descriptor.
     "LARP_DESCRIPTOR_RECORD_WAKE",
     "LARP_COPY_MEMO",

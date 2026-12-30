@@ -4500,8 +4500,8 @@ fn buffer_format_support(format: DXGI_FORMAT) -> D3D12_FORMAT_SUPPORT1 {
 /// `width` bytes: the console lets a view reach past its buffer's end, the
 /// host refuses one (and the slot was left null: every read of it zero). A
 /// view with no element inside keeps its count (and is refused).
-/// Bytes a typed buffer view reaches past the last element the title gave
-/// it, within its host copy ([`elements_inside`] still bounds it there; owned
+/// Bytes a typed buffer view that is read reaches past the last element the
+/// title gave it, within its host copy ([`elements_inside`] still bounds it there; owned
 /// copies are whole 64 KiB). The console does not stop a typed access at the
 /// view's last element: `CS_GenerateRayCoords` (022eb4531da1421b) appends
 /// 80 x 46 ray-tile blocks to a two-class list of 80 x 45 entries a class, and
@@ -4510,6 +4510,9 @@ fn buffer_format_support(format: DXGI_FORMAT) -> D3D12_FORMAT_SUPPORT1 {
 /// land past the view. Dropped on the host (and read back as zeros), their
 /// blocks were never rebuilt and kept the fog and clouds of two frames before:
 /// squares in the sky while the camera turns.
+///
+/// A view that is written ends with its last element
+/// ([`written_views_reach`]).
 const VIEW_SLACK: u64 = 4096;
 
 /// `count` elements of `element` bytes, and [`VIEW_SLACK`] bytes more.
@@ -4518,6 +4521,22 @@ fn with_slack(count: u32, element: u64) -> u32 {
         return count;
     }
     count.saturating_add(u32::try_from(VIEW_SLACK / element).unwrap_or(0))
+}
+
+/// Whether typed buffer views that shaders write get [`VIEW_SLACK`] too
+/// (`LARP_WRITTEN_VIEW_SLACK`, off). `CS_ResetTilesMask` (a7eeed0646be1ab7)
+/// clears three buffers with one dispatch as long as the longest and counts
+/// on the card to drop what lies past the end of the others. With the slack
+/// it clears what the title keeps behind them: 120 to 3,016 bytes on, by the
+/// layout, lie the boxes of the lamps or the settings of the light grid.
+/// Lamp light is then missing in squares, or all shade is black.
+///
+/// `CS_GenerateRayCoords` writes nothing past its list here: its translation
+/// drops the tiles outside the picture before they take a place in it
+/// (`larp_shader`'s `by_hash::CODE`).
+fn written_views_reach() -> bool {
+    static REACH: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *REACH.get_or_init(|| larp_core::switch::on("LARP_WRITTEN_VIEW_SLACK"))
 }
 
 /// Advances a buffer view by a byte offset without allowing its element index to wrap.
@@ -5174,12 +5193,15 @@ fn buffer_srv_on(
 /// written by shaders (upload memory).
 /// shortcut: what shaders write stays in the host copy; title memory (and
 /// so the CPU, and copies run on the CPU) does not see it.
+/// `reaches`: a typed view gets [`VIEW_SLACK`] ([`written_views_reach`]);
+/// a raw or structured one always ends where the title says.
 fn buffer_uav(
     shadow: &Shadow,
     address: u64,
     len: u64,
     mut desc: D3D12_UNORDERED_ACCESS_VIEW_DESC,
     at: D3D12_CPU_DESCRIPTOR_HANDLE,
+    reaches: bool,
 ) -> Result<(Kept, u32), BufferFailure> {
     use buffer_null as w;
     let flags = shadow.host_shape().1;
@@ -5242,7 +5264,7 @@ fn buffer_uav(
     buffer.CounterOffsetInBytes = 0;
     let width = shadow.host_shape().0;
     let unit = if window.is_some() { 4 } else { element };
-    if window.is_none() {
+    if untyped == 0 && reaches {
         buffer.NumElements = with_slack(buffer.NumElements, unit);
     }
     buffer.NumElements = elements_inside(buffer.FirstElement, buffer.NumElements, unit, width);
@@ -5769,7 +5791,7 @@ fn make_with(
             return None;
         };
         let made = if unordered {
-            buffer_uav(&shadow, address, len, uav_desc(words), at)
+            buffer_uav(&shadow, address, len, uav_desc(words), at, written_views_reach())
         } else {
             buffer_srv(&shadow, address, len, srv_desc(words), at)
         };
@@ -7061,6 +7083,156 @@ mod tests {
             list.release();
             crate::shadow::unregister(1, base);
         });
+    }
+
+    /// A clear that is longer than the buffer it writes stops at the end the title gave the
+    /// view, and what the title keeps close behind the buffer stays: the three distances known
+    /// from the title's layouts. The control is the view with [`VIEW_SLACK`], which loses it.
+    /// A view that is read still shows those bytes.
+    #[test]
+    fn nothing_is_written_behind_the_end_of_a_view() {
+        use windows::Win32::Graphics::Direct3D::Fxc::D3DCompile;
+        const COUNT: usize = 11960;
+        const BEFORE: u32 = 0x5000_0000;
+        let Some(host) = host() else {
+            eprintln!("skipped: no host GPU here");
+            return;
+        };
+        let (start, bytes) = (0x7_0000_0000u64, 1usize << 16);
+        let copy = crate::shadow::Shadow::test_owned_uav_buffer(host, start, bytes as u64).expect("a card buffer");
+        let heap = HostHeap::new(false, 5).expect("a host view heap");
+        // R32_UINT, a buffer, from element 0 on; for a view that is read, all four channels as they are.
+        let written = uav_desc(&[42, 1, 0, 0, COUNT as u32, 0, 0, 0, 0, 0]);
+        let mut read = D3D12_SHADER_RESOURCE_VIEW_DESC {
+            Format: DXGI_FORMAT_R32_UINT,
+            ViewDimension: D3D12_SRV_DIMENSION_BUFFER,
+            Shader4ComponentMapping: D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
+            ..Default::default()
+        };
+        read.Anonymous.Buffer = D3D12_BUFFER_SRV { NumElements: COUNT as u32, ..Default::default() };
+        let len = COUNT as u64 * 4;
+        buffer_srv(&copy, start, len, read, heap.cpu(0)).unwrap_or_else(|_| panic!("the view that is read"));
+        for (slot, reaches) in [(1, false), (2, true)] {
+            buffer_uav(&copy, start, len, written, heap.cpu(slot), reaches).unwrap_or_else(|_| panic!("a view that is written"));
+        }
+        // The same bytes as a raw view and as a structured one of 16 bytes an element.
+        let (raw, structured) = ([39, 1, 0, 0, COUNT as u32, 0, 0, 0, 1, 0], [0, 1, 0, 0, COUNT as u32 / 4, 16, 0, 0, 0, 0]);
+        for (slot, words) in [(3, raw), (4, structured)] {
+            buffer_uav(&copy, start, len, uav_desc(&words), heap.cpu(slot), true).unwrap_or_else(|_| panic!("an untyped view"));
+        }
+        // Off 4 bytes, or of a length that is no whole number of them: no view the card takes, so none that reaches.
+        for (from, words) in [
+            (start + 2, raw),
+            (start + 2, structured),
+            (start, [0, 1, 0, 0, 3, 6, 0, 0, 0, 0]),
+            (start, [0, 1, 1, 0, 4, 6, 0, 0, 0, 0]),
+        ] {
+            let made = buffer_uav(&copy, from, len, uav_desc(&words), heap.cpu(4), true);
+            assert!(matches!(made, Err(BufferFailure::Refused)), "{words:?} at {from:#x}");
+        }
+        let range = |kind, first, count, register| D3D12_DESCRIPTOR_RANGE {
+            RangeType: kind,
+            NumDescriptors: count,
+            BaseShaderRegister: register,
+            OffsetInDescriptorsFromTableStart: first,
+            ..Default::default()
+        };
+        let ranges = [
+            range(D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 0, 1, 0),
+            range(D3D12_DESCRIPTOR_RANGE_TYPE_UAV, 1, 2, 0),
+            range(D3D12_DESCRIPTOR_RANGE_TYPE_UAV, 3, 2, 4),
+        ];
+        let root = crate::host::root_signature_from_params(&host.device, &[
+            D3D12_ROOT_PARAMETER {
+                ParameterType: D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE,
+                Anonymous: D3D12_ROOT_PARAMETER_0 {
+                    DescriptorTable: D3D12_ROOT_DESCRIPTOR_TABLE { NumDescriptorRanges: ranges.len() as u32, pDescriptorRanges: ranges.as_ptr() },
+                },
+                ShaderVisibility: D3D12_SHADER_VISIBILITY_ALL,
+            },
+            crate::host::root_param_descriptor(D3D12_ROOT_PARAMETER_TYPE_UAV, 2),
+            crate::host::root_param_descriptor(D3D12_ROOT_PARAMETER_TYPE_UAV, 3),
+        ])
+        .expect("a root signature");
+        let shader = b"Buffer<uint> shown : register(t0); RWBuffer<uint> ends : register(u0); RWBuffer<uint> reaches : register(u1);
+            RWByteAddressBuffer all : register(u2); RWByteAddressBuffer dst : register(u3);
+            RWByteAddressBuffer raw : register(u4); RWByteAddressBuffer structured : register(u5);
+            [numthreads(64, 1, 1)] void fill(uint i : SV_DispatchThreadID) { all.Store(i * 4, 0x50000000 | i); }
+            [numthreads(64, 1, 1)] void clear(uint i : SV_DispatchThreadID) { ends[i] = 0; }
+            [numthreads(64, 1, 1)] void clear_far(uint i : SV_DispatchThreadID) { reaches[i] = 0; }
+            [numthreads(64, 1, 1)] void clear_raw(uint i : SV_DispatchThreadID) { raw.Store(i * 4, 0); }
+            [numthreads(64, 1, 1)] void clear_structured(uint i : SV_DispatchThreadID) { structured.Store(i * 4, 0); }
+            [numthreads(64, 1, 1)] void look(uint i : SV_DispatchThreadID) { dst.Store(i * 4, shown[i]); }";
+        let pipeline = |entry: &std::ffi::CStr| {
+            // SAFETY: the source and the names live through the call, the code through the creation.
+            unsafe {
+                let mut code = None;
+                D3DCompile(shader.as_ptr().cast(), shader.len(), windows::core::s!("ends"), None, None,
+                    windows::core::PCSTR(entry.as_ptr().cast()), windows::core::s!("cs_5_1"), 0, 0, &mut code, None).expect("the shader");
+                let code = code.expect("the shader");
+                host.device.CreateComputePipelineState::<ID3D12PipelineState>(&D3D12_COMPUTE_PIPELINE_STATE_DESC {
+                    pRootSignature: std::mem::transmute_copy(&root),
+                    CS: D3D12_SHADER_BYTECODE { pShaderBytecode: code.GetBufferPointer(), BytecodeLength: code.GetBufferSize() },
+                    ..Default::default()
+                }).expect("a pipeline")
+            }
+        };
+        let words = bytes / 4;
+        // What the buffer holds after `clear`, and what the view that is read shows of it.
+        let after = |clear: &std::ffi::CStr| {
+            let steps = [pipeline(c"fill"), pipeline(clear), pipeline(c"look")];
+            let out = host.uav_buffer(crate::hostmem::Pool::FedHeap, bytes as u64).expect("a buffer to write");
+            let mut held = [vec![0xffff_ffffu32; words], vec![0xffff_ffffu32; words]];
+            let list = host.new_list().expect("a list");
+            // SAFETY: the views, the signature and the shaders match; every dispatch writes inside
+            // the two buffers; everything lives until the read back, which `execute` waits for.
+            unsafe {
+                list.list.SetComputeRootSignature(&root);
+                list.list.SetDescriptorHeaps(&[Some(heap.heap.clone())]);
+                list.list.SetComputeRootDescriptorTable(0, heap.heap.GetGPUDescriptorHandleForHeapStart());
+                list.list.SetComputeRootUnorderedAccessView(1, copy.buffer.GetGPUVirtualAddress());
+                list.list.SetComputeRootUnorderedAccessView(2, out.GetGPUVirtualAddress());
+                for (i, step) in steps.iter().enumerate() {
+                    if i == 2 {
+                        list.list.ResourceBarrier(&[crate::host::transition(&copy.buffer, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE)]);
+                    }
+                    list.list.SetPipelineState(step);
+                    list.list.Dispatch((words / 64) as u32, 1, 1);
+                    list.list.ResourceBarrier(&[D3D12_RESOURCE_BARRIER { Type: D3D12_RESOURCE_BARRIER_TYPE_UAV, ..Default::default() }]);
+                }
+                list.list.ResourceBarrier(&[crate::host::transition(&out, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE)]);
+                for (from, to) in [&copy.buffer, &out].into_iter().zip(&mut held) {
+                    let back = host.read_back_buffer(crate::hostmem::Pool::FedHeap, bytes as u64).expect("a buffer to read back");
+                    list.list.CopyBufferRegion(&back, 0, from, 0, bytes as u64);
+                    list.defer_read_back(back, to.as_mut_ptr().cast(), [bytes, 1, bytes]);
+                }
+                list.list.ResourceBarrier(&[crate::host::transition(&copy.buffer, D3D12_RESOURCE_STATE_COPY_SOURCE | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS)]);
+                list.close();
+                host.execute(&[&list]);
+            }
+            list.release();
+            held
+        };
+        let [held, shown] = after(c"clear");
+        assert!(held[..COUNT].iter().all(|&word| word == 0), "the title's own elements are cleared");
+        for behind in [120usize, 1568, 3016] {
+            let at = COUNT + behind / 4;
+            assert_eq!(held[at], BEFORE | at as u32, "{behind} bytes behind the end");
+        }
+        let lost = held[COUNT..].iter().enumerate().find(|&(i, &word)| word != BEFORE | (COUNT + i) as u32);
+        assert_eq!(lost, None, "nothing behind the end is written");
+        let reach = COUNT + VIEW_SLACK as usize / 4;
+        assert_eq!(shown[COUNT..reach], held[COUNT..reach], "the view that is read shows the bytes behind its end");
+        assert!(shown[reach..].iter().all(|&word| word == 0), "and none farther on");
+        for clear in [c"clear_raw", c"clear_structured"] {
+            let [held, _] = after(clear);
+            assert!(held[..COUNT].iter().all(|&word| word == 0), "{clear:?} clears the title's own bytes");
+            assert_eq!(held[COUNT], BEFORE | COUNT as u32, "{clear:?} ends with them");
+            assert!(held[COUNT..].iter().all(|&word| word != 0), "{clear:?} ends with them");
+        }
+        let [held, _] = after(c"clear_far");
+        assert!(held[..reach].iter().all(|&word| word == 0), "the control: with the slack all of it is lost");
+        assert_eq!(held[reach], BEFORE | reach as u32);
     }
 
     #[test]
