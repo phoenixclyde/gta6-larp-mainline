@@ -9266,7 +9266,7 @@ impl State {
                 "dispatch: more than 65,535 groups in a dimension, past D3D12's limit, cut to 65,535"
             );
         }
-        // (Nothing on a host that is no Intel adapter's; two programs' dispatches on one.)
+        // (One program's dispatch, and one more on an Intel adapter's host.)
         for stage in &p.stages {
             crate::barriers::exposure_wait(list, &stage.shader.hash);
         }

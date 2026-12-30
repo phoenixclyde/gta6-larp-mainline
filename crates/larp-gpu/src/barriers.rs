@@ -3659,18 +3659,17 @@ pub(crate) const EXPOSURE_WAIT: Global = Global {
     access: [ACCESS_UNORDERED_ACCESS, ACCESS_UNORDERED_ACCESS],
 };
 
-/// `LARP_EXPOSURE_WAIT` as asked: `1` on, `0` off, unset by the host ([`exposure_waits`]).
+/// `LARP_EXPOSURE_WAIT` as asked: `1` on, `0` off, unset: [`EXPOSURE_WAIT`] on every host
+/// ([`exposure_waits`]), [`EXPOSURE_FLUSH`] by the host ([`exposure_flushes`]).
 fn exposure_wait_asked() -> Option<bool> {
     static ASKED: std::sync::OnceLock<Option<bool>> = std::sync::OnceLock::new();
     *ASKED.get_or_init(|| larp_core::switch::word("LARP_EXPOSURE_WAIT", &["0", "1"]).map(|w| w == "1"))
 }
 
 /// Whether a dispatch of the compute program `hash` gets [`EXPOSURE_WAIT`] ahead of it:
-/// [`EXPOSURE_SUMS`] only, on an Intel adapter (`intel`: `crate::host::is_intel_vendor`,
-/// under Windows and under Wine alike) unless `LARP_EXPOSURE_WAIT` (`asked`) says
-/// otherwise. On any other host with the variable unset: never.
-fn exposure_waits(asked: Option<bool>, intel: bool, hash: &str) -> bool {
-    asked.unwrap_or(intel) && hash.eq_ignore_ascii_case(EXPOSURE_SUMS)
+/// [`EXPOSURE_SUMS`] only, on every card unless `LARP_EXPOSURE_WAIT` (`asked`) is `0`.
+fn exposure_waits(asked: Option<bool>, hash: &str) -> bool {
+    asked.unwrap_or(true) && hash.eq_ignore_ascii_case(EXPOSURE_SUMS)
 }
 
 /// The title's compute program that meters the exposure from the histograms' sums.
@@ -3718,7 +3717,8 @@ fn exposure_flush(list: &HostList, hash: &str) {
 ///
 /// The title dispatches [`EXPOSURE_CLEARS`] and then [`EXPOSURE_SUMS`] on the same two
 /// histogram buffers with no barrier and no pipeline sync between them, so the layer
-/// records none either, and on an Intel Arc card the two can run side by side: the
+/// records none either. Nothing else orders the two on any card, so bins may be added to
+/// before they are cleared. On an Intel Arc card they do run side by side: the
 /// exposure runs away and everything but the HUD turns white, usually from a scene cut on
 /// (#1156; B580 on ANV under vkd3d-proton, and reported alike under Windows). emil-011
 /// found the pair by bisecting a barrier over 781 compute programs in a replayed capture:
@@ -3729,7 +3729,7 @@ fn exposure_flush(list: &HostList, hash: &str) {
 /// About one barrier a frame. Why the console needs none there is not known.
 pub(crate) fn exposure_wait(list: &HostList, hash: &str) {
     exposure_flush(list, hash);
-    if !exposure_waits(exposure_wait_asked(), crate::host::is_intel_vendor(), hash) {
+    if !exposure_waits(exposure_wait_asked(), hash) {
         return;
     }
     list.noted_barrier();
@@ -8844,22 +8844,17 @@ mod tests {
         assert!(include_str!("host.rs").contains("self.compute_run.store(0, Ordering::Relaxed);"));
     }
 
-    /// The wait is ahead of the one program, on an Intel adapter, unless asked otherwise.
+    /// The wait is ahead of the one program, unless asked otherwise.
     #[test]
-    fn exposure_wait_is_for_one_program_on_intel_adapters() {
-        // Unset: by the adapter's vendor.
-        assert!(exposure_waits(None, true, EXPOSURE_SUMS));
-        assert!(exposure_waits(None, true, "214CAE4F6E1EF745"));
-        assert!(!exposure_waits(None, false, EXPOSURE_SUMS));
-        // Asked: whatever the adapter.
-        assert!(exposure_waits(Some(true), false, EXPOSURE_SUMS));
-        assert!(!exposure_waits(Some(false), true, EXPOSURE_SUMS));
+    fn exposure_wait_is_for_one_program() {
+        assert!(exposure_waits(None, EXPOSURE_SUMS));
+        assert!(exposure_waits(None, "214CAE4F6E1EF745"));
+        assert!(exposure_waits(Some(true), EXPOSURE_SUMS));
+        assert!(!exposure_waits(Some(false), EXPOSURE_SUMS));
         // No other program, however asked: the one before it, the tonemap, none.
         for hash in [EXPOSURE_CLEARS, "6318f669e4f17d65", "", "214cae4f6e1ef74", "214cae4f6e1ef7450"] {
             for asked in [None, Some(true), Some(false)] {
-                for intel in [false, true] {
-                    assert!(!exposure_waits(asked, intel, hash), "{hash:?} {asked:?} intel={intel}");
-                }
+                assert!(!exposure_waits(asked, hash), "{hash:?} {asked:?}");
             }
         }
     }
