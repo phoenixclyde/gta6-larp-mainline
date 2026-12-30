@@ -29,6 +29,9 @@ fn host_gpu_failed(what: &str, code: u32) -> ! {
     use windows_sys::Win32::System::Threading::{GetCurrentProcess, TerminateProcess};
     super::gameinput::shutdown_on_crash();
     larp_loader::log_crash(&format!("larp: host GPU failure: {what}"));
+    // The save being written needs no graphics card.
+    super::xgamesave::finish_before_the_end();
+    const DXGI_ERROR_DEVICE_REMOVED: u32 = 0x887A_0005;
     // SAFETY: ends our own process.
     unsafe { TerminateProcess(GetCurrentProcess(), code) };
     unreachable!("the process has ended")

@@ -32,6 +32,7 @@ mod ordered_submit_tests;
 use std::ffi::{CString, c_char, c_void};
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
@@ -105,12 +106,88 @@ pub fn drain_pending_commits() {
     }
 }
 
+/// Set once the process is about to be ended with the title's threads running
+/// ([`finish_before_the_end`]): from then on no save begins ([`saves_lock`]).
+static ENDING: AtomicBool = AtomicBool::new(false);
+
+/// Before the process is ended with the title's threads running (a lost graphics card): the
+/// save another thread is writing now is finished first, with those already taken in to be
+/// written later, and from here on no new one begins. A save takes effect with its last step,
+/// so one cut off leaves the save before it: the minutes since that one were lost. At most
+/// 2 s for all of it: the thread may wait for something that never comes.
+pub fn finish_before_the_end() {
+    if !finish_by(Instant::now() + Duration::from_secs(2)) {
+        tracing::warn!("game save: a save was still being written after 2 s; the one before it stays");
+    }
+}
+
+/// [`finish_before_the_end`] with one end for both waits. Whether every save begun was finished.
+fn finish_by(end: Instant) -> bool {
+    let begin = || ENDING.store(true, Ordering::SeqCst);
+    let drained = if *ASYNC_COMMITS {
+        // One moment for both: nobody who sees that the end began is still taken into the line.
+        SAVE_FIFO.close(begin);
+        SAVE_FIFO.seal_and_drain(end.saturating_duration_since(Instant::now())).is_ok()
+    } else {
+        begin();
+        true
+    };
+    match last_turn(&SAVES, end) {
+        // Kept to the end of the process.
+        Some(saves) => std::mem::forget(saves),
+        None => return false,
+    }
+    drained
+}
+
+/// The lock of `saves` once nobody holds it, or nothing if somebody still does at `end`.
+fn last_turn(saves: &Mutex<()>, end: Instant) -> Option<MutexGuard<'_, ()>> {
+    loop {
+        match saves.try_lock() {
+            Ok(held) => return Some(held),
+            Err(std::sync::TryLockError::Poisoned(held)) => return Some(held.into_inner()),
+            Err(std::sync::TryLockError::WouldBlock) if Instant::now() >= end => return None,
+            Err(std::sync::TryLockError::WouldBlock) => std::thread::sleep(Duration::from_millis(5)),
+        }
+    }
+}
+
+/// Threads that came for a save after the end began.
+#[cfg(test)]
+static LATE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// A thread that wants to begin a save when the process is being ended: it ends with it.
+fn wait_for_the_end() -> ! {
+    #[cfg(test)]
+    LATE.fetch_add(1, Ordering::SeqCst);
+    loop {
+        std::thread::park();
+    }
+}
+
 struct SaveGuard {
     // Drop in field order: finish the transaction before admitting the next turn.
     _disk: MutexGuard<'static, ()>,
     _turn: Option<fifo::Turn<'static>>,
 }
+/// The lock for one operation on the saves, in its turn. Does not come back once the process is
+/// being ended: whoever holds the lock then is waited for, whoever comes later begins nothing.
 fn saves_lock() -> SaveGuard {
+    let ending = || ENDING.load(Ordering::SeqCst);
+    // Without a turn in the line: those before it were taken in and are waited for.
+    if ending() {
+        wait_for_the_end();
+    }
+    let saves = admitted_lock();
+    // It may have begun during the wait.
+    if ending() {
+        drop(saves);
+        wait_for_the_end();
+    }
+    saves
+}
+/// [`saves_lock`] for a save the FIFO has counted ([`fifo::Fifo::admit`]): the end waits for it.
+fn admitted_lock() -> SaveGuard {
     let turn = (*ASYNC_COMMITS).then(|| SAVE_FIFO.observer());
     if let Some(t) = &turn {
         t.wait();
@@ -1014,6 +1091,12 @@ impl<D: AsRef<[u8]>> Update<D> {
     /// Applies the update as one new version of the container.
     fn submit(&self) -> HRESULT {
         let _saves = saves_lock();
+        self.submit_locked()
+    }
+
+    /// [`Update::submit`] of one the FIFO has counted.
+    fn submit_admitted(&self) -> HRESULT {
+        let _saves = admitted_lock();
         self.submit_locked()
     }
 
@@ -2241,10 +2324,11 @@ extern "system" fn submit_async(
             // as without the switch. The fallback was counted atomically with
             // the admission decision, before it could wait for its turn.
             // After a drain too: the title's suspend/exit code may still run.
-            let hr = data.submit();
+            let hr = data.submit_admitted();
             drop(inline);
             return xasync::finished(block, id, hr);
         }
+        fifo::Admission::Closed => wait_for_the_end(),
     };
     let reserved = ReservedSave {
         snapshot: Arc::clone(data),
@@ -2254,7 +2338,7 @@ extern "system" fn submit_async(
         let active = reserved.activate().map_err(|reserved| {
             // Shutdown sealed the FIFO after reservation. Keep it charged until
             // this transaction returns, but release it before completion callbacks.
-            let hr = reserved.snapshot.submit();
+            let hr = reserved.snapshot.submit_admitted();
             drop(reserved);
             hr
         })?;
