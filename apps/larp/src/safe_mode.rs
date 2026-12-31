@@ -1057,6 +1057,11 @@ pub fn plan(safe: bool, strict: bool, cache_dir: &Path, given: Given) -> Plan {
             why: "restore ordinary empty heap retirement while recovering",
         },
         Override {
+            var: "LARP_GEOMETRY_EMPTY_TRIM",
+            value: "0".to_owned(),
+            why: "restore ordinary committed geometry retirement while recovering",
+        },
+        Override {
             var: "LARP_STABILISE_LAZY_HISTORY",
             value: "0".to_owned(),
             why: "experimental stabiliser history allocation off",
@@ -1475,12 +1480,15 @@ mod tests {
     fn safe_mode_forces_local_spare_pressure_trim_off() {
         let normal = plan(false, false, &cache(), Given::default());
         assert_eq!(value(&normal, "LARP_LOCAL_SPARE_PRESSURE_TRIM"), None);
+        assert_eq!(value(&normal, "LARP_GEOMETRY_EMPTY_TRIM"), None);
         for (safe, strict) in [(true, false), (true, true), (false, true)] {
             let mode = plan(safe, strict, &cache(), Given::default());
             assert_eq!(value(&mode, "LARP_LOCAL_SPARE_PRESSURE_TRIM"), Some("0"));
+            assert_eq!(value(&mode, "LARP_GEOMETRY_EMPTY_TRIM"), Some("0"));
         }
         let marker = plan(true, false, &cache(), Given::default()).from_previous_crash(false);
         assert_eq!(value(&marker, "LARP_LOCAL_SPARE_PRESSURE_TRIM"), Some("0"));
+        assert_eq!(value(&marker, "LARP_GEOMETRY_EMPTY_TRIM"), Some("0"));
     }
 
     #[test]
@@ -1708,6 +1716,7 @@ mod tests {
             "LARP_STABILISE_LAZY_HISTORY=0",
             "LARP_ADAPTIVE_CARD_HEAPS=0",
             "LARP_LOCAL_SPARE_PRESSURE_TRIM=0",
+            "LARP_GEOMETRY_EMPTY_TRIM=0",
             "LARP_FRAME_GENERATION=off",
             "LARP_MVFG_HISTORY_MEMBER_REUSE=0",
             "LARP_FG_PICTURE_REUSE=0",

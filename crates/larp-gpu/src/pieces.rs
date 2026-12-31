@@ -131,6 +131,45 @@ const TAIL: u64 = 1 << 20;
 /// making is an allocation of [`LARGE`] bytes, so one emptied at the end of
 /// a scene is there for the next.
 const EMPTY_MS: u64 = 30_000;
+const EARLY_EMPTY_MS: u64 = 5_000;
+
+/// One early committed buffer per pressure episode. Require thirty seconds
+/// of observed calm to re-arm; a missing or skipped look breaks the interval.
+#[derive(Default)]
+struct WholeTrim {
+    spent: bool,
+    calm_since: Option<(u64, u64)>,
+}
+
+impl WholeTrim {
+    fn allow(&mut self, now: u64, pressure: Option<bool>) -> bool {
+        match pressure {
+            Some(true) => {
+                self.calm_since = None;
+                !self.spent
+            }
+            Some(false) => {
+                let (since, last) = self.calm_since.get_or_insert((now, now));
+                // Host sweeps are at least 1 s apart. A gap of 2 s can
+                // hide a failed STATE try-lock (or a whole skipped sweep).
+                // Never infer calm through that gap.
+                if now.checked_sub(*last).is_none_or(|gap| gap >= 2_000) {
+                    *since = now;
+                }
+                *last = now;
+                if now.saturating_sub(*since) >= EMPTY_MS {
+                    self.spent = false;
+                }
+                false
+            }
+            None => {
+                self.calm_since = None;
+                false
+            }
+        }
+    }
+}
+
 /// A piece's alignment and unit.
 const UNIT: u64 = 256;
 /// The units of a large buffer pieces may take.
@@ -478,6 +517,7 @@ unsafe impl Send for SettledDrop {}
 struct State {
     /// By first slot.
     buffers: BTreeMap<u32, Buffer>,
+    whole_trim: WholeTrim,
     /// Slots taken, by any buffer.
     taken: Vec<bool>,
     /// By address.
@@ -512,6 +552,7 @@ impl Default for State {
     fn default() -> Self {
         Self {
             buffers: BTreeMap::new(),
+            whole_trim: WholeTrim::default(),
             taken: Vec::new(),
             pieces: BTreeMap::new(),
             by_system: crate::host::FastMap::default(),
@@ -738,17 +779,38 @@ impl State {
     /// look at least [`EMPTY_MS`] before `now` on, out of the table. The space
     /// of a released piece is free only once nothing can read it
     /// ([`State::settle`]), so nothing reads such a buffer. (A reserved one
-    /// has no memory where no piece lies.)
-    fn take_empty(&mut self, now: u64) -> Vec<Buffer> {
+    /// has no memory where no piece lies.) The pressure path uses the same
+    /// settled-free test, with a shorter idle age for at most one buffer.
+    fn take_empty(&mut self, now: u64, pressure: Option<bool>) -> (Vec<Buffer>, bool) {
+        let early_allowed = self.whole_trim.allow(now, pressure);
         let mut idle = Vec::new();
+        let mut early = None;
         for (&slot, b) in &mut self.buffers {
             let empty = b.sparse.is_none() && b.free.as_ref().is_some_and(|free| free.get(&0) == Some(&UNITS));
             b.empty_since = empty.then(|| b.empty_since.unwrap_or(now));
-            if b.empty_since.is_some_and(|since| now.saturating_sub(since) >= EMPTY_MS) {
-                idle.push(slot);
+            if let Some(since) = b.empty_since {
+                let age = now.saturating_sub(since);
+                if age >= EMPTY_MS {
+                    idle.push(slot);
+                } else if early_allowed && age >= EARLY_EMPTY_MS {
+                    let candidate = (since, slot);
+                    if early.is_none_or(|old| candidate < old) {
+                        early = Some(candidate);
+                    }
+                }
             }
         }
-        idle.into_iter().filter_map(|slot| self.take_out(slot)).collect()
+        let mut went_early = false;
+        if idle.is_empty() {
+            if let Some((_, slot)) = early {
+                idle.push(slot);
+                went_early = true;
+            }
+        }
+        let gone: Vec<_> = idle.into_iter().filter_map(|slot| self.take_out(slot)).collect();
+        went_early &= !gone.is_empty();
+        self.whole_trim.spent |= went_early;
+        (gone, went_early)
     }
 
     /// `copy` waits for the next submission. Its bytes are in `bytes` already
@@ -1356,13 +1418,28 @@ pub(crate) fn reap_empty_whole<T: Send + 'static>(buffers: Vec<T>) {
     crate::host::reap_now(bytes, buffers);
 }
 
+fn whole_trim_in(value: Option<&std::ffi::OsStr>) -> bool {
+    larp_core::switch::asked_in("LARP_GEOMETRY_EMPTY_TRIM", value).unwrap_or(false)
+}
+
+fn whole_trim_pressure(figures: Option<crate::cardmem::Figures>) -> Option<bool> {
+    let f = figures?;
+    (f.budget != 0 && f.budget < crate::cardmem::SMALL_CARD).then(|| f.over_target())
+}
+
 /// Drops idle spare upload arenas past `IDLE_MS`, and large buffers no piece
 /// has lain in for [`EMPTY_MS`], outside `STATE`.
 pub(crate) fn trim_uploads(finished: u64, now: u64) {
-    let (released, stats, empty) = match STATE.try_lock() {
+    static ON: OnceLock<bool> = OnceLock::new();
+    let pressure = if *ON.get_or_init(|| whole_trim_in(std::env::var_os("LARP_GEOMETRY_EMPTY_TRIM").as_deref())) {
+        whole_trim_pressure(crate::cardmem::last_figures())
+    } else {
+        None
+    };
+    let (released, stats, (empty, went_early)) = match STATE.try_lock() {
         Ok(mut g) => {
             let Some(s) = g.as_mut() else { return };
-            (s.uploads.trim(finished, now), s.uploads.stats(), s.take_empty(now))
+            (s.uploads.trim(finished, now), s.uploads.stats(), s.take_empty(now, pressure))
         }
         Err(_) => return,
     };
@@ -1371,7 +1448,7 @@ pub(crate) fn trim_uploads(finished: u64, now: u64) {
             "pieces: {} large buffer(s) of streamed geometry, {} MB, had no piece for {} s: given back",
             empty.len(),
             empty.len() as u64 * (LARGE >> 20),
-            EMPTY_MS / 1000,
+            (if went_early { EARLY_EMPTY_MS } else { EMPTY_MS }) / 1000,
         );
         reap_empty_whole(empty.into_iter().map(SettledDrop::Buffer).collect());
     }
@@ -2958,7 +3035,7 @@ mod held_tests {
                 let mut g = state();
                 let s = g.as_mut().unwrap();
                 let settled = s.settle();
-                let gone = s.take_empty(now);
+                let (gone, _) = s.take_empty(now, None);
                 drop(g);
                 drop(settled);
                 gone.len()
@@ -2980,6 +3057,221 @@ mod held_tests {
             let s = g.as_ref().unwrap();
             assert!(s.buffers.is_empty() && !s.taken[0], "its slot is free for the next one");
         });
+    }
+
+    #[test]
+    fn early_whole_trim_requires_explicit_switch_and_known_small_pressure() {
+        let enabled = |value: Option<&str>| whole_trim_in(value.map(std::ffi::OsStr::new));
+        assert!(!enabled(None));
+        assert!(!enabled(Some("0")));
+        assert!(enabled(Some("1")));
+        let budget = 4 << 30;
+        let mut f = crate::cardmem::Figures { budget, system: budget, used: 0 };
+        assert_eq!(whole_trim_pressure(None), None);
+        assert_eq!(whole_trim_pressure(Some(f)), Some(false));
+        f.used = f.target();
+        assert_eq!(whole_trim_pressure(Some(f)), Some(false));
+        f.used += 1;
+        assert_eq!(whole_trim_pressure(Some(f)), Some(true));
+        f.budget = crate::cardmem::SMALL_CARD;
+        assert_eq!(whole_trim_pressure(Some(f)), None);
+        f.budget = 0;
+        assert_eq!(whole_trim_pressure(Some(f)), None);
+    }
+
+    #[test]
+    fn early_whole_trim_requires_continuous_observed_calm() {
+        let mut policy = WholeTrim { spent: true, ..Default::default() };
+        assert!(!policy.allow(0, Some(false)));
+        assert!(!policy.allow(EMPTY_MS, Some(false)));
+        assert!(!policy.allow(EMPTY_MS + 1_000, Some(true)), "a long skipped interval does not re-arm");
+        let start = EMPTY_MS + 2_000;
+        for elapsed in (0..=EMPTY_MS - 1_000).step_by(1_000) {
+            assert!(!policy.allow(start + elapsed, Some(false)));
+        }
+        assert!(!policy.allow(start + EMPTY_MS, None));
+        assert!(!policy.allow(start + EMPTY_MS + 1_000, Some(true)), "unknown breaks calm");
+        let start = start + EMPTY_MS + 2_000;
+        assert!(!policy.allow(start, Some(false)));
+        for elapsed in (2_000..=EMPTY_MS).step_by(1_000) {
+            assert!(!policy.allow(start + elapsed, Some(false)));
+        }
+        assert!(!policy.allow(start + EMPTY_MS + 1_000, Some(true)), "one missed sweep breaks calm");
+        let start = start + EMPTY_MS + 2_000;
+        for elapsed in (0..=EMPTY_MS).step_by(1_000) {
+            assert!(!policy.allow(start + elapsed, Some(false)));
+        }
+        assert!(policy.allow(start + EMPTY_MS + 1_000, Some(true)));
+    }
+
+    #[test]
+    fn early_pressure_whole_buffer_waits_for_settlement_and_reuse() {
+        alone("early_pressure_whole_buffer_waits_for_settlement_and_reuse", "0", || {
+            let _range = table();
+            let look = |now, pressure| {
+                let mut g = state();
+                let s = g.as_mut().unwrap();
+                let settled = s.settle();
+                let (gone, early) = s.take_empty(now, pressure);
+                drop(g);
+                drop(settled);
+                (gone.len(), early)
+            };
+            let (first, _) = place();
+            test_mark_submission_started(1);
+            unmade(first);
+            assert_eq!(look(0, Some(true)), (0, false));
+            assert_eq!(look(EMPTY_MS, Some(true)), (0, false));
+            test_finish_submission(1);
+            assert_eq!(look(2 * EMPTY_MS, Some(true)), (0, false));
+            // Reuse restarts the idle age before the early threshold.
+            unmade(place().0);
+            let empty = 2 * EMPTY_MS + EARLY_EMPTY_MS;
+            assert_eq!(look(empty, Some(true)), (0, false));
+            assert_eq!(look(empty + EARLY_EMPTY_MS - 1, Some(true)), (0, false));
+            assert_eq!(look(empty + EARLY_EMPTY_MS, Some(true)), (1, true));
+
+            let refill = || {
+                let mut g = state();
+                let s = g.as_mut().unwrap();
+                s.taken[0] = true;
+                let free = Some(BTreeMap::from([(0, UNITS)]));
+                assert!(s.buffers.insert(0, Buffer { resource: counted_resource().0, slots: 1, bytes: LARGE, free, sparse: None, empty_since: None }).is_none());
+            };
+            refill();
+            unmade(place().0);
+            let again = empty + 2 * EARLY_EMPTY_MS;
+            assert_eq!(look(again, Some(true)), (0, false));
+            assert_eq!(look(again + EARLY_EMPTY_MS, Some(true)), (0, false));
+            assert_eq!(look(again + EMPTY_MS, Some(true)), (1, false));
+            assert_eq!(look(again + EMPTY_MS + 1, Some(false)), (0, false));
+            for elapsed in (1_000..=EMPTY_MS).step_by(1_000) {
+                assert_eq!(look(again + EMPTY_MS + 1 + elapsed, Some(false)), (0, false));
+            }
+
+            refill();
+            unmade(place().0);
+            let armed = again + 2 * EMPTY_MS + 2;
+            assert_eq!(look(armed, Some(true)), (0, false));
+            assert_eq!(look(armed + EARLY_EMPTY_MS, Some(true)), (1, true));
+        });
+    }
+
+    /// One actual whole committed geometry buffer, no title or GPU dispatch:
+    /// settling uses controlled submission stamps; real allocation tags and
+    /// DXGI usage samples are distinct from that lifetime assertion.
+    #[test]
+    #[ignore = "requires a discrete D3D12 adapter and at least 1 GiB local headroom"]
+    fn pressure_whole_geometry_refunds_committed_buffer_on_hardware() {
+        use crate::hostmem::{Place, Pool};
+        use std::time::{Duration, Instant};
+
+        const TEST: &str = "pieces::held_tests::pressure_whole_geometry_refunds_committed_buffer_on_hardware";
+        if !in_test_child(TEST) {
+            return;
+        }
+        let Some(host) = crate::host::host() else {
+            eprintln!("whole-geometry INCONCLUSIVE: no host GPU here");
+            return;
+        };
+        let Some([local, _]) = host.video_memory_groups() else {
+            eprintln!("whole-geometry INCONCLUSIVE: no DXGI samples");
+            return;
+        };
+        if host.uma_classification() != Some(false) || host.adapter_memory() < 4 * LARGE
+            || local[0].saturating_sub(local[1]) < 4 * LARGE
+        {
+            eprintln!("whole-geometry INCONCLUSIVE: no known discrete adapter or insufficient headroom");
+            return;
+        }
+        // SAFETY: ordinary query on the live D3D12 device.
+        let luid = unsafe { host.device.GetAdapterLuid() };
+        eprintln!(
+            "whole-geometry adapter={:08x}:{:08x} dedicated={} allocation_limit={LARGE}",
+            luid.HighPart as u32, luid.LowPart, host.adapter_memory()
+        );
+        let tags = || crate::hostmem::now().pools[Pool::Geometry as usize];
+        let before = tags();
+        let mut allocated = before;
+        allocated[Place::Card as usize] += LARGE;
+        let sample = |stage: &str, expected| {
+            for i in 0..5 {
+                let current = tags();
+                assert_eq!(current, expected, "{stage}: geometry tags");
+                eprintln!("whole-geometry stage={stage} sample={i} tags={current:?} dxgi={:?}", host.video_memory_groups());
+                std::thread::sleep(Duration::from_millis(100));
+            }
+        };
+        sample("baseline", before);
+        if crate::host::submissions() != (0, 0) || !host.video_memory_groups().is_some_and(|[own, _]| own[0].saturating_sub(own[1]) >= 4 * LARGE) {
+            eprintln!("whole-geometry INCONCLUSIVE: preflight changed after baseline");
+            return;
+        }
+
+        let _range = PieceRange::new();
+        open(ADDRESS as usize, LARGE as usize);
+        let mut s = State::default();
+        // Force just the committed branch of new_buffer, rather than asking
+        // the adapter for sparse tiles. The installed free-list is the same
+        // full-size large-buffer representation as the production fallback.
+        let Some(slot) = s.new_buffer(1, LARGE, false) else {
+            eprintln!("whole-geometry INCONCLUSIVE: committed allocation refused");
+            return;
+        };
+        assert_eq!(slot, 0);
+        let b = s.buffers.get_mut(&slot).unwrap();
+        assert!(b.sparse.is_none());
+        assert_eq!(b.bytes, LARGE);
+        // SAFETY: both queries are on the just-created, live device/resource.
+        let desc = unsafe { b.resource.GetDesc() };
+        let bytes = unsafe { host.device.GetResourceAllocationInfo(0, &[desc]) }.SizeInBytes;
+        assert_eq!(bytes, LARGE);
+        eprintln!("whole-geometry committed_allocation={bytes}");
+        b.free = Some(BTreeMap::from([(0, UNITS)]));
+        assert!(state().replace(s).is_none());
+        sample("allocated", allocated);
+
+        let look = |now, pressure| {
+            let mut g = state();
+            let s = g.as_mut().unwrap();
+            let settled = s.settle();
+            let (gone, early) = s.take_empty(now, pressure);
+            let count = gone.len();
+            drop(g);
+            drop(settled);
+            crate::perf_flags::with_opt_release_held_override(true, || {
+                reap_empty_whole(gone.into_iter().map(SettledDrop::Buffer).collect());
+            });
+            (count, early)
+        };
+        let (first, _) = place();
+        assert_eq!(look(0, Some(true)), (0, false));
+        test_mark_submission_started(1);
+        unmade(first);
+        assert_eq!(look(EMPTY_MS, Some(true)), (0, false));
+        sample("pending_submission", allocated);
+
+        test_finish_submission(1);
+        let since = 2 * EMPTY_MS;
+        assert_eq!(look(since, Some(true)), (0, false));
+        assert_eq!(look(since + EARLY_EMPTY_MS - 1, Some(true)), (0, false));
+        assert_eq!(look(since + EARLY_EMPTY_MS, Some(false)), (0, false));
+        sample("settled_calm", allocated);
+        assert_eq!(look(since + EARLY_EMPTY_MS, Some(true)), (1, true));
+
+        {
+            let g = state();
+            let s = g.as_ref().unwrap();
+            assert!(s.buffers.is_empty() && !s.taken[0]);
+        }
+        // The real reaper may drop inline or asynchronously. A failure to
+        // refund the exact tagged bytes is not a successful receipt.
+        let began = Instant::now();
+        while tags() != before && began.elapsed() < Duration::from_secs(3) {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        sample("refunded", before);
+        eprintln!("whole-geometry TAG_REFUND_OK; DXGI observations are not individual residency proof");
     }
 
     #[test]

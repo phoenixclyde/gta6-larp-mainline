@@ -489,6 +489,7 @@ const RUNTIME_ONLY: &[&str] = &[
     "LARP_COMPACT_CARD_HEAPS",
     // How much memory stands behind streamed geometry and for how long (`pieces`, `sparse`).
     "LARP_GEOMETRY_STEP_KB",
+    "LARP_GEOMETRY_EMPTY_TRIM",
     "LARP_SPARSE_IDLE_FULL_CARD",
     // Sparse backing granularity for the RT positions pool (not its logical size).
     "LARP_RT_POSITIONS_STEP_KB",
@@ -2654,6 +2655,8 @@ mod tests {
         assert!(!affects_blobs(OsStr::new("LARP_ADAPTIVE_CARD_HEAPS")));
         assert!(RUNTIME_ONLY.contains(&"LARP_LOCAL_SPARE_PRESSURE_TRIM"));
         assert!(!affects_blobs(OsStr::new("LARP_LOCAL_SPARE_PRESSURE_TRIM")));
+        assert!(RUNTIME_ONLY.contains(&"LARP_GEOMETRY_EMPTY_TRIM"));
+        assert!(!affects_blobs(OsStr::new("LARP_GEOMETRY_EMPTY_TRIM")));
         // Storage switch stays part of conservative warm-manifest identity.
         assert!(affects_blobs(OsStr::new("LARP_PIPELINE_PACKS")));
         assert!(RUNTIME_ONLY.contains(&"LARP_FRAME_WAITABLE_TIMER"));
