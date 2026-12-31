@@ -976,7 +976,7 @@ fn place_pool(base: usize, parts: usize) {
 /// of it, before a host copy of any member is made; a placement after one
 /// that shares does too.
 #[test]
-#[ignore = "requires a discrete NVIDIA card with a budget of 10 GiB to under 16 GiB on Windows; run in isolation without LARP_ALIAS_SHARE"]
+#[ignore = "requires a discrete NVIDIA or an AMD card with a budget of 10 GiB to under 16 GiB on Windows; run in isolation without LARP_ALIAS_SHARE"]
 fn a_placement_of_the_pool_shares_by_its_need_on_hardware() {
     if host().is_none() {
         eprintln!("skipped: no D3D12 host with enhanced barriers here");
@@ -991,7 +991,7 @@ fn a_placement_of_the_pool_shares_by_its_need_on_hardware() {
     // never shares by its need.
     if !crate::cardmem::may_share_by_need() || !(10 << 30..16 << 30).contains(&budget) {
         eprintln!(
-            "skipped: needs a discrete NVIDIA card with a budget of 10 GiB to under 16 GiB on Windows, \
+            "skipped: needs a discrete NVIDIA or an AMD card with a budget of 10 GiB to under 16 GiB on Windows, \
              without LARP_ALIAS_SHARE (budget here: {} MB)",
             budget >> 20
         );

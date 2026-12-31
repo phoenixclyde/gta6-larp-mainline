@@ -1974,6 +1974,9 @@ fn by_card() -> Option<&'static str> {
                     if by_budget {
                         rule.push_str(&format!("; shares above {SHARE_OVER}% of the card budget"));
                     }
+                    if may_share_for_room() {
+                        rule.push_str("; shares where the pool finds no room under the card's target");
+                    }
                     if by_commit {
                         rule.push_str(&format!(
                             "; shares below {} GiB of live commit headroom or above {SHARE_COMMIT_OVER}% of that headroom",
@@ -1999,17 +2002,40 @@ fn share_asked() -> Option<bool> {
 
 /// Whether [`share_pool`] may still become true by what a placement of the
 /// pool needs ([`share_pool_of`]): only there is a placement's need worked
-/// out before its members get memory of their own. A discrete NVIDIA card's
-/// on Windows' own driver: no other was measured sharing above
-/// [`share_under`]. Not before there are figures to go by.
+/// out before its members get memory of their own. A discrete NVIDIA or an
+/// AMD card's on Windows' own driver: no other shares above [`share_under`].
+/// Not before there are figures to go by.
 pub(crate) fn may_share_by_need() -> bool {
     // Asked for every member placed while the pool does not share; the
     // card is the same one for the run.
-    static NVIDIA: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    static CARD: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     share_asked().is_none()
         && figures().is_some()
         && !crate::host::on_wine()
-        && crate::host::host().is_some_and(|h| *NVIDIA.get_or_init(|| h.is_discrete_nvidia()))
+        && crate::host::host().is_some_and(|h| *CARD.get_or_init(|| h.is_discrete_nvidia() || h.is_amd()))
+}
+
+/// Whether [`share_pool`] may still become true because the card has no room
+/// left for a placement whose members each have memory of their own
+/// ([`shares_for_room`]): an NVIDIA or AMD card on Windows, where sharing is
+/// in use on the cards under [`SHARE_UNDER`]. (A card with the system's
+/// memory shares anyway, [`share_decision`].)
+pub(crate) fn may_share_for_room() -> bool {
+    static CARD: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    share_asked().is_none()
+        && !crate::host::on_wine()
+        && crate::host::host().is_some_and(|h| *CARD.get_or_init(|| h.is_discrete_nvidia() || h.is_amd()))
+}
+
+/// Why a pool shares whose members come to `own` bytes with memory of their
+/// own each, on a card with `headroom` bytes free under its target now
+/// ([`headroom`]; `None`: not known): it would put the card over the target.
+/// The title places its pool at the start, when little is on the card, and
+/// again whenever the size it renders at changes, when the card may be near
+/// full: what goes over the target then is moved to the PC's memory by the
+/// system, and the title waits for it.
+fn shares_for_room(may: bool, headroom: Option<u64>, own: u64) -> Option<&'static str> {
+    (may && headroom.is_some_and(|free| own > free)).then_some("the card has no room left for memory of their own each")
 }
 
 /// Whether [`share_pool`] may still become true at pool layout time based on
@@ -2022,15 +2048,17 @@ pub(crate) fn may_share_by_commit() -> bool {
 /// Whether the members of a placement of the pool share memory, whose host
 /// copies come to `own` bytes with memory of their own each: the reason, if
 /// they do. Asked once for a placement, before any host copy of it is made.
-/// Once one shares, every later one does. `budget`: the card's
-/// ([`figures`]), as the caller read it for the line it logs, so the line
-/// and the decision go by one figure.
-pub(crate) fn share_pool_of(own: u64, budget: Option<u64>) -> Option<&'static str> {
+/// Once one shares, every later one does. `figures`: the card's
+/// ([`figures`]), as the caller read them for the line it logs, so the line
+/// and the decision go by one look.
+pub(crate) fn share_pool_of(own: u64, figures: Option<Figures>) -> Option<&'static str> {
     share_pool_why().or_else(|| {
+        let budget = figures.map(|f| f.budget);
         let by_need = may_share_by_need();
         let by_commit = may_share_by_commit();
         let commit_headroom = by_commit.then(live_commit_headroom).flatten();
-        let why = shares_by_need(by_need, budget, own, by_commit, commit_headroom)?;
+        let why = shares_by_need(by_need, budget, own, by_commit, commit_headroom)
+            .or_else(|| shares_for_room(may_share_for_room(), headroom_of(figures), own))?;
         Some(*BY_NEED.get_or_init(|| {
             if let Some(headroom) = commit_headroom
                 && shares_by_need(false, None, own, by_commit, Some(headroom)).is_some()
@@ -2060,7 +2088,7 @@ static BY_NEED: std::sync::OnceLock<&'static str> = std::sync::OnceLock::new();
 ///   ([`may_share_by_commit`]); shares at any card budget when live commit
 ///   headroom (`limit - used`, excluding growable page files) is under
 ///   [`SHARE_COMMIT_UNDER`] or `own` exceeds [`SHARE_COMMIT_OVER`]% of live headroom.
-/// - `by_need`: a discrete NVIDIA card on Windows ([`may_share_by_need`]),
+/// - `by_need`: a discrete NVIDIA or an AMD card on Windows ([`may_share_by_need`]),
 ///   checked only under [`SHARE_BY_NEED_UNDER`].
 fn shares_by_need(
     by_need: bool,
@@ -3446,9 +3474,32 @@ mod tests {
         assert!(shares_by_need(true, Some(mb(16383)), mb(5855), false, None).is_some());
         assert!(shares_by_need(true, Some(mb(16384)), mb(5855), false, None).is_none());
         assert!(shares_by_need(true, Some(mb(16384)), u64::MAX, false, None).is_none());
+        // 12 and 16 GB AMD cards, by the figures of players' logs.
+        assert!(shares_by_need(true, Some(mb(11347)), mb(2717), false, None).is_some());
+        assert!(shares_by_need(true, Some(mb(11347)), mb(1790), false, None).is_none());
+        assert!(shares_by_need(true, Some(mb(15419)), mb(2717), false, None).is_none());
         // Another vendor's card, or Wine: card-budget rule alone does not trigger.
         assert!(shares_by_need(false, Some(mb(11323)), mb(5500), false, None).is_none());
         assert!(shares_by_need(false, Some(mb(15500)), mb(15000), false, None).is_none());
+    }
+
+    /// A pool placed while the card is near full shares, whatever part of the
+    /// budget it comes to; one placed on an empty card does not.
+    #[test]
+    fn a_pool_shares_where_separate_targets_would_put_the_card_over_its_target() {
+        let left = |budget, used| headroom_of(Some(local_sample(budget, used).local));
+        // 16 GB cards as in players' logs: 2717 MiB of a budget of 15419.
+        let own = 2717 * MB;
+        assert_eq!(shares_for_room(true, left(15419 * MB, 1976 * MB), own), None);
+        let target = target(15419 * MB);
+        assert_eq!(shares_for_room(true, left(15419 * MB, target - own), own), None, "it fits exactly");
+        assert!(shares_for_room(true, left(15419 * MB, target - own + 1), own).is_some());
+        assert!(shares_for_room(true, left(15419 * MB, 16 * GB), own).is_some(), "over the target already");
+        // No figures are no sign of a full card.
+        assert_eq!(shares_for_room(true, None, own), None);
+        assert_eq!(shares_for_room(true, left(0, GB), own), None);
+        // Another vendor's card, Wine, or LARP_ALIAS_SHARE set.
+        assert_eq!(shares_for_room(false, Some(0), own), None);
     }
 
     #[test]

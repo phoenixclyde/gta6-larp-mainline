@@ -1424,6 +1424,7 @@ fn place(address: usize, desc: &D3D12_RESOURCE_DESC) -> Option<(ID3D12Heap, u64)
     let range = crate::regions::pool_range_of(address)?;
     if !crate::cardmem::share_pool()
         && !crate::cardmem::may_share_by_need()
+        && !crate::cardmem::may_share_for_room()
         && !crate::cardmem::may_share_by_commit()
     {
         return None;
@@ -1766,7 +1767,8 @@ fn lay_out(
     let own: u64 = ones.iter().map(|o| o.size).sum();
     // The figure [`crate::cardmem::share_pool_of`] goes by, for every run:
     // read once, so the line states the budget the decision was made on.
-    let budget = crate::cardmem::figures().map(|f| f.budget);
+    let figures = crate::cardmem::figures();
+    let budget = figures.map(|f| f.budget);
     let said = format!(
         "alias pool: {} members, {} MiB with separate allocations ({}% of the card's budget of {} MiB)",
         ones.len(),
@@ -1774,8 +1776,8 @@ fn lay_out(
         (u128::from(own) * 100).checked_div(u128::from(budget.unwrap_or(0))).unwrap_or(0),
         budget.unwrap_or(0) >> 20,
     );
-    let Some(why) = crate::cardmem::share_pool_of(own, budget) else {
-        tracing::info!("{said}: not shared, neither card budget nor live commit headroom triggered sharing");
+    let Some(why) = crate::cardmem::share_pool_of(own, figures) else {
+        tracing::info!("{said}: not shared, neither card budget, the card's free memory nor live commit headroom triggered sharing");
         return Err(Why::Room);
     };
     // Separate allocations need no page relation. In the shared case use
