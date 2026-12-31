@@ -5549,8 +5549,9 @@ fn ditto_fsr_only_receives_hudless_when_the_interface_pass_can_restore_it() {
 }
 
 /// Records the car's marks into `list` ([`crate::fgcar`]) and returns the
-/// distortion field that carries them. A mask of another render size moves to
-/// `old`, to be kept until the lists that name it have run.
+/// distortion field that carries them, with the descriptor table to retire
+/// once the list has run. A mask of another render size moves to `old`, to be
+/// kept until the lists that name it have run.
 fn car_field<'a>(
     car: &'a mut Option<crate::fgcar::mask::Mask>,
     old: &mut Option<crate::fgcar::mask::Mask>,
@@ -5558,7 +5559,7 @@ fn car_field<'a>(
     inputs: &Inputs,
     reset: bool,
     shadow: bool,
-) -> Option<&'a ID3D12Resource> {
+) -> Option<(&'a ID3D12Resource, crate::fgcar::mask::Table<'static>)> {
     static SAID: AtomicBool = AtomicBool::new(false);
     let said = |why: &String| {
         if !SAID.swap(true, Relaxed) {
@@ -6050,6 +6051,7 @@ pub(crate) fn present(
     // Taken out while the list is recorded, which borrows `p`.
     let mut car = p.car.take();
     let mut car_old = None;
+    let mut car_table = None;
     let ran = p.run(host, CARD_KEPT, |list, zones| {
         if !use_proxy && feature.is_none() {
             made = Some(make_feature(list, wanted).map(Arc::new));
@@ -6154,6 +6156,10 @@ pub(crate) fn present(
                         let distortion = if context.patched.disocclusion {
                             // AMD's own interpolation pass would misread the shadow's mark.
                             car_field(&mut car, &mut car_old, list, &inputs, reset, context.patched.interpolation)
+                                .map(|(field, table)| {
+                                    car_table = Some(table);
+                                    field
+                                })
                         } else {
                             None
                         };
@@ -6269,6 +6275,9 @@ pub(crate) fn present(
             );
         }
     }
+    if let Some(mask) = &mut car {
+        mask.finish_frame(car_table.as_ref().filter(|_| ran));
+    }
     p.car = car;
     if let Some(old) = car_old {
         p.retire(Box::new(old));
@@ -6279,7 +6288,7 @@ pub(crate) fn present(
     if !ran && let Some(capture) = &hudless {
         crate::hudless::quarantine(capture);
     }
-    p.retire(Box::new((pictures.clone(), inputs.copies.clone(), feature.clone(), hudless.clone())));
+    p.retire(Box::new((pictures.clone(), inputs.copies.clone(), feature.clone(), hudless.clone(), car_table)));
     // Earlier lists can still name these even though the same MVFG context now owns new copies.
     if let Some(old) = replaced_history {
         p.retire(Box::new(old));

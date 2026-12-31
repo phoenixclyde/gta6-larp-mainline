@@ -373,6 +373,7 @@ fn generators_on_a_drawn_drive() {
                     .map(|v| (u32::from(half(v[0])) | u32::from(half(v[1])) << 16).to_ne_bytes())
                     .collect();
                 upload(&card, &vectors, 0, DXGI_FORMAT_R16G16_FLOAT, &packed);
+                let mut mask_table = None;
                 let result = card.run(|list| {
                     if let Some(c) = &mvfg {
                         let f = crate::mvfg::Frame {
@@ -389,7 +390,9 @@ fn generators_on_a_drawn_drive() {
                                 depth: &depth, vectors: &vectors, render: size, vectors_size: size, vectors_scale: [1.0; 2],
                                 depth_inverted: true, reset: frame == 0, shadow: true, fov: 2.0 * HALF_FOV,
                             };
-                            m.record(list, &from).expect("the car's marks")
+                            let (field, table) = m.record(list, &from).expect("the car's marks");
+                            mask_table = Some(table);
+                            field
                         });
                         let f = crate::fsrfg::Frame {
                             swap_chain: std::ptr::null_mut(), depth: &depth, vectors: &vectors, picture: &picture,
@@ -401,6 +404,8 @@ fn generators_on_a_drawn_drive() {
                         fsr.as_ref().expect("a context").generate(list, &f)
                     }
                 });
+                drop(mask_table);
+                // (The list has run.)
                 result.expect("generated");
             }
             let got = read_back(&card, &output);
@@ -521,9 +526,11 @@ fn the_cars_mark_on_the_cards_clock() {
                     depth: &depth, vectors: &vectors, render: size, vectors_size: size, vectors_scale: [1.0; 2],
                     depth_inverted: true, reset: first, shadow: true, fov: 2.0 * HALF_FOV,
                 };
-                field = Some(mask.record(list, &from).expect("the car's marks").clone());
+                let (texture, table) = mask.record(list, &from).expect("the car's marks");
+                field = Some((texture.clone(), table));
             });
-            let (theirs, ours) = (generate(&plain, None), generate(&fixed, field.as_ref()));
+            let (field, _table) = field.expect("a recorded field");
+            let (theirs, ours) = (generate(&plain, None), generate(&fixed, Some(&field)));
             let each = [mark, theirs, ours, mark + ours - theirs];
             // The first ones warm the card up.
             if frame >= 20 {
@@ -618,16 +625,17 @@ impl Marks {
         upload(&self.card, &self.depth, 0, DXGI_FORMAT_R32_FLOAT, &near);
         upload(&self.card, &self.depth, 1, DXGI_FORMAT_R8_UINT, &stencil);
         let size = [W as u32, H as u32];
-        let mut field = None;
-        self.card.run(|list| {
+        let (field, table) = self.card.run(|list| {
             let from = crate::fgcar::mask::Inputs {
                 depth: &self.depth, vectors: &self.vectors, render: size, vectors_size: size, vectors_scale: [1.0; 2],
                 depth_inverted: true, reset: false, shadow: true, fov: 2.0 * HALF_FOV,
             };
-            field = Some(self.mask.record(list, &from).expect("the car's marks").clone());
+            let (texture, table) = self.mask.record(list, &from).expect("the car's marks");
+            (texture.clone(), table)
         });
+        self.mask.finish_frame(Some(&table));
         let marks = read_back_as(&self.card, self.mask.last(), DXGI_FORMAT_R32_UINT, READ);
-        let field = read_back_as(&self.card, &field.expect("a field"), DXGI_FORMAT_R16G16_FLOAT, READ);
+        let field = read_back_as(&self.card, &field, DXGI_FORMAT_R16G16_FLOAT, READ);
         // The strip under the car and the shadow's zone have at most 0.94 of the car's value.
         let car = half(0.97 * crate::fgcar::field_unit(size));
         (
@@ -772,6 +780,48 @@ fn the_field_holds_the_car_of_the_frame_before() {
         assert_eq!(first_off(&of_the_car(&field, 1), &want), None, "{middle:?}: the first pixel that is wrong");
         before = Some(marks);
     }
+}
+
+/// A frame without a stencil cannot supply a mark. Its successor must not
+/// inherit the last good car just because the mask size is unchanged.
+#[test]
+fn a_rejected_mask_breaks_the_car_history_between_good_frames() {
+    let Some(mut card) = Marks::new() else { return };
+    let (marks, first) = card.of(&Parts::car(W / 2 + 90));
+    assert_eq!(of_the_car(&first, 0), grown(&marks), "the first car was not marked");
+    assert_eq!(card.mask.history(), (true, Some(2.0 * HALF_FOV)));
+    let size = [W as u32, H as u32];
+    card.card.run(|list| {
+        let from = crate::fgcar::mask::Inputs {
+            depth: &card.vectors, vectors: &card.vectors, render: size, vectors_size: size, vectors_scale: [1.0; 2],
+            depth_inverted: true, reset: false, shadow: true, fov: 2.0 * HALF_FOV,
+        };
+        assert!(card.mask.record(list, &from).is_err());
+    });
+    assert_eq!(card.mask.history(), (false, None));
+    let (marks, field) = card.of(&Parts::car(W / 2));
+    assert_eq!(first_off(&of_the_car(&field, 1), &grown(&marks)), None, "a stale mark followed the car across a missing frame");
+}
+
+/// A proxy frame submits without recording a mask or taking a table. It breaks
+/// the car's history, while leaving the textures and the table with their owner.
+#[test]
+fn a_proxy_frame_breaks_the_car_history_between_manual_frames() {
+    let Some(mut card) = Marks::new() else { return };
+    card.of(&Parts::car(W / 2 + 90));
+    assert_eq!(card.mask.history(), (true, Some(2.0 * HALF_FOV)));
+    let mark = card.mask.last().as_raw();
+
+    card.mask.finish_frame(None);
+    assert_eq!(card.mask.history(), (false, None));
+    assert_eq!(card.mask.last().as_raw(), mark, "a skipped mask keeps the texture and its slot");
+
+    let (marks, field) = card.of(&Parts::car(W / 2));
+    assert_eq!(first_off(&of_the_car(&field, 1), &grown(&marks)), None, "the old mark crossed the proxy frame");
+
+    // Without a gap the same shift keeps the previous car.
+    let (_, next) = card.of(&Parts::car(W / 2 - 90));
+    assert_eq!(first_off(&of_the_car(&next, 1), &grown(&marks)), None, "a consecutive frame lost the previous car");
 }
 
 /// In a straight drive at a steady speed the depth and motion vectors of one frame are those of the frame before
