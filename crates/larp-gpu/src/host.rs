@@ -4002,13 +4002,13 @@ fn reaper_tx() -> Option<&'static std::sync::mpsc::SyncSender<ReaperBatch>> {
         std::thread::Builder::new()
             .name("larp-reaper".into())
             .spawn(move || {
-                #[cfg(windows)]
-                unsafe {
-                    use windows::Win32::System::Threading::{
-                        GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_BELOW_NORMAL,
-                    };
-                    let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
-                }
+                // At the priority it starts with (normal), not below. Releasing
+                // takes locks that threads a frame waits for take too (the
+                // allocator's, the texture heaps'), and Windows does not lift a
+                // thread that holds a lock others wait for: on a full processor
+                // a thread below normal can be kept off it with the lock held.
+                // And what it does not get done in time the submitting thread
+                // releases itself ([`bury_within`]'s limits).
                 while let Ok(batch) = rx.recv() {
                     let ReaperBatch { seq, entries, bytes, enqueued_at, items } = batch;
                     {
