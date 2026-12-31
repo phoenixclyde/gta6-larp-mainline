@@ -1431,13 +1431,13 @@ fn place(address: usize, desc: &D3D12_RESOURCE_DESC) -> Option<(ID3D12Heap, u64)
     }
     let placement = crate::regions::pool_placements();
     // A cold cache or a failed previous probe can enter the driver. Keep it outside STATE.
-    let one_heap = crate::host::host()?
-        .options()
-        .is_some_and(|options| options.ResourceHeapTier.0 >= D3D12_RESOURCE_HEAP_TIER_2.0);
+    let host = crate::host::host()?;
+    let any_kind = host.options().is_some_and(|options| options.ResourceHeapTier.0 >= D3D12_RESOURCE_HEAP_TIER_2.0);
+    let ways = ways(any_kind, radeon_on_windows(host), split_asked());
     let mut g = state();
     let s = g.as_mut()?;
     let mut due = Vec::new();
-    let placed = place_in(s, address, desc, range, placement, one_heap, &mut due);
+    let placed = place_in(s, address, desc, range, placement, ways, &mut due);
     drop(g);
     retire(due);
     placed
@@ -1449,7 +1449,7 @@ fn place_in(
     desc: &D3D12_RESOURCE_DESC,
     range: (usize, usize),
     placement: u64,
-    one_heap: bool,
+    ways: &[Way],
     due: &mut Vec<Heaps>,
 ) -> Option<(ID3D12Heap, u64)> {
     if !s.layouts.iter().any(|l| l.range == range && l.placement == placement) {
@@ -1462,7 +1462,7 @@ fn place_in(
         if s.refused.contains(&(range.0, range.1, placement)) {
             return None;
         }
-        match lay_out(&s.members, range, placement, one_heap) {
+        match lay_out(&s.members, range, placement, ways) {
             Ok(layout) => {
                 s.layouts.push(layout);
                 s.publish();
@@ -1507,6 +1507,68 @@ fn kind(desc: &D3D12_RESOURCE_DESC) -> usize {
     } else {
         1
     }
+}
+
+/// How the members of one shared layout are heaped (upstream `a4ddc69f`):
+/// mixed kinds in one heap where the host's heaps hold any kind, or targets,
+/// other textures and buffers apart. On a Radeon a texture's compression
+/// data can outlive a buffer that took over its memory and show as coloured
+/// blocks or spots, so the kinds are kept apart there (`LARP_ALIAS_SPLIT_KINDS`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Way {
+    /// Together. Only a host of resource heap tier 2 has such heaps.
+    Mixed,
+    /// Targets, other textures and buffers in heaps of their own.
+    Split,
+}
+
+impl Way {
+    /// The flags of the heaps, one for each group of members packed apart.
+    fn flags(self) -> &'static [D3D12_HEAP_FLAGS] {
+        match self {
+            Way::Mixed => &[D3D12_HEAP_FLAG_NONE],
+            Way::Split => &[
+                D3D12_HEAP_FLAG_ALLOW_ONLY_RT_DS_TEXTURES,
+                D3D12_HEAP_FLAG_ALLOW_ONLY_NON_RT_DS_TEXTURES,
+                D3D12_HEAP_FLAG_ALLOW_ONLY_BUFFERS,
+            ],
+        }
+    }
+
+    /// Which of [`Way::flags`] a member of `kind` goes by.
+    fn group(self, kind: usize) -> usize {
+        match self {
+            Way::Mixed => 0,
+            Way::Split => kind,
+        }
+    }
+}
+
+/// The ways to lay out a pool, in the order they are tried: the next one
+/// only where the host refuses the heaps of the one before. `any_kind`: the
+/// host's heaps hold any kind. `asked`: [`split_asked`].
+fn ways(any_kind: bool, radeon: bool, asked: Option<bool>) -> &'static [Way] {
+    if !any_kind {
+        &[Way::Split]
+    } else if asked.unwrap_or(radeon) {
+        &[Way::Split, Way::Mixed]
+    } else {
+        &[Way::Mixed]
+    }
+}
+
+/// `LARP_ALIAS_SPLIT_KINDS`: `None` leaves it to the card ([`ways`]).
+fn split_asked() -> Option<bool> {
+    static ASKED: OnceLock<Option<bool>> = OnceLock::new();
+    *ASKED.get_or_init(|| larp_core::switch::asked("LARP_ALIAS_SPLIT_KINDS"))
+}
+
+/// Whether the card is AMD's on its own Windows driver. Under Wine Mesa's
+/// driver decides what a texture's memory holds.
+fn radeon_on_windows(host: &crate::host::Host) -> bool {
+    // Asked for every member placed; the card is the same one for the run.
+    static RADEON: OnceLock<bool> = OnceLock::new();
+    *RADEON.get_or_init(|| !crate::host::on_wine() && host.is_amd())
 }
 
 // Number of member bits stored in each row word.
@@ -1724,13 +1786,27 @@ fn the_bounds_of_a_tile_layout_do_not_depend_on_the_order_of_the_title_pages() {
     }
 }
 
+/// One way of laying the members out, before any heap is made.
+struct Plan {
+    /// For each heap to make: its group in [`Way::flags`] and the members in it.
+    parts: Vec<(usize, Vec<(u64, u64, usize)>)>,
+    /// The heap each member ends up in.
+    part_of: Vec<usize>,
+    /// The offset of each member in its heap.
+    offsets: Vec<u64>,
+    /// The size of each heap.
+    sizes: Vec<u64>,
+    /// The sum of the heap sizes.
+    held: u64,
+}
+
 /// The layout of reservation `range`, the pool's `placement`th, for
-/// `members` (module comment).
+/// `members` (module comment), in the first of `ways` the host has heaps for.
 fn lay_out(
     members: &BTreeMap<usize, Member>,
     range: (usize, usize),
     placement: u64,
-    one_heap: bool,
+    ways: &[Way],
 ) -> Result<Layout, Why> {
     let host = crate::host::host().ok_or(Why::NoHeap)?;
     let pages = crate::regions::pool_pages(range.0, range.1).ok_or(Why::Busy)?;
@@ -1740,7 +1816,7 @@ fn lay_out(
         desc: D3D12_RESOURCE_DESC,
         size: u64,
         alignment: u64,
-        heap: usize,
+        kind: usize,
     }
     let mut ones: Vec<One> = Vec::new();
     for (&address, m) in members.range(range.0..range.1) {
@@ -1762,7 +1838,7 @@ fn lay_out(
                 info.Alignment.max(castable.map_or(0, |c| c.1)).max(PAGE as u64),
             )
         };
-        ones.push(One { address, span, desc: m.desc, size, alignment, heap: if one_heap { 0 } else { kind(&m.desc) } });
+        ones.push(One { address, span, desc: m.desc, size, alignment, kind: kind(&m.desc) });
     }
     let own: u64 = ones.iter().map(|o| o.size).sum();
     // The figure [`crate::cardmem::share_pool_of`] goes by, for every run:
@@ -1783,8 +1859,6 @@ fn lay_out(
     // Separate allocations need no page relation. In the shared case use
     // the same snapshot and only the members that passed allocation checks.
     let by_page = page_groups(&pages, ones.iter().map(|one| one.span), HashMap::new());
-    // For the line at the end: by the kind of heap, not by the part of it a member is in.
-    let takes: Vec<(usize, u64)> = ones.iter().map(|o| (o.heap, o.size.div_ceil(PAGE as u64))).collect();
     let words_per_row = ones.len().div_ceil(SHARE_WORD_BITS);
     let share_bits = page_share_bits(ones.len(), by_page.values().map(Vec::as_slice));
     // Largest first, each at the lowest offset (0, or the end of one
@@ -1792,80 +1866,114 @@ fn lay_out(
     // with it.
     let mut order: Vec<usize> = (0..ones.len()).collect();
     order.sort_by_key(|&i| (std::cmp::Reverse(ones[i].size), ones[i].address));
-    let heaps_n = if one_heap { 1 } else { 3 };
-    let mut placed: Vec<PackedHeap> = (0..heaps_n).map(|_| PackedHeap::default()).collect();
-    let mut offsets = vec![0u64; ones.len()];
-    for &i in &order {
-        let one = &ones[i];
-        let share_row = &share_bits[i * words_per_row..(i + 1) * words_per_row];
-        offsets[i] = placed[one.heap].place(i, one.size, one.alignment, share_row).ok_or(Why::NoHeap)?;
-    }
-    let flags: [D3D12_HEAP_FLAGS; 3] = if one_heap {
-        [D3D12_HEAP_FLAG_NONE; 3]
-    } else {
-        [D3D12_HEAP_FLAG_ALLOW_ONLY_RT_DS_TEXTURES, D3D12_HEAP_FLAG_ALLOW_ONLY_NON_RT_DS_TEXTURES, D3D12_HEAP_FLAG_ALLOW_ONLY_BUFFERS]
-    };
-    // Each kind's heap in parts of at most [`heap_most`]; what a member
-    // overlaps stays as it was laid out.
     let most = heap_most();
-    let mut kinds: Vec<usize> = Vec::new();
-    let mut parts: Vec<Vec<(u64, u64, usize)>> = Vec::new();
-    // The heap each member ends up in; `One::heap` stays its kind, of which there are three.
-    let mut part_of = vec![0usize; ones.len()];
-    for (kind, packed) in placed.into_iter().enumerate() {
-        let there = packed.ranges.iter().map(|p| (p.from, p.to, p.member)).collect();
-        for part in in_parts(there, |i| ones[i].alignment, most) {
-            for &(from, _, i) in &part {
-                offsets[i] = from;
-                part_of[i] = parts.len();
+    // Lay the members out `way`; nothing is made here.
+    let plan_for = |way: Way| -> Option<Plan> {
+        let mut placed: Vec<PackedHeap> = (0..way.flags().len()).map(|_| PackedHeap::default()).collect();
+        let mut offsets = vec![0u64; ones.len()];
+        for &i in &order {
+            let one = &ones[i];
+            let share_row = &share_bits[i * words_per_row..(i + 1) * words_per_row];
+            offsets[i] = placed[way.group(one.kind)].place(i, one.size, one.alignment, share_row)?;
+        }
+        // Each group's heap in parts of at most [`heap_most`]; what a member
+        // overlaps stays as it was laid out.
+        let mut parts: Vec<(usize, Vec<(u64, u64, usize)>)> = Vec::new();
+        let mut part_of = vec![0usize; ones.len()];
+        for (group, packed) in placed.into_iter().enumerate() {
+            let there = packed.ranges.iter().map(|p| (p.from, p.to, p.member)).collect();
+            for part in in_parts(there, |i| ones[i].alignment, most) {
+                for &(from, _, i) in &part {
+                    offsets[i] = from;
+                    part_of[i] = parts.len();
+                }
+                parts.push((group, part));
             }
-            kinds.push(kind);
-            parts.push(part);
+        }
+        let mut sizes = Vec::with_capacity(parts.len());
+        let mut held = 0u64;
+        for (_, there) in &parts {
+            let top = there.iter().map(|p| p.1).max().unwrap_or(0);
+            let alignment = there.iter().map(|p| ones[p.2].alignment).max().unwrap_or(PAGE as u64);
+            let size = packed_heap_size(top, PAGE as u64, alignment)?;
+            held += size;
+            sizes.push(size);
+        }
+        Some(Plan { parts, part_of, offsets, sizes, held })
+    };
+    // The heaps of `plan` for `way`; `None` where the host refuses one:
+    // those made before it go again, and the next way is tried.
+    let make = |way: Way, plan: &Plan| -> Option<Vec<ID3D12Heap>> {
+        let mut heaps: Vec<ID3D12Heap> = Vec::new();
+        for (n, ((group, there), &size)) in plan.parts.iter().zip(&plan.sizes).enumerate() {
+            let alignment = there.iter().map(|p| ones[p.2].alignment).max().unwrap_or(PAGE as u64);
+            let desc = D3D12_HEAP_DESC {
+                SizeInBytes: size,
+                Properties: D3D12_HEAP_PROPERTIES { Type: D3D12_HEAP_TYPE_DEFAULT, ..Default::default() },
+                Alignment: alignment,
+                Flags: way.flags()[*group],
+            };
+            let mut heap: Option<ID3D12Heap> = None;
+            // SAFETY: plain creation.
+            let made = unsafe { host.device.CreateHeap(&desc, &mut heap) };
+            let Some(heap) = made.as_ref().ok().and(heap) else {
+                tracing::warn!(
+                    error = ?made.err(),
+                    bytes = desc.SizeInBytes,
+                    "alias pool: the host refused heap {n} of {} for its host copies",
+                    plan.parts.len(),
+                );
+                return None;
+            };
+            crate::hostmem::heap(crate::hostmem::Pool::AliasPool, &heap);
+            // The pool's members are the title's render targets and depth
+            // buffers; with a host copy each they are committed and tagged by
+            // `crate::resource` (`residency::for_texture_flags`), placed here
+            // they take their heap's priority, which is theirs (high) unless
+            // turned off (`residency::alias_pool`, LARP_RESIDENCY_ALIAS_POOL=0).
+            // Adapted from VODKA `7ace602e` (GPL-3.0-or-later): high while the
+            // layout is live; [`retire`] and [`Ended::say`] return retired heaps
+            // to WDDM's default priority.
+            if crate::residency::alias_pool() {
+                crate::residency::heap_priority(&host.device, &heap, true);
+            }
+            crate::host::name(&heap, || format!("the alias pool {:#x}+{:#x}, heap {n}", range.0, range.1 - range.0));
+            heaps.push(heap);
+        }
+        Some(heaps)
+    };
+    let mut made = None;
+    for &way in ways {
+        let Some(plan) = plan_for(way) else { continue };
+        if let Some(heaps) = make(way, &plan) {
+            made = Some((way, plan, heaps));
+            break;
         }
     }
-    let mut heaps: Vec<ID3D12Heap> = Vec::new();
-    let mut held = 0u64;
-    for (n, there) in parts.iter().enumerate() {
-        let top = there.iter().map(|p| p.1).max().unwrap_or(0);
-        let alignment = there.iter().map(|p| ones[p.2].alignment).max().unwrap_or(PAGE as u64);
-        let desc = D3D12_HEAP_DESC {
-            SizeInBytes: packed_heap_size(top, PAGE as u64, alignment).ok_or(Why::NoHeap)?,
-            Properties: D3D12_HEAP_PROPERTIES { Type: D3D12_HEAP_TYPE_DEFAULT, ..Default::default() },
-            Alignment: alignment,
-            Flags: flags[kinds[n]],
-        };
-        let mut heap: Option<ID3D12Heap> = None;
-        // SAFETY: plain creation.
-        let made = unsafe { host.device.CreateHeap(&desc, &mut heap) };
-        let Some(heap) = made.as_ref().ok().and(heap) else {
-            tracing::warn!(
-                error = ?made.err(),
-                bytes = desc.SizeInBytes,
-                "alias pool: no heap for its host copies: each gets memory of its own"
-            );
-            return Err(Why::NoHeap);
-        };
-        crate::hostmem::heap(crate::hostmem::Pool::AliasPool, &heap);
-        // The pool's members are the title's render targets and depth
-        // buffers; with a host copy each they are committed and tagged by
-        // `crate::resource` (`residency::for_texture_flags`), placed here
-        // they take their heap's priority, which is theirs (high) unless
-        // turned off (`residency::alias_pool`, LARP_RESIDENCY_ALIAS_POOL=0).
-        // Adapted from VODKA `7ace602e` (GPL-3.0-or-later): high while the
-        // layout is live; [`retire`] and [`Ended::say`] return retired heaps
-        // to WDDM's default priority.
-        if crate::residency::alias_pool() {
-            crate::residency::heap_priority(&host.device, &heap, true);
-        }
-        crate::host::name(&heap, || format!("the alias pool {:#x}+{:#x}, heap {n}", range.0, range.1 - range.0));
-        held += desc.SizeInBytes;
-        heaps.push(heap);
-    }
+    let Some((way, plan, heaps)) = made else {
+        tracing::warn!("alias pool: no heap for its host copies: each gets memory of its own");
+        return Err(Why::NoHeap);
+    };
+    let held = plan.held;
     COUNT[LAID_OUT].fetch_add(1, Relaxed);
     LAST[0].store(ones.len() as u64, Relaxed);
     LAST[1].store(own, Relaxed);
     LAST[2].store(held, Relaxed);
     tracing::info!("{said}: shared in {} MiB of {} heap(s), {why}", held >> 20, heaps.len());
+    // What keeping the kinds apart costs here, where it is a choice.
+    if ways.contains(&Way::Mixed) && ways.contains(&Way::Split) {
+        if way == Way::Mixed {
+            tracing::warn!("alias pool: separate heaps for targets, other textures and buffers were refused: they share");
+        } else if let Some(together) = plan_for(Way::Mixed) {
+            tracing::info!(
+                "alias pool: targets, other textures and buffers lie in separate heaps; together they would take {} MiB of {} heap(s) (LARP_ALIAS_SPLIT_KINDS=0)",
+                together.held >> 20,
+                together.parts.len(),
+            );
+        }
+    }
+    // By the kind of heap, not by the part of it a member is in.
+    let takes: Vec<(usize, u64)> = ones.iter().map(|o| (way.group(o.kind), o.size.div_ceil(PAGE as u64))).collect();
     let (least, most) = tile_layout_bounds(&takes, by_page.values().map(Vec::as_slice));
     tracing::info!(
         "alias pool: the title's own pages under these members are {} MiB; a layout by 64 KiB tiles would take at least \
@@ -1878,7 +1986,7 @@ fn lay_out(
     let places = ones
         .iter()
         .enumerate()
-        .map(|(i, o)| (o.address, Place { heap: part_of[i], offset: offsets[i], desc: o.desc }))
+        .map(|(i, o)| (o.address, Place { heap: plan.part_of[i], offset: plan.offsets[i], desc: o.desc }))
         .collect();
     Ok(Layout { range, placement, heaps, places })
 }
@@ -2051,6 +2159,37 @@ mod kind_tests {
         let flagged = texture(D3D12_RESOURCE_FLAGS(unordered.0 | D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET.0));
         assert!(same(&flagged, &flagged));
         assert!(!same(&flagged, &texture(unordered)));
+    }
+
+    /// Only a Radeon on its own Windows driver keeps the kinds apart unless
+    /// told otherwise; a host of resource heap tier 2 can mix them.
+    #[test]
+    fn only_a_radeon_on_windows_parts_the_kinds_unasked() {
+        let (split, mixed): (&[Way], &[Way]) = (&[Way::Split, Way::Mixed], &[Way::Mixed]);
+        assert_eq!(ways(true, false, None), mixed);
+        assert_eq!(ways(true, true, None), split);
+        assert_eq!(ways(true, true, Some(false)), mixed);
+        assert_eq!(ways(true, true, Some(true)), split);
+        assert_eq!(ways(true, false, Some(true)), split);
+        assert_eq!(ways(false, true, None), &[Way::Split][..], "a host whose heaps hold one kind splits anyway");
+        assert_eq!(ways(false, false, Some(false)), &[Way::Split][..]);
+    }
+
+    /// The kinds of a split layout go to their own heap flags; the mixed
+    /// way puts all of them in one heap.
+    #[test]
+    fn a_split_layout_gives_each_kind_its_own_heap_flags() {
+        assert_eq!(Way::Mixed.flags().len(), 1);
+        assert_eq!(Way::Split.flags().len(), 3);
+        assert_eq!(
+            Way::Split.flags()[kind(&texture(D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS))],
+            D3D12_HEAP_FLAG_ALLOW_ONLY_NON_RT_DS_TEXTURES
+        );
+        assert_eq!(Way::Split.flags()[kind(&buffer_desc(1 << 16))], D3D12_HEAP_FLAG_ALLOW_ONLY_BUFFERS);
+        for k in 0..3 {
+            assert_eq!(Way::Mixed.group(k), 0);
+            assert_eq!(Way::Split.group(k), k);
+        }
     }
 }
 

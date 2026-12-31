@@ -349,6 +349,8 @@ const RUNTIME_ONLY: &[&str] = &[
     "LARP_ALIAS_HEAP_MAX_MB",
     // Alias-pool sharing selects resource backing memory, independent of the PSO description.
     "LARP_ALIAS_SHARE",
+    // Which heap of the alias pool a resource lies in (`poolheap::ways`).
+    "LARP_ALIAS_SPLIT_KINDS",
     // One barrier ahead of a pooled texture's first use (`poolheap::first_use`).
     "LARP_ALIAS_INIT",
     // Only which flag a pooled volume is made with.
@@ -2013,6 +2015,8 @@ mod tests {
             ("LARP_ALIAS_THROUGH_IDLE_TRIM", "1"),
             ("LARP_ALIAS_SHARE", "0"),
             ("LARP_ALIAS_SHARE", "1"),
+            ("LARP_ALIAS_SPLIT_KINDS", "0"),
+            ("LARP_ALIAS_SPLIT_KINDS", "1"),
             ("LARP_ALIAS_HEAP_MAX_MB", "0"),
             ("LARP_ALIAS_HEAP_MAX_MB", "512"),
             ("LARP_ALIAS_WAITS", "0"),
