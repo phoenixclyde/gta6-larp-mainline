@@ -766,7 +766,7 @@
 ### 0.3 本轮进度（脚本生成，勿手改）
 
 <!-- PROGRESS:START -->
-Last computed: **2026-12-31 23:49** (by `mainline/scripts/plan_status.py`)
+Last computed: **2027-01-01 00:16** (by `mainline/scripts/plan_status.py`)
 
 - 总事项: 738（有效 731，取消 7）
 - 状态: DONE 286 · DOING 74 · NEXT 0 · TODO 352 · BLOCKED 19 · CANCELLED 7
@@ -1018,6 +1018,7 @@ Last computed: **2026-12-31 23:49** (by `mainline/scripts/plan_status.py`)
 | R-20261231-08 | 2026-12-31 22:06 | 281/729 | 38.5% (加权 43.6%) | (见 §0 本轮记录) |
 | R-20261231-09 | 2026-12-31 23:33 | 281/730 | 38.5% (加权 43.6%) | R-167: B39r2 PID 20456 fps drop 23:19 (30-38 -> 6-7 fps, fixed 145-152 ms/frame GPU cost, card over OS budget 430-590MB after streaming burst) -> T-737 P1 DOING; car stopped cleanly, logs archived; forensic subagent + upstream fix scan underway |
 | R-20261231-10 | 2026-12-31 23:49 | 286/731 | 39.1% (加权 44.2%) | R-168: B40 batch landed (T-704+T-702 51fadf7b cardmem share, T-675 4a27e770 mip batch, T-707 09d56987 hostmem near-budget diag, T-738 6f158324 geometry empty trim); built B40 C32C24FAA42BA8CB 165.2s, deployed, PID 16744 post PASS, world-in 23:49:05; alias pool now shared in 1279 MiB of 3 heaps (was 4011 MiB separate) |
+| R-20270101-01 | 2027-01-01 00:16 | 286/731 | 39.1% (加权 44.2%) | R-169: B40 PID 16744 crashed 00:14:21 at world ~25min: 0xc0000005 amdxc64.dll+0x46d217 read 0x8b81043b20 (bit35 set vs 0x8381043b20) -> T-739 P1 DOING; healthy 30-35fps until crash, not T-737 drop; forensics running; B40r2 same exe PID 20780 relaunched 00:15:43 post PASS |
 <!-- HISTORY:END -->
 
 ### 0.5 总账（唯一台账，按编号）
