@@ -1,28 +1,26 @@
 # Upstream status (auto-generated)
 
-Generated: **2026-12-30T07:55:06Z** by `mainline/scripts/upstream_watch.py` (workflow `mainline-upstream-watch`). Do not edit by hand.
+Generated: **2026-12-31T07:57:45Z** by `mainline/scripts/upstream_watch.py` (workflow `mainline-upstream-watch`). Do not edit by hand.
 
 ## CHANGED since previous snapshot
 
-- **larpcity/larp (upstream)**: version `v1.4.0` → `v1.4.1`, commit `3d15001203` → `01d42d501e` (2026-12-30T05:22:34Z)
-- **recompdev/tequila**: version `v0.8.2` → `v1.0.0`, commit `dc9231d5cb` → `4d901129a0` (2026-12-30T04:13:31Z)
-- **JaxeMaster/Jaxe**: version `v2026.12.29.1` → `v2026.12.29.1`, commit `8175d28ac2` → `4db77fe97a` (2026-12-30T00:09:36Z)
-- **VictoryX-dev/Revive**: version `dev-2026.12.22-126-629f4dd` → `dev-2026.12.30-130-33103b0`, commit `629f4dd08f` → `33103b0cdd` (2026-12-30T00:17:19Z)
-- **zortos293/XSEmu**: version `v0.7.10` → `v0.7.11`, commit `b80d476bb6` → `dd5b69f0a9` (2026-12-30T07:42:04Z)
+- **larpcity/larp (upstream)**: version `v1.4.1` → `v1.4.2`, commit `01d42d501e` → `4fa258a649` (2026-12-31T11:30:35+05:30)
+- **JaxeMaster/Jaxe**: version `v2026.12.29.1` → `v2026.12.30.1`, commit `4db77fe97a` → `8d4199947e` (2026-12-31T00:23:08Z)
+- **VictoryX-dev/Revive**: version `dev-2026.12.30-130-33103b0` → `dev-2026.12.30-138-aadd725`, commit `33103b0cdd` → `aadd725cf2` (2026-12-30T23:22:19Z)
+- **zortos293/XSEmu**: version `v0.7.11` → `v0.7.12`, commit `dd5b69f0a9` → `93c18ecfd9` (2026-12-31T06:52:06Z)
 - **gabztoo/LumeGX-RDNA1**: version `v1.0.17` → `v1.0.17`, commit `36f05f5cc0` → `36f05f5cc0` (2026-12-29T04:56:13Z)
-- **WERFESR/PANDIK-WERFESR-SHADDER**: version `v3.3` → `v3.3.1`, commit `d1163536a3` → `eee554e3dd` (2026-12-29T22:14:33Z)
 
 | Project | Latest version | Version time | Latest commit | Commit time | Commit |
 |---|---|---|---|---|---|
-| [larpcity/larp (upstream)](https://git.larpcity.xyz/larpcity/larp) | v1.4.1 | 2026-12-30 04:25 | `01d42d501e` | 2026-12-30 05:22 | perf(gpu): let Windows page smaller groups of shared render targets (#1768) |
+| [larpcity/larp (upstream)](https://git.larpcity.xyz/larpcity/larp) | v1.4.2 | 2026-12-30 17:23 | `4fa258a649` | 2026-12-31 11:30 | ci: the Windows build folders no longer fill the drive (#1911) |
 | [skuza-oss/vodka](https://github.com/skuza-oss/vodka) | v0.9.0 | 2026-12-22 07:05 | `e71f45ab58` | 2026-12-22 04:53 | docs: add the last community fixes to the 0.9.0 changelog; ⚠ repo HTTP 451, releases HTTP 451, commits HTTP 451 |
 | [VGLALALA/vodka-rdna](https://github.com/VGLALALA/vodka-rdna) | v1.5.0-pre.2 | 2026-12-20 08:05 | `db1ed58ba9` | 2026-12-22 00:18 | Merge pull request #501 from VGLALALA/sting/serene-bell-6ys5qu; ⚠ repo HTTP 451, releases HTTP 451, commits HTTP 451 |
 | [recompdev/tequila](https://github.com/recompdev/tequila) | v1.0.0 | 2026-12-30 04:03 | `4d901129a0` | 2026-12-30 04:13 | Docs: credit linx in v1.0.0 attribution |
 | [larp-more-better/larp-more-better](https://github.com/larp-more-better/larp-more-better) | v0.9.1 | 2026-12-26 16:25 | `8e9044a022` | 2026-12-26 16:16 | Release v0.9.1 hotfix |
-| [JaxeMaster/Jaxe](https://github.com/JaxeMaster/Jaxe) | v2026.12.29.1 | 2026-12-29 00:33 | `4db77fe97a` | 2026-12-30 00:09 | perf(gpu): enable automatic submission and streaming policies |
-| [VictoryX-dev/Revive](https://github.com/VictoryX-dev/Revive) | dev-2026.12.30-130-33103b0 | 2026-12-30 00:57 | `33103b0cdd` | 2026-12-30 00:17 | fix(gpu): sanitize NVIDIA ExecuteIndirect records & counts in scratch memory (#371) |
+| [JaxeMaster/Jaxe](https://github.com/JaxeMaster/Jaxe) | v2026.12.30.1 | 2026-12-30 19:15 | `8d4199947e` | 2026-12-31 00:23 | Merge pull request #1005 from SovietBearz0r/feat/noexcuse-fg |
+| [VictoryX-dev/Revive](https://github.com/VictoryX-dev/Revive) | dev-2026.12.30-138-aadd725 | 2026-12-31 00:00 | `aadd725cf2` | 2026-12-30 23:22 | feat: Wave 5 native AMD FSR Ray Regeneration 1.2.1 & NVIDIA DLSS 4 Transformer Ray Reconstruction (#381) |
 | [sanzaru-js/BedLarp](https://github.com/sanzaru-js/BedLarp) | ? |  | `2b2bba8e23` | 2026-12-12 18:00 | Merge BedLarp v15 (frame-generation fixes, victory-bogdy picks, larpcity fixes); ⚠ repo HTTP 404, releases HTTP 404, commits HTTP 404 |
-| [zortos293/XSEmu](https://github.com/zortos293/XSEmu) | v0.7.11 | 2026-12-30 01:46 | `dd5b69f0a9` | 2026-12-30 07:42 | Runners: add Xiaohu (v4.1.1) (#787) |
+| [zortos293/XSEmu](https://github.com/zortos293/XSEmu) | v0.7.12 | 2026-12-30 11:01 | `93c18ecfd9` | 2026-12-31 06:52 | Runners: Dec 31 pass: Clancy v3.1.15, Vodka Continued 1.1.5, Xiaohu v4.2.1, jaxe v2026.12.30.1; Darner v2026.1 |
 | [gabztoo/LumeGX-RDNA1](https://github.com/gabztoo/LumeGX-RDNA1) | v1.0.17 | 2026-12-29 04:58 | `36f05f5cc0` | 2026-12-29 04:56 | Merge pull request #378 from gabztoo/lumegx-1.0.17 |
 | [wizard369op/wizardslop](https://github.com/wizard369op/wizardslop) | larpslop-0.7.3 | 2026-12-19 01:56 | `5ec975fd09` | 2026-12-19 01:55 | LARPSLOP 0.7.3 |
 | [LadrilloEnBici/Allan](https://github.com/LadrilloEnBici/Allan) | project-moved-to-lmb | 2026-12-17 20:38 | `b31fca6d32` | 2026-12-17 02:19 | feat: Allan v60 — LMB v0.6.3 compiler & WDDM spill guard + Clancy v1.9.4 DLSS, shadow, RT & stability suite |

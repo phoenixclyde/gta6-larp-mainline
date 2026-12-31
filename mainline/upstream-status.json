@@ -1,5 +1,5 @@
 {
-  "generated": "2026-12-30T07:55:06Z",
+  "generated": "2026-12-31T07:57:45Z",
   "sources": {
     "aetos": {
       "commit": "61f0ea8e20",
@@ -49,31 +49,31 @@
       "url": "https://github.com/sanzaru-js/BedLarp"
     },
     "jaxe": {
-      "commit": "4db77fe97a",
-      "commit_msg": "perf(gpu): enable automatic submission and streaming policies",
-      "commit_time": "2026-12-30T00:09:36Z",
+      "commit": "8d4199947e",
+      "commit_msg": "Merge pull request #1005 from SovietBearz0r/feat/noexcuse-fg",
+      "commit_time": "2026-12-31T00:23:08Z",
       "default_branch": "main",
       "errors": [],
       "kind": "github",
       "name": "JaxeMaster/Jaxe",
-      "pushed_at": "2026-12-30T00:10:19Z",
-      "stars": 114,
+      "pushed_at": "2026-12-31T00:23:08Z",
+      "stars": 117,
       "url": "https://github.com/JaxeMaster/Jaxe",
-      "version": "v2026.12.29.1",
-      "version_name": "jaxe v2026.12.29.1 (AMD)",
-      "version_time": "2026-12-29T00:33:35Z"
+      "version": "v2026.12.30.1",
+      "version_name": "jaxe v2026.12.30.1 (AMD)",
+      "version_time": "2026-12-30T19:15:27Z"
     },
     "larpcity-larp": {
-      "commit": "01d42d501e",
-      "commit_msg": "perf(gpu): let Windows page smaller groups of shared render targets (#1768)",
-      "commit_time": "2026-12-30T05:22:34Z",
+      "commit": "4fa258a649",
+      "commit_msg": "ci: the Windows build folders no longer fill the drive (#1911)",
+      "commit_time": "2026-12-31T11:30:35+05:30",
       "errors": [],
       "kind": "gitea",
       "name": "larpcity/larp (upstream)",
-      "pushed_at": "2026-12-30T06:48:25Z",
+      "pushed_at": "2026-12-31T06:48:02Z",
       "url": "https://git.larpcity.xyz/larpcity/larp",
-      "version": "v1.4.1",
-      "version_time": "2026-12-30T04:25:01Z"
+      "version": "v1.4.2",
+      "version_time": "2026-12-30T17:23:05Z"
     },
     "lmb": {
       "commit": "8e9044a022",
@@ -84,7 +84,7 @@
       "kind": "github",
       "name": "larp-more-better/larp-more-better",
       "pushed_at": "2026-12-26T16:20:23Z",
-      "stars": 2874,
+      "stars": 2916,
       "url": "https://github.com/larp-more-better/larp-more-better",
       "version": "v0.9.1",
       "version_name": "Larp More Better v0.9.1 — Hotfix",
@@ -98,8 +98,8 @@
       "errors": [],
       "kind": "github",
       "name": "gabztoo/LumeGX-RDNA1",
-      "pushed_at": "2026-12-30T05:18:04Z",
-      "stars": 142,
+      "pushed_at": "2026-12-30T22:02:41Z",
+      "stars": 149,
       "url": "https://github.com/gabztoo/LumeGX-RDNA1",
       "version": "v1.0.17",
       "version_name": "LumeGX 1.0.17 — RDNA 1",
@@ -121,19 +121,19 @@
       "version_time": "2026-12-29T22:20:59Z"
     },
     "revive": {
-      "commit": "33103b0cdd",
-      "commit_msg": "fix(gpu): sanitize NVIDIA ExecuteIndirect records & counts in scratch memory (#371)",
-      "commit_time": "2026-12-30T00:17:19Z",
+      "commit": "aadd725cf2",
+      "commit_msg": "feat: Wave 5 native AMD FSR Ray Regeneration 1.2.1 & NVIDIA DLSS 4 Transformer Ray Reconstruction (#381)",
+      "commit_time": "2026-12-30T23:22:19Z",
       "default_branch": "main",
       "errors": [],
       "kind": "github",
       "name": "VictoryX-dev/Revive",
-      "pushed_at": "2026-12-30T00:57:04Z",
-      "stars": 69,
+      "pushed_at": "2026-12-31T00:00:43Z",
+      "stars": 70,
       "url": "https://github.com/VictoryX-dev/Revive",
-      "version": "dev-2026.12.30-130-33103b0",
-      "version_name": "Project ReVIve development build dev-2026.12.30-130-33103b0",
-      "version_time": "2026-12-30T00:57:04Z"
+      "version": "dev-2026.12.30-138-aadd725",
+      "version_name": "Project ReVIve development build dev-2026.12.30-138-aadd725",
+      "version_time": "2026-12-31T00:00:43Z"
     },
     "sixseven": {
       "commit": "14785f5e8f",
@@ -159,7 +159,7 @@
       "kind": "github",
       "name": "recompdev/tequila",
       "pushed_at": "2026-12-30T04:13:33Z",
-      "stars": 2403,
+      "stars": 2880,
       "url": "https://github.com/recompdev/tequila",
       "version": "v1.0.0",
       "version_name": "Tequila v1.0.0",
@@ -221,19 +221,19 @@
       "version_time": "2026-12-19T01:56:16Z"
     },
     "xsemu": {
-      "commit": "dd5b69f0a9",
-      "commit_msg": "Runners: add Xiaohu (v4.1.1) (#787)",
-      "commit_time": "2026-12-30T07:42:04Z",
+      "commit": "93c18ecfd9",
+      "commit_msg": "Runners: Dec 31 pass: Clancy v3.1.15, Vodka Continued 1.1.5, Xiaohu v4.2.1, jaxe v2026.12.30.1; Darner v2026.1",
+      "commit_time": "2026-12-31T06:52:06Z",
       "default_branch": "main",
       "errors": [],
       "kind": "github",
       "name": "zortos293/XSEmu",
-      "pushed_at": "2026-12-30T07:42:04Z",
-      "stars": 1695,
+      "pushed_at": "2026-12-31T06:52:07Z",
+      "stars": 1692,
       "url": "https://github.com/zortos293/XSEmu",
-      "version": "v0.7.11",
-      "version_name": "XSEmu 0.7.11",
-      "version_time": "2026-12-30T01:46:28Z"
+      "version": "v0.7.12",
+      "version_name": "XSEmu 0.7.12",
+      "version_time": "2026-12-30T11:01:54Z"
     }
   }
 }
