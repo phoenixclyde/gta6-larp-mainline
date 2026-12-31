@@ -49,6 +49,7 @@ macro_rules! eprint {
     };
 }
 
+pub mod amdxc64_bit35_guard;
 mod console_insn;
 mod crash;
 mod crash_dump;

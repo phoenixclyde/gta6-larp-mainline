@@ -378,6 +378,8 @@ pub fn run(
     unsafe { larp_loader::title_bit35_guard::install(&hash, image.base(), image.info().size_of_image as usize) };
     // D3D12Core loads after startup; this handler locates its code at the first fault.
     larp_loader::d3d12_bit35_guard::install();
+    // amdxc64 loads with the D3D12 device; this handler locates its code at the first fault.
+    larp_loader::amdxc64_bit35_guard::install();
     larp_loader::empty_reads::install(&hash, image.base(), image.info().size_of_image as usize);
     dlss(&hash, &image)?;
     if larp_hle::modules::d3d12x::virtual_hud()

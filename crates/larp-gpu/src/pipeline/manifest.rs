@@ -249,6 +249,9 @@ const RUNTIME_ONLY: &[&str] = &[
     // Whether a D3D12Core event-ring cursor that lost bit 35 is put back
     // (`larp_loader::d3d12_bit35_guard`).
     "LARP_D3D12_BIT35_GUARD",
+    // Whether an amdxc64 Reset sub-object pointer that gained bit 35 is put
+    // back (`larp_loader::amdxc64_bit35_guard`).
+    "LARP_AMDX64_BIT35_GUARD",
     // Whether a script's read through a null address ends the title (`larp_loader::empty_reads`).
     "LARP_EMPTY_READS",
     // The guards of what the title makes or takes down while it is in use
@@ -2762,6 +2765,8 @@ mod tests {
         assert!(!affects_blobs(OsStr::new("LARP_TITLE_BIT35_GUARD")));
         assert!(RUNTIME_ONLY.contains(&"LARP_D3D12_BIT35_GUARD"));
         assert!(!affects_blobs(OsStr::new("LARP_D3D12_BIT35_GUARD")));
+        assert!(RUNTIME_ONLY.contains(&"LARP_AMDX64_BIT35_GUARD"));
+        assert!(!affects_blobs(OsStr::new("LARP_AMDX64_BIT35_GUARD")));
         assert!(RUNTIME_ONLY.contains(&"LARP_NARROW_FED_BARRIERS"));
         assert!(!affects_blobs(OsStr::new("LARP_NARROW_FED_BARRIERS")));
         assert!(RUNTIME_ONLY.contains(&"LARP_COALESCE_COPY_SUBMIT"));
