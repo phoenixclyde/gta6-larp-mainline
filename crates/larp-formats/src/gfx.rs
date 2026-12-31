@@ -26,9 +26,12 @@ const IMPORT_ASSETS: u16 = 57;
 const IMPORT_ASSETS_2: u16 = 71;
 /// The tags whose body starts with the id of the character they define:
 /// shapes, morph shapes, bitmaps, fonts, texts, edit texts, sounds,
-/// buttons, sprites, video streams and binary data.
+/// buttons, sprites, video streams and binary data; then Scaleform's own,
+/// external images (1001, 1009), compacted fonts, external sounds and
+/// sub-images.
 const DEFINES: &[u16] = &[
     2, 6, 7, 10, 11, 14, 20, 21, 22, 32, 33, 34, 35, 36, 37, 39, 46, 48, 60, 75, 83, 84, 87, 90, 91,
+    1001, 1005, 1006, 1008, 1009,
 ];
 const DO_ABC: u16 = 82;
 
@@ -1467,6 +1470,44 @@ mod tests {
             new.iter().all(|&id| id > 5),
             "new ids {new:?} reuse 3, 4 or 5"
         );
+    }
+
+    #[test]
+    fn a_copied_sprite_takes_no_id_of_a_scaleform_character() {
+        // External image, compacted font, external sound, sub-image and the
+        // second external image, each the highest character of its movie.
+        for code in [1001, 1005, 1006, 1008, 1009] {
+            let sprite = [
+                &[10, 0, 1, 0][..],
+                &tag(PLACE_OBJECT_2, &[2, 1, 0, 5, 0]),
+                &tag(SHOW_FRAME, &[]),
+                &tag(END, &[]),
+            ]
+            .concat();
+            let bytes = movie(&[
+                tag(code, &[11, 0, 0, 0, 0, 0, 0, 0]),
+                tag(DEFINE_SHAPE_3, &[5, 0, 1]),
+                tag(DEFINE_SPRITE, &sprite),
+                tag(SHOW_FRAME, &[]),
+                tag(END, &[]),
+            ]);
+            let from = Movie::parse(&bytes).unwrap();
+            let copy = SpriteCopy {
+                from: &from,
+                sprite: 10,
+                class: b"a.B".to_vec(),
+            };
+
+            let copied = from.with_sprite_copies(&[copy], &[], &[]).unwrap();
+            let copied = Movie::parse(&copied).unwrap();
+
+            assert_eq!(
+                copied.shape_counts(),
+                &HashMap::from([(5, 1), (12, 1)]),
+                "{code}"
+            );
+            assert_eq!(copied.classes().unwrap(), vec![(13, &b"a.B"[..])], "{code}");
+        }
     }
 
     #[test]
