@@ -4401,6 +4401,12 @@ mod kept_drop_tests {
     }
 }
 
+/// A routine memory report can wait for the next second if the store
+/// is busy. It must not initialize the store or its worker pool.
+pub(crate) fn try_kept_bytes() -> Option<u64> {
+    Some(MIPS.try_lock().ok()?.as_ref().map_or(0, |m| m.store.kept_bytes))
+}
+
 /// The bytes of the kept textures (`crate::hostmem`'s line), under the
 /// handles' lock.
 pub(crate) fn kept_bytes() -> u64 {
