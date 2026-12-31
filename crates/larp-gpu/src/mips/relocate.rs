@@ -13,15 +13,15 @@
 //! - Phase 1 (under `MIPS` lock, pure CPU): pick or continue one sparse
 //!   draining block whose entire `taken` occupancy is accounted for by
 //!   relocatable live textures + evictable cache entries + already-retiring
-//!   bytes, drop its cache entries, and select a bounded copy batch
+//!   bytes, set its cache entries aside, and select a bounded copy batch
 //!   (`<= MAX_COPY_BYTES` and `<= MAX_COPY_TEXTURES` per submission).
 //! - Phase 2 (no locks held, D3D12): allocate destination placed resources in
-//!   non-draining blocks via `texheap::relocate_texture` and wrap each in
+//!   non-draining blocks for the entire batch via `texheap::relocate_texture`, each in
 //!   `Hosted::for_relocate`. Never creates a new heap.
 //! - Phase 3 (under `MIPS` -> `OPS` -> `REGISTRY`, pure CPU): re-verify each
 //!   live handle, queue `Op::Copy` + `Op::Shows` via `exchange`, update
 //!   `Store::by_name`, and mark the old texture `leaving()` so D3D12MA retires
-//!   the block once the GPU fence completes.
+//!   the block once the GPU fence completes. Drop cache entries on the first committed move.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, LazyLock, Mutex};
@@ -287,28 +287,37 @@ fn select_block(
 
 fn take_batch(acc: &mut HeapAccounting) -> Vec<RelocJob> {
     let mut jobs: Vec<RelocJob> = acc.live.drain().map(|(_, j)| j).collect();
-    // Relocate smaller textures first to pack tightly into fragmented holes.
-    jobs.sort_unstable_by_key(|j| (j.bytes, j.handles.first().copied().unwrap_or(0)));
+    // The first block with room may have the only stretch wide enough
+    // for a large texture. Leave the smaller ones to fill the gaps.
+    jobs.sort_unstable_by_key(|j| {
+        (std::cmp::Reverse(j.bytes), j.handles.first().copied().unwrap_or(0))
+    });
     let mut batch = Vec::new();
-    let mut bytes = 0u64;
+    let mut left = MAX_COPY_BYTES;
     for job in jobs {
-        // A single oversized texture cannot be split across submissions. Do
-        // not let it silently exceed the per-step copy budget.
-        if job.bytes > MAX_COPY_BYTES {
-            // An oversized texture cannot be split; skip it without blocking
-            // other jobs if the collection order changes in the future.
-            continue;
-        }
-        if !batch.is_empty()
-            && (batch.len() >= MAX_COPY_TEXTURES
-                || bytes.saturating_add(job.bytes) > MAX_COPY_BYTES)
-        {
+        if batch.len() == MAX_COPY_TEXTURES {
             break;
         }
-        bytes = bytes.saturating_add(job.bytes);
+        // A later, smaller texture may still fit in this step.
+        let Some(rest) = left.checked_sub(job.bytes) else { continue };
+        left = rest;
         batch.push(job);
     }
     batch
+}
+
+/// Nothing has been submitted yet. A failed placement can give back all
+/// earlier destinations without copying pixels or displacing cached textures.
+fn place_batch<T>(
+    batch: Vec<RelocJob>,
+    mut place: impl FnMut(&RelocJob) -> Option<T>,
+) -> Option<Vec<(RelocJob, T)>> {
+    let mut ready = Vec::with_capacity(batch.len());
+    for job in batch {
+        let destination = place(&job)?;
+        ready.push((job, destination));
+    }
+    Some(ready)
 }
 
 enum Phase1 {
@@ -449,8 +458,7 @@ pub(crate) fn step(device: &ID3D12Device) {
             texheap::undrain(block.pool, block.heap);
             return (Phase1::None, Some(accounting));
         };
-        // Keep cached textures until the first live texture has a valid
-        // destination. A failed fit must not evict cache without progress.
+        // Keep the cache until the batch fits and a live move commits.
         let kept_since = std::mem::take(&mut acc.kept_since);
         tracing::info!(
             pool = block.pool,
@@ -537,28 +545,15 @@ pub(crate) fn step(device: &ID3D12Device) {
     };
 
     // Phase 2 (no locks held, D3D12): allocate destinations in non-draining blocks.
-    let mut ready_jobs: Vec<(RelocJob, Arc<Hosted>)> = Vec::with_capacity(batch.len());
-    let mut fit_failed = false;
-    for job in batch {
-        let Some((tex, bytes)) = texheap::relocate_texture(device, &job.desc) else {
-            fit_failed = true;
-            break;
-        };
-        let Some(placement) = Placement::of(&tex) else {
-            drop(tex);
-            fit_failed = true;
-            break;
-        };
+    let ready = place_batch(batch, |job| {
+        let (tex, bytes) = texheap::relocate_texture(device, &job.desc)?;
+        let placement = Placement::of(&tex)?;
         if !is_distinct_destination(heap, placement.heap()) {
-            drop(tex);
-            fit_failed = true;
-            break;
+            return None;
         }
-        let new_hosted = job.old.for_relocate(tex, bytes, placement);
-        ready_jobs.push((job, new_hosted));
-    }
-
-    if ready_jobs.is_empty() {
+        Some((tex, bytes, placement))
+    });
+    let Some(placed) = ready else {
         texheap::undrain(pool, heap);
         let retry_now = crate::host::now_ms();
         let mut st = STATE.lock().unwrap_or_else(|e| e.into_inner());
@@ -569,7 +564,17 @@ pub(crate) fn step(device: &ID3D12Device) {
             .insert((pool, heap), retry_now.saturating_add(NO_FIT_RETRY_MS));
         st.next_ms = retry_now.saturating_add(NO_FIT_BACKOFF_MS);
         return;
-    }
+    };
+
+    // Hosted retires its texture with the GPU. Only give it destinations
+    // after the batch fits so a failed attempt releases its holes at once.
+    let ready_jobs: Vec<_> = placed
+        .into_iter()
+        .map(|(job, (tex, bytes, placement))| {
+            let new = job.old.for_relocate(tex, bytes, placement);
+            (job, new)
+        })
+        .collect();
 
     // Phase 3 (under MIPS -> OPS -> REGISTRY, pure CPU): atomically revalidate
     // every user of each texture before mutating any handle or Store::by_name.
@@ -659,7 +664,7 @@ pub(crate) fn step(device: &ID3D12Device) {
     });
     drop(unused_new);
 
-    let abort_drain = fit_failed || relocated_count == 0;
+    let abort_drain = relocated_count == 0;
     if abort_drain {
         texheap::undrain(pool, heap);
     }
@@ -674,10 +679,6 @@ pub(crate) fn step(device: &ID3D12Device) {
         st.pinned_ticks = 0;
         if abort_drain {
             reset_drained(&mut st);
-            if fit_failed {
-                st.failed
-                    .insert((pool, heap), retry_now.saturating_add(NO_FIT_RETRY_MS));
-            }
             st.next_ms = retry_now.saturating_add(NO_FIT_BACKOFF_MS);
         }
     }
@@ -685,7 +686,6 @@ pub(crate) fn step(device: &ID3D12Device) {
         tracing::debug!(
             relocated_count,
             relocated_kib = relocated_bytes >> 10,
-            fit_failed,
             "texheap: relocated live streaming textures out of sparse heap"
         );
     }
@@ -866,6 +866,49 @@ mod tests {
             state.failed.is_empty(),
             "a completed compaction allows retries"
         );
+    }
+
+    fn batch_of(sizes_mib: &[u64]) -> Vec<RelocJob> {
+        let mut acc = HeapAccounting::default();
+        for (i, &size) in sizes_mib.iter().enumerate() {
+            acc.live.insert(i, RelocJob {
+                old: Hosted::never_made(),
+                desc: D3D12_RESOURCE_DESC::default(),
+                bytes: size * MIB,
+                handles: vec![i as u64],
+                store_name: None,
+            });
+        }
+        take_batch(&mut acc)
+    }
+
+    #[test]
+    fn take_batch_leaves_the_only_wide_gap_for_the_large_texture() {
+        // The first block has 8 MiB free in one run. The next has more
+        // free overall, but only in runs of 4 MiB.
+        let mut holes = [8 * MIB, 4 * MIB, 4 * MIB, 4 * MIB];
+        let ready = place_batch(batch_of(&[4, 8]), |job| {
+            let hole = holes.iter_mut().find(|h| **h >= job.bytes)?;
+            *hole -= job.bytes;
+            Some(())
+        });
+        assert_eq!(ready.expect("both fit").len(), 2);
+        assert_eq!(holes, [0, 0, 4 * MIB, 4 * MIB]);
+    }
+
+    #[test]
+    fn take_batch_uses_the_rest_of_the_step_and_returns_failed_placements() {
+        let batch = batch_of(&[6, 4, 12]);
+        assert_eq!(batch.iter().map(|job| job.bytes).collect::<Vec<_>>(), [12 * MIB, 4 * MIB]);
+        let first = Arc::new(());
+        let mut tried = 0;
+        let ready = place_batch(batch, |job| {
+            tried += 1;
+            (job.bytes == 12 * MIB).then(|| first.clone())
+        });
+        assert_eq!(tried, 2);
+        assert!(ready.is_none(), "a partial batch must never reach the copy queue");
+        assert_eq!(Arc::strong_count(&first), 1);
     }
 
     #[test]
