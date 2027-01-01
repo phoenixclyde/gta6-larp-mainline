@@ -1265,6 +1265,51 @@ const MEMO_SLOTS: usize = 64;
 type MemoEntry = (u64, u64, std::sync::Arc<crate::shadow::Shadow>);
 type MemoSlot = Option<MemoEntry>;
 
+/// Whether a copy pointer read out of a [`Memo`] slot could be an `Arc`
+/// the allocator returned: 8-byte aligned, clear of the first 64 KiB (where
+/// a zeroed slot with one bit set lands, `0x8000` among them) and in the
+/// user range (the top 17 bits zero on x86-64). A bad pointer is not
+/// dereferenced and its reference is not dropped; the slot is counted as
+/// gone instead ([`bad_memo_slot`]).
+fn plausible_slot_ptr(p: usize) -> bool {
+    p >= 0x1_0000 && p & 7 == 0 && (p >> 47) == 0
+}
+
+/// Says a displaced memo slot held a copy pointer [`plausible_slot_ptr`]
+/// rejects; its `Arc` is let go without a drop, so a bad pointer costs one
+/// copy kept and the log says so instead of a crash. The first eight are
+/// said, then one in 4096.
+fn bad_memo_slot(victim: usize, slot: &MemoEntry) {
+    use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+    const BAD_NAMED: u64 = 8;
+    const BAD_EVERY: u64 = 4096;
+    static SEEN: AtomicU64 = AtomicU64::new(0);
+    let n = SEEN.fetch_add(1, Relaxed) + 1;
+    if n > BAD_NAMED && n % BAD_EVERY != 0 {
+        return;
+    }
+    let (address, len, copy) = slot;
+    let bad = std::sync::Arc::as_ptr(copy) as usize;
+    let tid = crate::host::thread_id();
+    tracing::warn!(
+        "memo displaced slot: bad copy pointer {bad:#x} not dropped (seen {n}): thread {tid}, slot {victim}, address \
+         {address:#x}, length {len} bytes"
+    );
+}
+
+/// Lets go of the entry in displaced slot `victim`: drops its `Arc` when the
+/// pointer is plausible, else names it and forgets it, so the bad pointer is
+/// never dereferenced.
+fn release_displaced(victim: usize, slot: MemoSlot) {
+    let Some(stale) = slot else { return };
+    if plausible_slot_ptr(std::sync::Arc::as_ptr(&stale.2) as usize) {
+        drop(stale);
+    } else {
+        bad_memo_slot(victim, &stale);
+        std::mem::forget(stale);
+    }
+}
+
 /// The host copies `crate::shadow::find` gave a list's draws, by (address,
 /// length), one per slot by a hash of the two (a later answer takes the
 /// slot); bytes of the fed heap are answered ahead of it ([`Memo::find`]). An answer stands while no change was told
@@ -1298,7 +1343,10 @@ impl Memo {
 
     fn clear(&mut self) {
         if self.filled > 0 {
-            self.slots.iter_mut().flatten().chain(&mut self.displaced).for_each(|s| *s = None);
+            self.slots.iter_mut().flatten().for_each(|s| *s = None);
+            for at in 0..self.displaced.len() {
+                release_displaced(at, self.displaced[at].take());
+            }
             self.ranges.fill_with(|| None);
             self.filled = 0;
         }
@@ -1358,7 +1406,15 @@ impl Memo {
             *a == address && *l == len
         };
         let exact = slot.as_ref().filter(matches_key).or_else(|| {
-            if hot { self.displaced[victim].as_ref().filter(matches_key) } else { None }
+            // A displaced entry with a bad copy pointer is no answer: taking it
+            // would clone the pointer, which is where a crash would show.
+            if hot {
+                self.displaced[victim]
+                    .as_ref()
+                    .filter(|entry| matches_key(entry) && plausible_slot_ptr(std::sync::Arc::as_ptr(&entry.2) as usize))
+            } else {
+                None
+            }
         });
         let hit = exact.map(|entry| &entry.2).or_else(|| {
             if !hot { return None }
@@ -1403,7 +1459,10 @@ impl Memo {
                 self.ranges[0] = Some((span, shadow.clone()));
             }
             if let Some(old) = slot.replace((address, len, shadow.clone())) {
-                self.displaced[victim] = Some(old);
+                // The entry displaced here drops its `Arc`. Read the pointer
+                // first: a slot zeroed by the clear and then hit by a stray
+                // bit (`0x8000`) is dropped as nothing, never dereferenced.
+                release_displaced(victim, std::mem::replace(&mut self.displaced[victim], Some(old)));
             } else {
                 self.filled += 1;
             }
@@ -4100,6 +4159,43 @@ mod stale_taken_slot_tests {
         desc[10] = base as u32;
         desc[11] = (base >> 32) as u32;
         crate::descriptor::create_placed_srv(std::ptr::null(), &resource, &desc, handle);
+    }
+
+    /// A copy pointer is trusted only in the user range, 8-byte aligned and
+    /// clear of the first 64 KiB; the bad values seen in the field (a zeroed
+    /// slot with bit 15 set) fall on its wrong side.
+    #[test]
+    fn plausible_slot_ptr_rejects_low_unaligned_and_kernel_addresses() {
+        use super::plausible_slot_ptr;
+        for bad in [
+            0usize,
+            1,
+            0x7,
+            0x8,
+            0x40,
+            0x8000,
+            0x8001,
+            0xFFFF,
+            0x1_0000 - 8,
+            0x1_0001,
+            0x0000_8000_0000_0000,
+            0x8000_0000_0000_0001,
+            0xFFFF_8000_0000_0000,
+            usize::MAX,
+            0x8004_4af8_81,
+        ] {
+            assert!(!plausible_slot_ptr(bad), "{bad:#x}");
+        }
+        for good in [
+            0x1_0000usize,
+            0x7FFF_0000_8000,
+            0x0000_7FFF_FFFF_FFF8,
+            0x8004_4af8_80,
+            0x8012_95bc_90,
+            0x0000_4000_0000_0000,
+        ] {
+            assert!(plausible_slot_ptr(good), "{good:#x}");
+        }
     }
 
     #[test]
