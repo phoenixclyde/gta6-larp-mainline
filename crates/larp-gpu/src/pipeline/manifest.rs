@@ -365,6 +365,8 @@ const RUNTIME_ONLY: &[&str] = &[
     "LARP_ALIAS_HOLD_LISTS",
     // Which takes of a pooled texture into use are given zeros (`barriers::taken`).
     "LARP_ALIAS_ZERO_STALE",
+    // Whether a pooled texture let go to undefined is cleared first (`barriers::release_zero_on`).
+    "LARP_ALIAS_ZERO_RELEASE",
     // How long a list's draws keep the buffers they found by address (`descriptor::stage`).
     "LARP_BUFFER_MEMO",
     // Copy-list submission strategy only; it changes no pipeline description or translation.
@@ -2048,6 +2050,8 @@ mod tests {
             ("LARP_ALIAS_ZERO_STALE", "1"),
             ("LARP_ALIAS_ZERO_STALE", "discard"),
             ("LARP_ALIAS_ZERO_STALE", "all"),
+            ("LARP_ALIAS_ZERO_RELEASE", "0"),
+            ("LARP_ALIAS_ZERO_RELEASE", "1"),
             ("LARP_COPY_ENHANCED_BARRIER", "0"),
             ("LARP_ASYNC_READBACK_COPY", "0"),
             ("LARP_ASYNC_READBACK_COPY", "1"),

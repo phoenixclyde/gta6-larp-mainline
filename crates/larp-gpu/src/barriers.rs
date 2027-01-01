@@ -1796,6 +1796,21 @@ impl Read {
                 list.into_iter().for_each(|list| list.push(self.textures.len()));
             }
         }
+        // T-776: a pooled texture the title lets go (a defined layout to the
+        // undefined one) is cleared as it is released, so the pages hold
+        // zeros when the next member takes them, whatever subresources it
+        // names. A take that names only part of a texture leaves the rest
+        // to this.
+        if release_zero_on()
+            && self.direct
+            && copy.pooled()
+            && r.layout[1] == LAYOUT_UNDEFINED
+            && r.layout[0] != LAYOUT_UNDEFINED
+        {
+            self.zeroed.push(self.textures.len());
+            zeros = true;
+            route_out(18);
+        }
         if copy.pooled()
             && r.layout[0] != LAYOUT_UNDEFINED
             && r.layout[1] != LAYOUT_UNDEFINED
@@ -5458,6 +5473,20 @@ fn zero_stale_asked(value: Option<&std::ffi::OsStr>) -> StaleZero {
     }
 }
 
+/// `LARP_ALIAS_ZERO_RELEASE`, on unless switched off (T-776): a pooled
+/// texture the title lets go (a defined layout to the undefined one) is
+/// cleared before it is released. Its subresources outside the range of a
+/// later take that names only part of it (a mip or a slice range) are then
+/// zeros too, not what the member before it wrote to the pages.
+fn release_zero_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| release_zero_asked(std::env::var_os("LARP_ALIAS_ZERO_RELEASE").as_deref()))
+}
+
+fn release_zero_asked(value: Option<&std::ffi::OsStr>) -> bool {
+    larp_core::switch::asked_in("LARP_ALIAS_ZERO_RELEASE", value).unwrap_or(true)
+}
+
 /// What becomes of a pooled texture of resource flags `made`, `format` and
 /// `samples` at a title entry of `layout` (before and after) and `flags`;
 /// `None` where the entry does not take it into use.
@@ -5567,8 +5596,9 @@ static GAPS_OVER: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool:
 /// slots; 8 depth with no typed format, 9 depth empty range, 10 depth view
 /// kind none (3D depth), 11 depth no host, 12 no depth view slots; 13 copy
 /// with no host; 14 a clear batch refused for want of view slots; 15 partial
-/// takes zeroed; 16 among them into a read layout; 17 takes off direct lists.
-static ROUTES_OUT: [std::sync::atomic::AtomicU64; 18] = [const { std::sync::atomic::AtomicU64::new(0) }; 18];
+/// takes zeroed; 16 among them into a read layout; 17 takes off direct lists;
+/// 18 release entries zeroed (T-776).
+static ROUTES_OUT: [std::sync::atomic::AtomicU64; 19] = [const { std::sync::atomic::AtomicU64::new(0) }; 19];
 /// Every pooled texture take seen, counted past the window the one-shot line
 /// stops at.
 static TAKES_ALL: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -5765,6 +5795,11 @@ fn note_taken(
             SMALL_TAKES[0].load(Relaxed),
             SMALL_TAKES[1].load(Relaxed),
             SMALL_TAKES[2].load(Relaxed),
+        );
+        tracing::info!(
+            "alias pool released: {secs} s: pooled release entries zeroed {} (of which come from the title's release barrier; \
+             LARP_ALIAS_ZERO_RELEASE=0 turns them off)",
+            out(18)
         );
     }
     SEEN[taken as usize].fetch_add(1, Relaxed);
@@ -6100,7 +6135,16 @@ fn chain_end(textures: &[Texture], i: usize) -> Option<usize> {
         return None;
     }
     let last = textures.iter().rposition(|e| of(e) && e.sub == t.sub)?;
-    (textures[last].layout[1] != LAYOUT_UNDEFINED).then_some(last)
+    if textures[last].layout[1] == LAYOUT_UNDEFINED {
+        // A release pick (T-776: a defined layout to undefined) ends
+        // undefined on purpose: its zeros are written while it is a render
+        // target, then it goes to undefined as the title asked. A take
+        // whose chain ends undefined is let go by the call, which may have
+        // taken another member that shares its memory into use: its zeros
+        // are skipped.
+        return (t.layout[1] == LAYOUT_UNDEFINED && t.layout[0] != LAYOUT_UNDEFINED).then_some(last);
+    }
+    Some(last)
 }
 
 /// The barriers around the copies of zeros into the entries `copied`,
@@ -9519,6 +9563,34 @@ mod tests {
         assert_eq!(taken_with([LAYOUT_SHADER_RESOURCE, u], 1, TARGET, R11G11B10, 1, StaleZero::Off), None);
         // The host's own constants for the clear's barriers (D3D12's).
         assert_eq!((SYNC_RENDER_TARGET, ACCESS_RENDER_TARGET), (0x40, 0x8));
+    }
+
+    #[test]
+    fn release_zero_switch_defaults_on_and_an_off_word_turns_it_off() {
+        use std::ffi::OsStr;
+        let asked = |value: Option<&str>| release_zero_asked(value.map(OsStr::new));
+        for on in [None, Some(""), Some("1"), Some("on"), Some("true"), Some("yes"), Some(" ON ")] {
+            assert!(asked(on), "{on:?}");
+        }
+        for off in ["0", "off", "false", "no", " OFF "] {
+            assert!(!asked(Some(off)), "{off:?}");
+        }
+    }
+
+    #[test]
+    fn a_release_entry_is_cleared_in_render_target_and_left_undefined() {
+        // T-776: a pooled texture let go from a defined layout is cleared
+        // while it is a render target, then goes to undefined as the title
+        // asked; the clear runs between the two batches.
+        let textures = [tex(0x1000, 0, LAYOUT_RENDER_TARGET, LAYOUT_UNDEFINED, 0)];
+        let (first, then, cleared) = batch(&textures, &[0]);
+        assert_eq!(cleared, [0], "the release entry is cleared");
+        assert_eq!(first.len(), 1);
+        assert_eq!(first[0].layout, [LAYOUT_RENDER_TARGET, LAYOUT_RENDER_TARGET]);
+        assert_eq!(first[0].sync[1], SYNC_RENDER_TARGET);
+        assert_eq!(first[0].access[1], ACCESS_RENDER_TARGET);
+        assert_eq!(then.len(), 1);
+        assert_eq!(then[0].layout, [LAYOUT_RENDER_TARGET, LAYOUT_UNDEFINED], "left undefined as the title asked");
     }
 
     /// `LARP_ALIAS_ZERO_STALE` reads the off words, the on words with
