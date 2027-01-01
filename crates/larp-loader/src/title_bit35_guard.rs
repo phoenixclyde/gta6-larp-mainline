@@ -169,6 +169,26 @@ const POOL_RET_DESTROY: usize = 0x4dd_1ba2;
 const POOL_RET_ARRAY: usize = 0x4db_66cd;
 const POOL_RET_HANDLER: usize = 0x504_e656;
 
+/// Release-element leaf (`title+0x5376d50`) and its read site (T-768): a
+/// hash node's element-array base lost bit 35; repaired by writing the
+/// twin back into `[node+0x10]` and resuming the same read.
+const RELEASE_LEAF: usize = 0x537_6d50;
+const RELEASE_LEAF_BYTES: [u8; 35] = [0x56, 0x48, 0x83, 0xec, 0x20, 0x48, 0x89, 0xce, 0x8b, 0x09, 0x85, 0xc9, 0x74, 0x05, 0xe8, 0x9d, 0xd8, 0x34, 0xfb, 0xc7, 0x06, 0x00, 0x00, 0x00, 0x00, 0xc6, 0x46, 0x04, 0x00, 0x48, 0x83, 0xc4, 0x20, 0x5e, 0xc3];
+const RELEASE_SITE: usize = 0x537_6d58;
+const RELEASE_SITE_BYTES: [u8; 17] = [0x8b, 0x09, 0x85, 0xc9, 0x74, 0x05, 0xe8, 0x9d, 0xd8, 0x34, 0xfb, 0xc7, 0x06, 0x00, 0x00, 0x00, 0x00];
+const RELEASE_CALLER: usize = 0xab_ec90;
+const RELEASE_CALLER_BYTES: [u8; 16] = [0x41, 0x56, 0x56, 0x57, 0x53, 0x48, 0x83, 0xec, 0x28, 0x44, 0x8b, 0x0d, 0x38, 0x0a, 0x12, 0x07];
+const RELEASE_LOOP: usize = 0xab_ece1;
+const RELEASE_LOOP_BYTES: [u8; 12] = [0x48, 0x8b, 0x4e, 0x10, 0x48, 0x01, 0xd9, 0xe8, 0x63, 0x80, 0x8b, 0x04];
+const RELEASE_DRAIN: usize = 0xab_eb20;
+const RELEASE_DRAIN_BYTES: [u8; 16] = [0x56, 0x57, 0x53, 0x48, 0x83, 0xec, 0x30, 0x0f, 0xb7, 0x05, 0x72, 0xf0, 0x10, 0x0a, 0x48, 0x85];
+const RELEASE_STEP: usize = 0x63_e6a;
+const RELEASE_STEP_BYTES: [u8; 14] = [0x48, 0x8d, 0x4b, 0x0f, 0x48, 0x89, 0xda, 0x48, 0x83, 0xe1, 0xf0, 0xff, 0x53, 0x50];
+const RELEASE_RET_CALLER: usize = 0xab_eced;
+const RELEASE_RET_DRAIN: usize = 0xab_ebac;
+const RELEASE_RET_CB: usize = 0xab_e303;
+const RELEASE_RET_STEP: usize = 0x63_e78;
+
 /// A candidate repair: the bit-35 twin and whether bit 35 was cleared in the
 /// bad value.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -514,6 +534,107 @@ fn pool_fix(context: &CONTEXT, base: usize) -> Option<PoolFix> {
     Some(PoolFix { slot, data, rbx })
 }
 
+/// The exact frame shape of the release-element fault (`title+0x5376d58`):
+/// returns `(node, bad, count)` when the hash node, element loop and four
+/// return addresses match. Read-only.
+fn release_shape(context: &CONTEXT, base: usize) -> Option<(u64, u64, u32)> {
+    let rcx = context.Rcx;
+    let rsp = context.Rsp;
+    if rcx != context.Rsi || rsp & 7 != 0 || !readable_range(rsp, 0x100) {
+        return None;
+    }
+    if context.Rbx != 0 || context.R14 != 0 || rcx & 7 != 0 || rcx & BIT35 != 0 {
+        return None;
+    }
+    let base = base as u64;
+    if read_qword(rsp.checked_add(0x28)?)? != base.checked_add(RELEASE_RET_CALLER as u64)? {
+        return None;
+    }
+    if read_qword(rsp.checked_add(0x78)?)? != base.checked_add(RELEASE_RET_DRAIN as u64)? {
+        return None;
+    }
+    if read_qword(rsp.checked_add(0xc8)?)? != base.checked_add(RELEASE_RET_CB as u64)? {
+        return None;
+    }
+    if read_qword(rsp.checked_add(0xf8)?)? != base.checked_add(RELEASE_RET_STEP as u64)? {
+        return None;
+    }
+    let node = read_qword(rsp.checked_add(0x20)?)?;
+    if node & 7 != 0 || !readable_range(node, 0x20) || !writable_range(node.checked_add(0x10)?, 8) {
+        return None;
+    }
+    if read_qword(node.checked_add(0x10)?)? != rcx {
+        return None;
+    }
+    let key = context.R8 as u32;
+    if read_u32(node)? != key {
+        return None;
+    }
+    let count = read_u32(node.checked_add(0xc)?)?;
+    if count == 0 || count > 0x100 || read_u32(node.checked_add(8)?)? != count {
+        return None;
+    }
+    let next = read_qword(node.checked_add(0x18)?)?;
+    if next != 0 && !readable_range(next, 0x20) {
+        return None;
+    }
+    let r9 = context.R9 as u32;
+    if !(0x100..=0x1_0000).contains(&r9) {
+        return None;
+    }
+    let rdx = context.Rdx as u32;
+    if rdx >= r9 || key % r9 != rdx {
+        return None;
+    }
+    if context.R10 & 7 != 0 || !readable_range(context.R10.checked_add(u64::from(rdx).checked_mul(8)?)?, 8) {
+        return None;
+    }
+    if context.Rdi != rsp.checked_add(0xac)? || read_u32(context.Rdi)? != key {
+        return None;
+    }
+    Some((node, rcx, count))
+}
+
+/// The repaired release-element details, after the shape and candidate checks.
+struct ReleaseFix {
+    node: u64,
+    bad: u64,
+    key: u32,
+    count: u32,
+    repair: Repair,
+}
+
+impl ReleaseFix {
+    /// Puts the twin back into `[node+0x10]` and into `rcx`/`rsi`; the
+    /// caller then resumes the same read.
+    fn apply(&self, context: &mut CONTEXT) {
+        // SAFETY: `release_shape` confirmed `node+0x10` is writable.
+        unsafe {
+            (self.node.wrapping_add(0x10) as *mut u64).write_unaligned(self.repair.twin);
+        }
+        context.Rcx = self.repair.twin;
+        context.Rsi = self.repair.twin;
+    }
+}
+
+fn release_fix_with(
+    context: &CONTEXT,
+    base: usize,
+    candidate: impl FnOnce(u64, usize) -> Option<Repair>,
+) -> Option<ReleaseFix> {
+    let (node, bad, count) = release_shape(context, base)?;
+    let span = (count as usize).checked_mul(8)?;
+    let repair = candidate(bad, span)?;
+    if repair.twin & 0xf != 0 || !writable_range(repair.twin, span) {
+        return None;
+    }
+    Some(ReleaseFix { node, bad, key: context.R8 as u32, count, repair })
+}
+
+fn release_fix(context: &CONTEXT, base: usize) -> Option<ReleaseFix> {
+    release_fix_with(context, base, repair_candidate)
+}
+
 /// What the handler does for a matching fault.
 static GUARD: AtomicPtr<usize> = AtomicPtr::new(null_mut());
 /// Repairs made since process start, capped at [`REPAIR_CAP`].
@@ -564,7 +685,7 @@ unsafe fn handle(info: *mut EXCEPTION_POINTERS) -> i32 {
     if is_write != (rip == base + POOL_SITE) {
         return EXCEPTION_CONTINUE_SEARCH;
     }
-    if rip != base + BOUNDS_SITE && rip != base + FEED_SITE && rip != base + FLUSH_SITE && rip != base + POOL_SITE {
+    if rip != base + BOUNDS_SITE && rip != base + FEED_SITE && rip != base + FLUSH_SITE && rip != base + POOL_SITE && rip != base + RELEASE_SITE {
         return EXCEPTION_CONTINUE_SEARCH;
     }
     if rip == base + BOUNDS_SITE {
@@ -741,6 +862,47 @@ unsafe fn handle(info: *mut EXCEPTION_POINTERS) -> i32 {
         }
         return EXCEPTION_CONTINUE_SEARCH;
     }
+    if rip == base + RELEASE_SITE {
+        if let Some(fix) = release_fix(context, base) {
+            if faulted != fix.bad {
+                return EXCEPTION_CONTINUE_SEARCH;
+            }
+            loop {
+                let done = REPAIRED.load(Ordering::Relaxed);
+                if done >= REPAIR_CAP {
+                    if !CAP_SAID.swap(true, Ordering::Relaxed) {
+                        larp_core::deferred_log::log(format_args!(
+                            "title bit35: repair cap of {REPAIR_CAP} reached at title+{:#x}, fault goes on",
+                            rip.wrapping_sub(base)
+                        ));
+                    }
+                    return EXCEPTION_CONTINUE_SEARCH;
+                }
+                if REPAIRED
+                    .compare_exchange_weak(done, done.saturating_add(1), Ordering::AcqRel, Ordering::Relaxed)
+                    .is_ok()
+                {
+                    fix.apply(context);
+                    let n = done.saturating_add(1);
+                    if n <= 8 || n.is_power_of_two() {
+                        larp_core::deferred_log::log(format_args!(
+                            "title bit35: repaired release-array pointer at title+{:#x} ({n}/{REPAIR_CAP}): tid={} bad={:#x} twin={:#x} bit35_was_{} node={:#x} key={:#x} count={}",
+                            rip.wrapping_sub(base),
+                            unsafe { GetCurrentThreadId() },
+                            fix.bad,
+                            fix.repair.twin,
+                            if fix.repair.bit35_was_clear { "clear" } else { "set" },
+                            fix.node,
+                            fix.key as u64,
+                            fix.count
+                        ));
+                    }
+                    return EXCEPTION_CONTINUE_EXECUTION;
+                }
+            }
+        }
+        return EXCEPTION_CONTINUE_SEARCH;
+    }
     EXCEPTION_CONTINUE_SEARCH
 }
 
@@ -757,8 +919,8 @@ pub enum Install {
     RegistrationFailed,
 }
 
-/// The sixteen byte checks, by name and offset in the image.
-const CHECKS: [(&str, usize, &[u8]); 16] = [
+/// The twenty-two byte checks, by name and offset in the image.
+const CHECKS: [(&str, usize, &[u8]); 22] = [
     ("bounds prologue", BOUNDS_PROLOGUE, &BOUNDS_PROLOGUE_BYTES),
     ("bounds site", BOUNDS_SITE, &BOUNDS_SITE_BYTES),
     ("feed prologue", FEED_PROLOGUE, &FEED_PROLOGUE_BYTES),
@@ -775,6 +937,12 @@ const CHECKS: [(&str, usize, &[u8]); 16] = [
     ("pool array", POOL_ARRAY, &POOL_ARRAY_BYTES),
     ("pool clear", POOL_CLEAR, &POOL_CLEAR_BYTES),
     ("pool handler", POOL_HANDLER, &POOL_HANDLER_BYTES),
+    ("release leaf", RELEASE_LEAF, &RELEASE_LEAF_BYTES),
+    ("release site", RELEASE_SITE, &RELEASE_SITE_BYTES),
+    ("release caller", RELEASE_CALLER, &RELEASE_CALLER_BYTES),
+    ("release loop", RELEASE_LOOP, &RELEASE_LOOP_BYTES),
+    ("release drain", RELEASE_DRAIN, &RELEASE_DRAIN_BYTES),
+    ("release step", RELEASE_STEP, &RELEASE_STEP_BYTES),
 ];
 
 /// The last offset the ten checks reach, checked against the image size.
@@ -814,7 +982,7 @@ unsafe fn check_mapped(base: usize, image_size: usize) -> Result<(), SiteMismatc
 /// # Safety
 /// The image is mapped at `base`, stays so, and no title thread runs yet.
 pub unsafe fn install(hash: &str, base: usize, image_size: usize) {
-    const WITHOUT: &str = "pointers that lost bit 35 keep ending the run at title+0x500dbee / +0x4dd4463 / +0x229624 / +0x4dd1df2";
+    const WITHOUT: &str = "pointers that lost bit 35 keep ending the run at title+0x500dbee / +0x4dd4463 / +0x229624 / +0x4dd1df2 / +0x5376d58";
     if larp_core::switch::asked(SWITCH) == Some(false) {
         tracing::info!("title bit35: the title's code stays as it is ({SWITCH}=0); {WITHOUT}");
         return;
@@ -848,11 +1016,12 @@ pub unsafe fn install(hash: &str, base: usize, image_size: usize) {
         return;
     }
     tracing::info!(
-        "hook: title bit-35 pointer repair placed (title+{:#x}, title+{:#x}, title+{:#x}, title+{:#x})",
+        "hook: title bit-35 pointer repair placed (title+{:#x}, title+{:#x}, title+{:#x}, title+{:#x}, title+{:#x})",
         BOUNDS_SITE,
         FEED_SITE,
         FLUSH_SITE,
-        POOL_SITE
+        POOL_SITE,
+        RELEASE_SITE
     );
 }
 
@@ -915,11 +1084,17 @@ mod tests {
         assert_eq!(CHECKS[13], ("pool array", POOL_ARRAY, POOL_ARRAY_BYTES.as_slice()));
         assert_eq!(CHECKS[14], ("pool clear", POOL_CLEAR, POOL_CLEAR_BYTES.as_slice()));
         assert_eq!(CHECKS[15], ("pool handler", POOL_HANDLER, POOL_HANDLER_BYTES.as_slice()));
-        assert_eq!(CHECKS.len(), 16);
+        assert_eq!(CHECKS[16], ("release leaf", RELEASE_LEAF, RELEASE_LEAF_BYTES.as_slice()));
+        assert_eq!(CHECKS[17], ("release site", RELEASE_SITE, RELEASE_SITE_BYTES.as_slice()));
+        assert_eq!(CHECKS[18], ("release caller", RELEASE_CALLER, RELEASE_CALLER_BYTES.as_slice()));
+        assert_eq!(CHECKS[19], ("release loop", RELEASE_LOOP, RELEASE_LOOP_BYTES.as_slice()));
+        assert_eq!(CHECKS[20], ("release drain", RELEASE_DRAIN, RELEASE_DRAIN_BYTES.as_slice()));
+        assert_eq!(CHECKS[21], ("release step", RELEASE_STEP, RELEASE_STEP_BYTES.as_slice()));
+        assert_eq!(CHECKS.len(), 22);
         assert_eq!(FLUSH_SITE_BYTES.as_slice(), &[0x80, 0xb8, 0x11, 0x04, 0x00, 0x00, 0x01, 0x41, 0x8a, 0x86, 0x71, 0x02, 0x00, 0x00, 0x75]);
         // The same byte tables, at relocated offsets in a small image.
-        let mut image = vec![0u8; 0x200];
-        let sites: [(&str, usize, &[u8]); 16] = [
+        let mut image = vec![0u8; 0x300];
+        let sites: [(&str, usize, &[u8]); 22] = [
             ("bounds prologue", 0x00, BOUNDS_PROLOGUE_BYTES.as_slice()),
             ("bounds site", 0x10, BOUNDS_SITE_BYTES.as_slice()),
             ("feed prologue", 0x28, FEED_PROLOGUE_BYTES.as_slice()),
@@ -936,6 +1111,12 @@ mod tests {
             ("pool array", 0x170, POOL_ARRAY_BYTES.as_slice()),
             ("pool clear", 0x190, POOL_CLEAR_BYTES.as_slice()),
             ("pool handler", 0x1B0, POOL_HANDLER_BYTES.as_slice()),
+            ("release leaf", 0x1C0, RELEASE_LEAF_BYTES.as_slice()),
+            ("release site", 0x1E8, RELEASE_SITE_BYTES.as_slice()),
+            ("release caller", 0x200, RELEASE_CALLER_BYTES.as_slice()),
+            ("release loop", 0x210, RELEASE_LOOP_BYTES.as_slice()),
+            ("release drain", 0x220, RELEASE_DRAIN_BYTES.as_slice()),
+            ("release step", 0x230, RELEASE_STEP_BYTES.as_slice()),
         ];
         for &(_, at, bytes) in &sites {
             image[at..at + bytes.len()].copy_from_slice(bytes);
@@ -1253,5 +1434,65 @@ mod tests {
         put_q(&mut stack, 0x30, (base + POOL_RET_DESTROY) as u64);
         put_d(&mut owner, 0x50, 2);
         assert_eq!(pool_shape(&wrong_ret, base), None);
+    }
+
+    #[test]
+    fn release_shape_accepts_the_crash_frame_and_fix_restores_the_array() {
+        let base = 0x7FFA_7C9F_0000usize;
+        let mut stack = vec![0u8; 0x140];
+        let mut node = vec![0u64; 8];
+        let mut table = vec![0u64; 0x600];
+        let rsp = stack.as_mut_ptr() as u64;
+        let node_at = node.as_mut_ptr() as u64;
+        let table_at = table.as_mut_ptr() as u64;
+        let node_b: &mut [u8] = unsafe { std::slice::from_raw_parts_mut(node.as_mut_ptr() as *mut u8, 0x40) };
+        let bad = 0x5_3bfdb900u64;
+        let mut twin_buf = vec![0u64; 8];
+        let twin = twin_buf.as_mut_ptr() as u64;
+        assert_eq!(twin & 0xf, 0);
+        let key = 0xe77fb665u32;
+        put_q(&mut stack, 0x20, node_at);
+        put_q(&mut stack, 0x28, (base + RELEASE_RET_CALLER) as u64);
+        put_q(&mut stack, 0x78, (base + RELEASE_RET_DRAIN) as u64);
+        put_q(&mut stack, 0xc8, (base + RELEASE_RET_CB) as u64);
+        put_q(&mut stack, 0xf8, (base + RELEASE_RET_STEP) as u64);
+        put_d(node_b, 0x00, key);
+        put_d(node_b, 0x08, 4);
+        put_d(node_b, 0x0c, 4);
+        put_q(node_b, 0x10, bad);
+        put_q(node_b, 0x18, 0);
+        put_d(&mut stack, 0xac, key);
+        // SAFETY: a zeroed CONTEXT is valid storage; only the fields read are set.
+        let mut context: CONTEXT = unsafe { std::mem::zeroed() };
+        context.Rsp = rsp;
+        context.Rcx = bad;
+        context.Rsi = bad;
+        context.R8 = key as u64;
+        context.Rdx = (key as u64 % 0x4b1) as u64;
+        context.R9 = 0x4b1;
+        context.R10 = table_at;
+        context.Rdi = rsp + 0xac;
+        assert_eq!(release_shape(&context, base), Some((node_at, bad, 4)));
+        let fix = release_fix_with(&context, base, |b, span| {
+            assert_eq!(b, bad);
+            assert_eq!(span, 32);
+            Some(Repair { twin, bit35_was_clear: true })
+        })
+        .expect("the crash frame matches");
+        let mut after = context;
+        fix.apply(&mut after);
+        assert_eq!(read_qword(node_at + 0x10), Some(twin));
+        assert_eq!(after.Rcx, twin);
+        assert_eq!(after.Rsi, twin);
+        // A wrong key, return address or table index rejects.
+        let mut wrong_key = context;
+        put_d(&mut stack, 0xac, key ^ 1);
+        assert_eq!(release_shape(&wrong_key, base), None);
+        put_d(&mut stack, 0xac, key);
+        put_q(&mut stack, 0x78, 0);
+        assert_eq!(release_shape(&wrong_key, base), None);
+        put_q(&mut stack, 0x78, (base + RELEASE_RET_DRAIN) as u64);
+        wrong_key.Rdx = 0;
+        assert_eq!(release_shape(&wrong_key, base), None);
     }
 }
