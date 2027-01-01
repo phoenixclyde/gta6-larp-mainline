@@ -361,6 +361,8 @@ const RUNTIME_ONLY: &[&str] = &[
     "LARP_DEPTH_READ_SYNC",
     // Which lists the alias pool's heaps wait for (`poolheap::hold_lists`).
     "LARP_ALIAS_HOLD_LISTS",
+    // Which takes of a pooled texture into use are given zeros (`barriers::taken`).
+    "LARP_ALIAS_ZERO_STALE",
     // How long a list's draws keep the buffers they found by address (`descriptor::stage`).
     "LARP_BUFFER_MEMO",
     // Copy-list submission strategy only; it changes no pipeline description or translation.
@@ -2038,6 +2040,10 @@ mod tests {
             ("LARP_DEPTH_READ_SYNC", "1"),
             ("LARP_ALIAS_HOLD_LISTS", "0"),
             ("LARP_ALIAS_HOLD_LISTS", "1"),
+            ("LARP_ALIAS_ZERO_STALE", "0"),
+            ("LARP_ALIAS_ZERO_STALE", "1"),
+            ("LARP_ALIAS_ZERO_STALE", "discard"),
+            ("LARP_ALIAS_ZERO_STALE", "all"),
             ("LARP_COPY_ENHANCED_BARRIER", "0"),
             ("LARP_ASYNC_READBACK_COPY", "0"),
             ("LARP_ASYNC_READBACK_COPY", "1"),

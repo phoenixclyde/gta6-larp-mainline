@@ -1026,6 +1026,11 @@ pub fn plan(safe: bool, strict: bool, cache_dir: &Path, given: Given) -> Plan {
             why: "keep the earlier alias-pool heap release while recovering",
         },
         Override {
+            var: "LARP_ALIAS_ZERO_STALE",
+            value: "0".to_owned(),
+            why: "keep the title's takes of pooled textures as they were",
+        },
+        Override {
             var: "LARP_OVERLAY_CARD_IDLE_TRIM",
             value: "0".to_owned(),
             why: "keep the ordinary overlay card-copy retention policy",
@@ -1438,6 +1443,19 @@ mod tests {
             let p = plan(safe, strict, &cache(), Given::default());
             assert_eq!(value(&p, VAR), Some("0"));
             assert_eq!(value(&p.from_previous_crash(false), VAR), Some("0"));
+        }
+    }
+
+    #[test]
+    fn safe_mode_keeps_pooled_texture_takes_as_they_were() {
+        const VAR: &str = "LARP_ALIAS_ZERO_STALE";
+        assert_eq!(value(&plan(false, false, &cache(), Given::default()), VAR), None);
+        for (safe, strict) in [(true, false), (false, true), (true, true)] {
+            let p = plan(safe, strict, &cache(), Given::default());
+            for p in [p.clone(), p.clone().from_previous_crash(false), p.from_previous_crash(true)] {
+                assert_eq!(value(&p, VAR), Some("0"));
+                assert_eq!(p.overrides.iter().filter(|o| o.var == VAR).count(), 1);
+            }
         }
     }
 

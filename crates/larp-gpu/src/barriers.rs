@@ -1678,7 +1678,7 @@ impl Read {
             // SAFETY: a plain query on a live resource.
             let desc = unsafe { copy.texture.GetDesc() };
             if let Some(taken) = taken(r.layout, r.flags, desc.Flags, desc.Format.0 as u32, desc.SampleDesc.Count) {
-                note_taken(taken);
+                note_taken(taken, r.layout, r.flags, desc.Flags, desc.Format.0 as u32);
                 if !matches!(taken, Taken::Cleared | Taken::Copied) {
                     note_left(|| Left {
                         size: [desc.Width as u32, desc.Height, u32::from(desc.DepthOrArraySize)],
@@ -5273,6 +5273,57 @@ enum Taken {
     Other,
 }
 
+/// Which pooled textures the title takes into use without a discard, or
+/// with one straight into a layout only writing reaches, are given zeros
+/// all the same (`LARP_ALIAS_ZERO_STALE`).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum StaleZero {
+    /// As before: a take with no discard stays as it is.
+    Off,
+    /// A take with no discard into a layout shaders read is given zeros.
+    Read,
+    /// Also one with discard into a layout only writing reaches.
+    Discard,
+    /// Every take is given zeros wherever a clear or a copy can.
+    All,
+}
+
+impl StaleZero {
+    /// Whether a take is sent through the zero routes even where the older
+    /// rule leaves it: `discard` is the title's DISCARD flag and `written`
+    /// is [`written_layout`] without unordered access.
+    fn zeroes(self, discard: bool, written: bool) -> bool {
+        match self {
+            StaleZero::Off => false,
+            StaleZero::Read => !discard && !written,
+            StaleZero::Discard => !written || discard,
+            StaleZero::All => true,
+        }
+    }
+}
+
+/// `LARP_ALIAS_ZERO_STALE`, off unless asked for: a texture sharing the
+/// pool's memory holds other members' last writes where the title takes it
+/// into use without a discard, or with one into a layout it only partly
+/// writes.
+fn alias_zero_stale() -> StaleZero {
+    static ASKED: std::sync::OnceLock<StaleZero> = std::sync::OnceLock::new();
+    *ASKED.get_or_init(|| zero_stale_asked(std::env::var_os("LARP_ALIAS_ZERO_STALE").as_deref()))
+}
+
+/// Reads `LARP_ALIAS_ZERO_STALE`: unset, empty, the off words and any
+/// other value (with a warning) are [`StaleZero::Off`]; the on words and
+/// `read` are [`StaleZero::Read`]; `discard` and `all` are those.
+fn zero_stale_asked(value: Option<&std::ffi::OsStr>) -> StaleZero {
+    const WORDS: &[&str] = &["0", "off", "false", "no", "1", "on", "true", "yes", "read", "discard", "all"];
+    match larp_core::switch::word_in("LARP_ALIAS_ZERO_STALE", value, WORDS) {
+        Some(word) if word.eq_ignore_ascii_case("discard") => StaleZero::Discard,
+        Some(word) if word.eq_ignore_ascii_case("all") => StaleZero::All,
+        Some(word) if ["1", "on", "true", "yes", "read"].iter().any(|on| word.eq_ignore_ascii_case(on)) => StaleZero::Read,
+        _ => StaleZero::Off,
+    }
+}
+
 /// What becomes of a pooled texture of resource flags `made`, `format` and
 /// `samples` at a title entry of `layout` (before and after) and `flags`;
 /// `None` where the entry does not take it into use.
@@ -5294,15 +5345,33 @@ fn taken(
     format: u32,
     samples: u32,
 ) -> Option<Taken> {
+    taken_with(layout, flags, made, format, samples, alias_zero_stale())
+}
+
+/// [`taken`] with the setting of `LARP_ALIAS_ZERO_STALE` given, for the
+/// tests of each setting.
+fn taken_with(
+    layout: [u32; 2],
+    flags: u32,
+    made: windows::Win32::Graphics::Direct3D12::D3D12_RESOURCE_FLAGS,
+    format: u32,
+    samples: u32,
+    zero_stale: StaleZero,
+) -> Option<Taken> {
     use windows::Win32::Graphics::Direct3D12::{D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS};
     if layout[0] != LAYOUT_UNDEFINED || layout[1] == LAYOUT_UNDEFINED {
         return None;
     }
     let unordered = matches!(layout[1], LAYOUT_UNORDERED_ACCESS | LAYOUT_DIRECT_UNORDERED_ACCESS);
     let target = made.contains(D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET);
-    Some(if flags & 1 == 0 {
+    let discard = flags & 1 != 0;
+    let written = written_layout(layout[1]) && !unordered;
+    // A take that zeroes skips the two answers that leave its memory as it
+    // is and goes through the routes a discard into a read layout takes.
+    let zero_it = zero_stale.zeroes(discard, written);
+    Some(if !zero_it && !discard {
         Taken::Kept
-    } else if written_layout(layout[1]) && !unordered {
+    } else if !zero_it && written {
         Taken::Written
     } else if samples > 1 {
         Taken::Samples
@@ -5319,28 +5388,72 @@ fn taken(
 /// counts once, some way into play: what is left as it is then names what a
 /// picture still wrong with the pool shared may come from. Once the line is
 /// said nothing is counted: a load, and no write to the shared counters.
-fn note_taken(taken: Taken) {
+///
+/// The takes with no discard are counted by the layout they go into
+/// (`layout`) and those come as `Other` by what they are (`made`,
+/// `format`), so the one line says where the bytes left in a shared
+/// texture can be read.
+fn note_taken(
+    taken: Taken,
+    layout: [u32; 2],
+    flags: u32,
+    made: windows::Win32::Graphics::Direct3D12::D3D12_RESOURCE_FLAGS,
+    format: u32,
+) {
     use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
     /// A few hundred a frame: about half a minute.
     const SAID_AT: u64 = 1 << 17;
     static SEEN: [AtomicU64; 6] = [const { AtomicU64::new(0) }; 6];
+    /// Takes with no discard: into a layout only writing reaches, into one
+    /// shaders read, into unordered access.
+    static KEPT_IN: [AtomicU64; 3] = [const { AtomicU64::new(0) }; 3];
+    /// Those taken that are `Other`: with the depth flag, and of the rest
+    /// a typeless format.
+    static OTHER: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
     static ALL: AtomicU64 = AtomicU64::new(0);
     if ALL.load(Relaxed) >= SAID_AT {
         return;
     }
     SEEN[taken as usize].fetch_add(1, Relaxed);
+    if flags & 1 == 0 {
+        let unordered = matches!(layout[1], LAYOUT_UNORDERED_ACCESS | LAYOUT_DIRECT_UNORDERED_ACCESS);
+        let at = if written_layout(layout[1]) && !unordered {
+            0
+        } else if unordered {
+            2
+        } else {
+            1
+        };
+        KEPT_IN[at].fetch_add(1, Relaxed);
+    } else if taken == Taken::Other {
+        use windows::Win32::Graphics::Direct3D12::D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL;
+        if made.contains(D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL) {
+            OTHER[0].fetch_add(1, Relaxed);
+        } else if typeless(format) {
+            OTHER[1].fetch_add(1, Relaxed);
+        }
+    }
     if ALL.fetch_add(1, Relaxed) + 1 == SAID_AT {
         let n = |taken: Taken| SEEN[taken as usize].load(Relaxed);
+        let kept = |at: usize| KEPT_IN[at].load(Relaxed);
+        let other = |at: usize| OTHER[at].load(Relaxed);
         tracing::info!(
             "alias pool: of the first {SAID_AT} times the title took a texture that shares memory into use, {} were given \
              zeros by a clear and {} by a copy; left holding what shares their memory: {} discarded to be drawn, cleared or \
-             copied into, {} with no discard, {} of several samples, {} depth textures, typeless targets and others (said once)",
+             copied into, {} with no discard ({} into a layout only writing reaches, {} into one shaders read, {} into \
+             unordered access), {} of several samples, {} depth textures, typeless targets and others ({} with the depth \
+             flag, {} of the rest of a typeless format) (said once)",
             n(Taken::Cleared),
             n(Taken::Copied),
             n(Taken::Written),
             n(Taken::Kept),
+            kept(0),
+            kept(1),
+            kept(2),
             n(Taken::Samples),
             n(Taken::Other),
+            other(0),
+            other(1),
         );
     }
 }
@@ -8697,7 +8810,7 @@ mod tests {
             LAYOUT_COPY_SOURCE,
             LAYOUT_DIRECT_GENERIC_READ,
         ] {
-            let taken = |flags, made, format, samples| taken([u, to], flags, made, format, samples);
+            let taken = |flags, made, format, samples| taken_with([u, to], flags, made, format, samples, StaleZero::Off);
             assert_eq!(taken(1, TARGET | UNORDERED, R11G11B10, 1), Some(Taken::Cleared), "layout {to}");
             assert_eq!(taken(1, UNORDERED, R11G11B10, 1), Some(Taken::Copied), "layout {to}");
             assert_eq!(taken(1, UNORDERED, RGBA8_TYPELESS, 1), Some(Taken::Copied), "layout {to}");
@@ -8708,13 +8821,139 @@ mod tests {
             assert_eq!(taken(1, NONE, R11G11B10, 1), Some(Taken::Other), "layout {to}");
         }
         for to in [LAYOUT_RENDER_TARGET, LAYOUT_DEPTH_STENCIL_WRITE, LAYOUT_COPY_DEST, LAYOUT_RESOLVE_DEST] {
-            assert_eq!(taken([u, to], 1, TARGET | UNORDERED, R11G11B10, 1), Some(Taken::Written), "layout {to}");
+            assert_eq!(taken_with([u, to], 1, TARGET | UNORDERED, R11G11B10, 1, StaleZero::Off), Some(Taken::Written), "layout {to}");
         }
         // Not taken into use: it was before, or is let go.
-        assert_eq!(taken([LAYOUT_RENDER_TARGET, LAYOUT_UNORDERED_ACCESS], 1, TARGET, R11G11B10, 1), None);
-        assert_eq!(taken([LAYOUT_SHADER_RESOURCE, u], 1, TARGET, R11G11B10, 1), None);
+        assert_eq!(taken_with([LAYOUT_RENDER_TARGET, LAYOUT_UNORDERED_ACCESS], 1, TARGET, R11G11B10, 1, StaleZero::Off), None);
+        assert_eq!(taken_with([LAYOUT_SHADER_RESOURCE, u], 1, TARGET, R11G11B10, 1, StaleZero::Off), None);
         // The host's own constants for the clear's barriers (D3D12's).
         assert_eq!((SYNC_RENDER_TARGET, ACCESS_RENDER_TARGET), (0x40, 0x8));
+    }
+
+    /// `LARP_ALIAS_ZERO_STALE` reads the off words, the on words with
+    /// `read`, `discard` and `all`; unset, blank and any other value are
+    /// off (the last with a warning from the shared switch reader).
+    #[test]
+    fn zero_stale_switch_reads_its_words() {
+        use std::ffi::OsStr;
+        let asked = |value: Option<&str>| zero_stale_asked(value.map(OsStr::new));
+        assert_eq!(asked(None), StaleZero::Off, "unset");
+        for off in ["", " ", "0", "off", "OFF", "false", "no", " 0 ", "maybe", "2", "discards", "every"] {
+            assert_eq!(asked(Some(off)), StaleZero::Off, "{off:?}");
+        }
+        for read in ["1", "on", "true", "yes", "read", " ON ", "READ", "1 "] {
+            assert_eq!(asked(Some(read)), StaleZero::Read, "{read:?}");
+        }
+        for discard in ["discard", "Discard", " DISCARD "] {
+            assert_eq!(asked(Some(discard)), StaleZero::Discard, "{discard:?}");
+        }
+        for all in ["all", "ALL", " all "] {
+            assert_eq!(asked(Some(all)), StaleZero::All, "{all:?}");
+        }
+    }
+
+    /// What each `LARP_ALIAS_ZERO_STALE` setting does to a take of a pooled
+    /// texture: `Off` keeps the older rule for every layout and kind, and
+    /// each setting sends the takes it names through the clear or the copy
+    /// that gives zeros. What can be given zeros by neither (several
+    /// samples, a typeless target, a depth texture with no render target)
+    /// stays as it was.
+    #[test]
+    fn zero_stale_sends_more_pooled_takes_through_the_zero_routes() {
+        use windows::Win32::Graphics::Direct3D12::{
+            D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL as DEPTH, D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET as TARGET,
+            D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS as UNORDERED, D3D12_RESOURCE_FLAG_NONE as NONE,
+        };
+        const R11G11B10: u32 = 26;
+        const RGBA8_TYPELESS: u32 = 27;
+        let u = LAYOUT_UNDEFINED;
+        let at = |to, flags, made, format, samples, zero_stale| {
+            taken_with([u, to], flags, made, format, samples, zero_stale)
+        };
+        let read_layouts = [
+            LAYOUT_UNORDERED_ACCESS,
+            LAYOUT_DIRECT_UNORDERED_ACCESS,
+            LAYOUT_SHADER_RESOURCE,
+            LAYOUT_COPY_SOURCE,
+            LAYOUT_DIRECT_GENERIC_READ,
+            LAYOUT_GENERIC_READ,
+            LAYOUT_COMMON,
+            LAYOUT_DEPTH_STENCIL_READ,
+        ];
+        let write_layouts = [
+            LAYOUT_RENDER_TARGET,
+            LAYOUT_DEPTH_STENCIL_WRITE,
+            LAYOUT_COPY_DEST,
+            LAYOUT_RESOLVE_DEST,
+            LAYOUT_DIRECT_COPY_DEST,
+        ];
+        // Off: the regression lock, the same answer for every layout.
+        for to in read_layouts {
+            assert_eq!(at(to, 1, TARGET | UNORDERED, R11G11B10, 1, StaleZero::Off), Some(Taken::Cleared), "layout {to}");
+            assert_eq!(at(to, 1, UNORDERED, R11G11B10, 1, StaleZero::Off), Some(Taken::Copied), "layout {to}");
+            assert_eq!(at(to, 1, UNORDERED, RGBA8_TYPELESS, 1, StaleZero::Off), Some(Taken::Copied), "layout {to}");
+            assert_eq!(at(to, 1, TARGET | UNORDERED, RGBA8_TYPELESS, 1, StaleZero::Off), Some(Taken::Other), "layout {to}");
+            assert_eq!(at(to, 0, TARGET | UNORDERED, R11G11B10, 1, StaleZero::Off), Some(Taken::Kept), "layout {to}");
+            assert_eq!(at(to, 1, TARGET, R11G11B10, 4, StaleZero::Off), Some(Taken::Samples), "layout {to}");
+            assert_eq!(at(to, 1, DEPTH, 40, 1, StaleZero::Off), Some(Taken::Other), "layout {to}");
+            assert_eq!(at(to, 1, NONE, R11G11B10, 1, StaleZero::Off), Some(Taken::Other), "layout {to}");
+        }
+        for to in write_layouts {
+            assert_eq!(at(to, 1, TARGET | UNORDERED, R11G11B10, 1, StaleZero::Off), Some(Taken::Written), "layout {to}");
+            assert_eq!(at(to, 1, TARGET, R11G11B10, 4, StaleZero::Off), Some(Taken::Written), "layout {to}");
+            assert_eq!(at(to, 1, DEPTH, 40, 1, StaleZero::Off), Some(Taken::Written), "layout {to}");
+            assert_eq!(at(to, 0, TARGET | UNORDERED, R11G11B10, 1, StaleZero::Off), Some(Taken::Kept), "layout {to}");
+            assert_eq!(at(to, 0, TARGET, R11G11B10, 4, StaleZero::Off), Some(Taken::Kept), "layout {to}");
+        }
+
+        // Read: takes with no discard into a layout shaders read.
+        assert_eq!(at(LAYOUT_SHADER_RESOURCE, 0, TARGET | UNORDERED, R11G11B10, 1, StaleZero::Read), Some(Taken::Cleared));
+        assert_eq!(at(LAYOUT_GENERIC_READ, 0, UNORDERED, R11G11B10, 1, StaleZero::Read), Some(Taken::Copied));
+        assert_eq!(at(LAYOUT_DIRECT_GENERIC_READ, 0, UNORDERED, R11G11B10, 1, StaleZero::Read), Some(Taken::Copied));
+        assert_eq!(at(LAYOUT_RENDER_TARGET, 0, TARGET | UNORDERED, R11G11B10, 1, StaleZero::Read), Some(Taken::Kept));
+        assert_eq!(at(LAYOUT_SHADER_RESOURCE, 0, DEPTH, 40, 1, StaleZero::Read), Some(Taken::Other));
+        assert_eq!(at(LAYOUT_SHADER_RESOURCE, 0, TARGET | UNORDERED, RGBA8_TYPELESS, 1, StaleZero::Read), Some(Taken::Other));
+        assert_eq!(at(LAYOUT_SHADER_RESOURCE, 0, NONE, R11G11B10, 1, StaleZero::Read), Some(Taken::Other));
+        assert_eq!(at(LAYOUT_SHADER_RESOURCE, 0, TARGET, R11G11B10, 4, StaleZero::Read), Some(Taken::Samples));
+        // With a discard, Read leaves the take as it was.
+        assert_eq!(at(LAYOUT_SHADER_RESOURCE, 1, TARGET, R11G11B10, 4, StaleZero::Read), Some(Taken::Samples));
+        assert_eq!(at(LAYOUT_RENDER_TARGET, 1, TARGET | UNORDERED, R11G11B10, 1, StaleZero::Read), Some(Taken::Written));
+        assert_eq!(at(LAYOUT_DEPTH_STENCIL_WRITE, 1, DEPTH, 40, 1, StaleZero::Read), Some(Taken::Written));
+        // With unordered access, written is false, so a take with a discard is
+        // already given zeros.
+        assert_eq!(at(LAYOUT_UNORDERED_ACCESS, 1, TARGET, R11G11B10, 1, StaleZero::Read), Some(Taken::Cleared));
+
+        // Discard: also a take with a discard into a layout only writing reaches.
+        assert_eq!(at(LAYOUT_RENDER_TARGET, 1, TARGET | UNORDERED, R11G11B10, 1, StaleZero::Discard), Some(Taken::Cleared));
+        assert_eq!(at(LAYOUT_COPY_DEST, 1, TARGET, R11G11B10, 1, StaleZero::Discard), Some(Taken::Cleared));
+        assert_eq!(at(LAYOUT_RESOLVE_DEST, 1, TARGET, R11G11B10, 1, StaleZero::Discard), Some(Taken::Cleared));
+        assert_eq!(at(LAYOUT_DIRECT_COPY_DEST, 1, TARGET, R11G11B10, 1, StaleZero::Discard), Some(Taken::Cleared));
+        assert_eq!(at(LAYOUT_DEPTH_STENCIL_WRITE, 1, DEPTH, 40, 1, StaleZero::Discard), Some(Taken::Other));
+        assert_eq!(at(LAYOUT_RENDER_TARGET, 1, TARGET | UNORDERED, RGBA8_TYPELESS, 1, StaleZero::Discard), Some(Taken::Other));
+        assert_eq!(at(LAYOUT_RENDER_TARGET, 1, TARGET, R11G11B10, 4, StaleZero::Discard), Some(Taken::Samples));
+        // A take with no discard into a layout only writing reaches stays Kept:
+        // no discard keeps what was written, which is not to be cleared.
+        assert_eq!(at(LAYOUT_RENDER_TARGET, 0, TARGET, R11G11B10, 1, StaleZero::Discard), Some(Taken::Kept));
+        assert_eq!(at(LAYOUT_COPY_DEST, 0, TARGET, R11G11B10, 1, StaleZero::Discard), Some(Taken::Kept));
+        // A take with no discard into a layout shaders read is given zeros too.
+        assert_eq!(at(LAYOUT_SHADER_RESOURCE, 0, TARGET | UNORDERED, R11G11B10, 1, StaleZero::Discard), Some(Taken::Cleared));
+        assert_eq!(at(LAYOUT_SHADER_RESOURCE, 0, UNORDERED, R11G11B10, 1, StaleZero::Discard), Some(Taken::Copied));
+
+        // All: every take, with or without discard, wherever a clear or a copy can.
+        assert_eq!(at(LAYOUT_RENDER_TARGET, 0, TARGET | UNORDERED, R11G11B10, 1, StaleZero::All), Some(Taken::Cleared));
+        assert_eq!(at(LAYOUT_COPY_DEST, 0, TARGET, R11G11B10, 1, StaleZero::All), Some(Taken::Cleared));
+        assert_eq!(at(LAYOUT_SHADER_RESOURCE, 0, UNORDERED, R11G11B10, 1, StaleZero::All), Some(Taken::Copied));
+        assert_eq!(at(LAYOUT_SHADER_RESOURCE, 1, DEPTH, 40, 1, StaleZero::All), Some(Taken::Other));
+        assert_eq!(at(LAYOUT_RENDER_TARGET, 1, TARGET | UNORDERED, RGBA8_TYPELESS, 1, StaleZero::All), Some(Taken::Other));
+        assert_eq!(at(LAYOUT_RENDER_TARGET, 0, TARGET, R11G11B10, 4, StaleZero::All), Some(Taken::Samples));
+        assert_eq!(at(LAYOUT_RENDER_TARGET, 1, TARGET, R11G11B10, 4, StaleZero::All), Some(Taken::Samples));
+
+        // Not taken into use under any setting.
+        for zero_stale in [StaleZero::Off, StaleZero::Read, StaleZero::Discard, StaleZero::All] {
+            assert_eq!(taken_with([LAYOUT_RENDER_TARGET, LAYOUT_UNORDERED_ACCESS], 1, TARGET, R11G11B10, 1, zero_stale), None);
+            assert_eq!(taken_with([u, u], 1, TARGET, R11G11B10, 1, zero_stale), None);
+            assert_eq!(taken_with([LAYOUT_SHADER_RESOURCE, u], 1, TARGET, R11G11B10, 1, zero_stale), None);
+        }
     }
 
     /// A texture left as it is is named once for each shape and use, and no
