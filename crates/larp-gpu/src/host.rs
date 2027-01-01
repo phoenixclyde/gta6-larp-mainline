@@ -6,7 +6,7 @@
 //! in the timing run every submission is waited for, so CPU and GPU never
 //! overlap there.
 
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Mutex, OnceLock};
 
 use windows::Win32::Devices::Display::{
@@ -17102,6 +17102,71 @@ impl Flight {
     }
 }
 
+/// Whether a vector's length is backed by its allocation and its pointer can
+/// be walked. A single-bit upset in a vector header can leave an empty list's
+/// pointer the empty vector's dangling one while raising its length to a
+/// power of two (T-772: `back` length 0 -> 1 << 15, capacity 0, pointer 8);
+/// walking that slice then faults. The Windows heap lives far above 64 KiB.
+fn list_walkable(len: usize, cap: usize, ptr: usize) -> bool {
+    len <= cap && (len == 0 || ptr >= 0x10000)
+}
+
+/// Clears a list whose length no allocation backs (see [`list_walkable`]) and
+/// logs the first one "(said once)". The old list is forgotten, never
+/// dropped: a drop would walk and free what the bad length claims to hold.
+fn mend_list<T>(list: &mut Vec<T>, flight: u64, name: &str) -> bool {
+    let (len, cap, ptr) = (list.len(), list.capacity(), list.as_ptr() as usize);
+    if list_walkable(len, cap, ptr) {
+        return false;
+    }
+    static SAID: AtomicBool = AtomicBool::new(false);
+    if !SAID.swap(true, Ordering::Relaxed) {
+        tracing::warn!(
+            "relay: a flight's list length is not backed by its allocation (said once): flight {flight} {name} length {len} entries, capacity {cap} entries, pointer {ptr:#x}; cleared"
+        );
+    }
+    std::mem::forget(std::mem::replace(list, Vec::new()));
+    true
+}
+
+/// Mends the lists a landing walks (T-772); bitwise or so every list is
+/// checked. Returns whether any was cleared.
+fn mend_flight_lists(flight: &mut Flight) -> bool {
+    let n = flight.number;
+    mend_list(&mut flight.lists, n, "lists")
+        | mend_list(&mut flight.order, n, "order")
+        | mend_list(&mut flight.back, n, "back")
+        | mend_list(&mut flight.closed, n, "closed")
+        | mend_list(&mut flight.backs, n, "backs")
+        | mend_list(&mut flight.layers, n, "layers")
+}
+
+#[cfg(test)]
+mod relay_list_mend_tests {
+    use super::{list_walkable, mend_list};
+
+    #[test]
+    fn a_length_no_allocation_backs_is_not_walkable() {
+        // T-772: the header left by a bit-15 upset of an empty `back` list.
+        assert!(!list_walkable(1 << 15, 0, 8));
+        // Positive controls: an empty list's dangling pointer, and a list
+        // whose allocation holds its length.
+        assert!(list_walkable(0, 0, 8));
+        assert!(list_walkable(3, 4, 0x1_0000_0000));
+        // Decoys the guard must reject: length above capacity, and a pointer
+        // still in the dangling range with a length set.
+        assert!(!list_walkable(5, 4, 0x1_0000_0000));
+        assert!(!list_walkable(1, 4, 8));
+    }
+
+    #[test]
+    fn mend_leaves_a_sound_list_alone() {
+        let mut ok: Vec<(usize, usize)> = vec![(1, 2), (3, 4)];
+        assert!(!mend_list(&mut ok, 1, "back"));
+        assert_eq!(ok, [(1, 2), (3, 4)]);
+    }
+}
+
 // Collected under the existing deferred and recording guards. No list locks
 // or lazy Touch construction while LINE is held.
 #[derive(Clone, Copy, Default)]
@@ -23684,10 +23749,16 @@ impl Host {
     /// then, in the line's order, each flight's read-backs, its
     /// bottom-of-pipe writes and the fence signals behind it. Title memory
     /// is complete before the title is told anything.
-    fn relay_land(&self, items: Vec<Late>, fetch: &mut Option<RelayFetch>) {
+    fn relay_land(&self, mut items: Vec<Late>, fetch: &mut Option<RelayFetch>) {
         let _zone = larp_tracy::zone!("relay: land flights");
         let landing = std::time::Instant::now();
         let _phase = crate::vmcalls::enter(crate::vmcalls::Phase::RelayLand);
+        // T-772: mend a flight's lists before any landing step walks them.
+        for item in items.iter_mut() {
+            if let Late::Run(flight) = item {
+                mend_flight_lists(flight);
+            }
+        }
         {
             let flights = flights_in_items(&items);
             if let Some(lane) = &self.readback_lane
@@ -23771,8 +23842,9 @@ impl Host {
             written.clear();
             by_copy.clear();
             *lists = 0;
-            for item in items.iter() {
+            for item in items.iter_mut() {
                 if let Late::Run(flight) = item {
+                    mend_flight_lists(flight);
                     *lists += flight.order.len().max(1);
                     append_flight_ranges(written, by_copy, flight_ranges(&flight.back, &flight.backs, &flight.closed));
                 }
