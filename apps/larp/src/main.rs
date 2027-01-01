@@ -39,6 +39,8 @@ mod hooks;
 mod host_name;
 mod hud_virtual;
 mod inspect;
+#[cfg(windows)]
+mod mi_abort;
 mod mips;
 mod mods;
 #[cfg(windows)]
@@ -186,6 +188,8 @@ fn init_mimalloc_tuning() {
             mi_option_set_default(MI_OPTION_PURGE_DELAY, PURGE_DELAY_MS);
             mi_option_set_default(MI_OPTION_PAGE_COMMIT_ON_DEMAND, 1);
         }
+        #[cfg(windows)]
+        mi_abort::install();
         MIMALLOC_TUNED.store(2, Release);
     } else {
         while MIMALLOC_TUNED.load(Acquire) != 2 {
