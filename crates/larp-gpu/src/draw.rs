@@ -12647,6 +12647,13 @@ impl State {
         let recorded = self.record_before(list, kind == DISPATCH, || {
             format!("indirect kind {kind} max {max} stride {stride} at {arguments:#x}{}", if parts.is_some() { " in parts" } else { "" })
         });
+        // (The same waits a direct dispatch gets, counted apart: the title's
+        // exposure sums are metered by one program.)
+        if kind == DISPATCH {
+            for stage in &p.stages {
+                crate::barriers::exposure_wait_indirect(list, &stage.shader.hash);
+            }
+        }
         // (`execute_split` counts its parts itself.)
         if kind == DISPATCH && parts.is_none() {
             crate::barriers::compute_run(list, max);

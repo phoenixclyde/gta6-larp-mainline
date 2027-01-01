@@ -351,6 +351,8 @@ const RUNTIME_ONLY: &[&str] = &[
     "LARP_ALIAS_SHARE",
     // Which heap of the alias pool a resource lies in (`poolheap::ways`).
     "LARP_ALIAS_SPLIT_KINDS",
+    // Whether the alias pool's buffers take part in the shared layout (`poolheap::lay_out`).
+    "LARP_ALIAS_SHARE_BUFFERS",
     // One barrier ahead of a pooled texture's first use (`poolheap::first_use`).
     "LARP_ALIAS_INIT",
     // Only which flag a pooled volume is made with.
@@ -2033,6 +2035,8 @@ mod tests {
             ("LARP_ALIAS_SHARE", "1"),
             ("LARP_ALIAS_SPLIT_KINDS", "0"),
             ("LARP_ALIAS_SPLIT_KINDS", "1"),
+            ("LARP_ALIAS_SHARE_BUFFERS", "0"),
+            ("LARP_ALIAS_SHARE_BUFFERS", "1"),
             ("LARP_ALIAS_HEAP_MAX_MB", "0"),
             ("LARP_ALIAS_HEAP_MAX_MB", "512"),
             ("LARP_ALIAS_WAITS", "0"),

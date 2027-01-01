@@ -477,6 +477,18 @@ fn hold_lists_asked(value: Option<&std::ffi::OsStr>) -> bool {
     larp_core::switch::asked_in("LARP_ALIAS_HOLD_LISTS", value).unwrap_or(true)
 }
 
+/// `LARP_ALIAS_SHARE_BUFFERS`, on unless switched off: the pool's buffer
+/// members lie inside the shared layout, in their own heap where kinds are
+/// split. `0` leaves every buffer out, so it gets memory of its own (T-774).
+pub(crate) fn share_buffers() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| share_buffers_asked(std::env::var_os("LARP_ALIAS_SHARE_BUFFERS").as_deref()))
+}
+
+fn share_buffers_asked(value: Option<&std::ffi::OsStr>) -> bool {
+    larp_core::switch::asked_in("LARP_ALIAS_SHARE_BUFFERS", value).unwrap_or(true)
+}
+
 /// `texture` was just placed in a pool's heap in host layout `layout`: it is
 /// discarded once, ahead of the next submission. Called before anything can
 /// name the texture, so no submission that does goes ahead of that.
@@ -1141,6 +1153,24 @@ mod hold_lists_tests {
         }
         for value in [Some("0"), Some("off"), Some("false"), Some("no"), Some(" OFF ")] {
             assert!(!hold_lists_asked(value.map(OsStr::new)), "{value:?}");
+        }
+    }
+}
+
+#[cfg(test)]
+mod share_buffers_tests {
+    use super::share_buffers_asked;
+    use std::ffi::OsStr;
+
+    /// `LARP_ALIAS_SHARE_BUFFERS`: unset or an on word shares the pool's
+    /// buffers as before; only an off word leaves them out (T-774).
+    #[test]
+    fn alias_share_buffers_defaults_on_and_turns_off_only_by_an_off_word() {
+        for value in [None, Some(""), Some("1"), Some("on"), Some("true"), Some("yes"), Some(" ON "), Some("typo")] {
+            assert!(share_buffers_asked(value.map(OsStr::new)), "{value:?}");
+        }
+        for value in [Some("0"), Some("off"), Some("false"), Some("no"), Some(" OFF ")] {
+            assert!(!share_buffers_asked(value.map(OsStr::new)), "{value:?}");
         }
     }
 }
@@ -1974,6 +2004,34 @@ fn lay_out(
             )
         };
         ones.push(One { address, span, desc: m.desc, size, alignment, kind: kind(&m.desc) });
+    }
+    // What each kind of member comes to with memory of its own, once per layout.
+    {
+        let mut by = [(0u64, 0u64); 3];
+        for o in &ones {
+            by[o.kind].0 += 1;
+            by[o.kind].1 += o.size;
+        }
+        tracing::info!(
+            "alias pool by kind: targets {} members {} MiB; other textures {} members {} MiB; buffers {} members {} MiB",
+            by[0].0,
+            by[0].1 >> 20,
+            by[1].0,
+            by[1].1 >> 20,
+            by[2].0,
+            by[2].1 >> 20,
+        );
+    }
+    if !share_buffers() {
+        let (count, bytes) = ones
+            .iter()
+            .filter(|o| o.kind == 2)
+            .fold((0u64, 0u64), |(n, b), o| (n + 1, b + o.size));
+        ones.retain(|o| o.kind != 2);
+        tracing::info!(
+            "alias pool: buffers are not shared (LARP_ALIAS_SHARE_BUFFERS=0): {count} members, {} MiB get memory of their own",
+            bytes >> 20
+        );
     }
     let own: u64 = ones.iter().map(|o| o.size).sum();
     // The figure [`crate::cardmem::share_pool_of`] goes by, for every run:

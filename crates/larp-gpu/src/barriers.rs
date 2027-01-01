@@ -1726,6 +1726,12 @@ impl Read {
             };
             if let Some(taken) = taken {
                 note_taken(taken, r.layout, r.flags, desc.Flags, desc.Format.0 as u32, desc.SampleDesc.Count);
+                if desc.Width <= 64
+                    && desc.Height <= 64
+                    && desc.Dimension != windows::Win32::Graphics::Direct3D12::D3D12_RESOURCE_DIMENSION_BUFFER
+                {
+                    note_small_take(&desc, taken, r.layout[1], r.flags);
+                }
                 if r.sub[0] != ALL_SUBRESOURCES {
                     note_gap(6);
                     if matches!(taken, Taken::Cleared | Taken::Copied) {
@@ -3854,6 +3860,30 @@ fn exposure_flush(list: &HostList, hash: &str) {
 /// everything ([`FULL`]); this one names the compute stage and unordered access only.
 /// About one barrier a frame. Why the console needs none there is not known.
 pub(crate) fn exposure_wait(list: &HostList, hash: &str) {
+    exposure_wait_on(list, hash, false);
+}
+
+/// Ahead of a dispatch of `hash` made through `ExecuteIndirect`: the same
+/// waits [`exposure_wait`] records for a direct dispatch, counted apart
+/// (T-774). If the title's sums go through an indirect dispatch, this is
+/// where their barrier can be recorded; the counters say whether they do.
+pub(crate) fn exposure_wait_indirect(list: &HostList, hash: &str) {
+    exposure_wait_on(list, hash, true);
+}
+
+/// Dispatches of the title's two exposure programs seen, by path: 0
+/// [`EXPOSURE_SUMS`] direct, 1 [`EXPOSURE_CLEARS`] direct, 2 sums indirect, 3
+/// clears indirect (T-774). Said on the `alias pool routes` line.
+static EXPOSURE_SEEN: [std::sync::atomic::AtomicU64; 4] =
+    [const { std::sync::atomic::AtomicU64::new(0) }; 4];
+
+fn exposure_wait_on(list: &HostList, hash: &str, indirect: bool) {
+    use std::sync::atomic::Ordering::Relaxed;
+    if hash.eq_ignore_ascii_case(EXPOSURE_SUMS) {
+        EXPOSURE_SEEN[usize::from(indirect) * 2].fetch_add(1, Relaxed);
+    } else if hash.eq_ignore_ascii_case(EXPOSURE_CLEARS) {
+        EXPOSURE_SEEN[usize::from(indirect) * 2 + 1].fetch_add(1, Relaxed);
+    }
     exposure_flush(list, hash);
     if !exposure_waits(exposure_wait_asked(), hash) {
         return;
@@ -5585,6 +5615,45 @@ fn note_typeless_clear(
     }
 }
 
+/// Pooled textures at most 64 pixels on each side: counted whole-run and the
+/// first eight shapes said once (T-774). The title's auto-exposure state is a
+/// small persistent target; whether it shares heap memory and what take does
+/// to it shows here.
+static SMALL_TAKES: [std::sync::atomic::AtomicU64; 3] =
+    [const { std::sync::atomic::AtomicU64::new(0) }; 3];
+
+fn note_small_take(
+    desc: &windows::Win32::Graphics::Direct3D12::D3D12_RESOURCE_DESC,
+    taken: Taken,
+    layout: u32,
+    flags: u32,
+) {
+    use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+    static SAID: AtomicU64 = AtomicU64::new(0);
+    SMALL_TAKES[0].fetch_add(1, Relaxed);
+    if matches!(taken, Taken::Cleared | Taken::Copied) {
+        SMALL_TAKES[1].fetch_add(1, Relaxed);
+    }
+    let unordered = matches!(layout, LAYOUT_UNORDERED_ACCESS | LAYOUT_DIRECT_UNORDERED_ACCESS);
+    if !written_layout(layout) && !unordered {
+        SMALL_TAKES[2].fetch_add(1, Relaxed);
+    }
+    if SAID.fetch_add(1, Relaxed) < 8 {
+        tracing::info!(
+            "alias pool small: {}x{}x{} mips {} format {} flags {:#x} samples {} into layout {} discard {} {taken:?}",
+            desc.Width,
+            desc.Height,
+            desc.DepthOrArraySize,
+            desc.MipLevels,
+            desc.Format.0,
+            desc.Flags.0,
+            desc.SampleDesc.Count,
+            layout,
+            flags & 1
+        );
+    }
+}
+
 fn note_gap(at: usize) {
     use std::sync::atomic::Ordering::Relaxed;
     if !GAPS_OVER.load(Relaxed) {
@@ -5623,7 +5692,8 @@ fn note_taken(
              emitted: clear {} depth {}, zero copies {}; skipped: empty range {}, typeless no member {}, no view \
              kind {}, no host {}, no view slots {}; depth: no format {}, empty range {}, no view kind (3D) {}, no \
              host {}, no view slots {}; copy no host {}; batches refused {}; partial takes zeroed {} (into read {}); \
-             takes off direct lists {}",
+             takes off direct lists {}; exposure: sums {} direct {} indirect, clears {} direct {} indirect; small \
+             (<=64 px) pooled takes {} (zeroed {}, into read {})",
             TAKES_ALL.load(Relaxed),
             seen(Taken::Cleared),
             seen(Taken::Copied),
@@ -5649,6 +5719,13 @@ fn note_taken(
             out(15),
             out(16),
             out(17),
+            EXPOSURE_SEEN[0].load(Relaxed),
+            EXPOSURE_SEEN[2].load(Relaxed),
+            EXPOSURE_SEEN[1].load(Relaxed),
+            EXPOSURE_SEEN[3].load(Relaxed),
+            SMALL_TAKES[0].load(Relaxed),
+            SMALL_TAKES[1].load(Relaxed),
+            SMALL_TAKES[2].load(Relaxed),
         );
     }
     SEEN[taken as usize].fetch_add(1, Relaxed);
@@ -6593,7 +6670,7 @@ fn clear_depth_view(
 
 /// One clear spans the selected array slices of a mip, or all its depth for 3D.
 fn clear_view(
-    desc: &D3D12_RESOURCE_DESC,
+    _desc: &D3D12_RESOURCE_DESC,
     kind: RtvKind,
     mip: u32,
     slice_range: &std::ops::Range<u32>,
