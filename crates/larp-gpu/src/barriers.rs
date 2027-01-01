@@ -1766,6 +1766,7 @@ impl Read {
                             note_gap(18);
                             if zeroed_partial {
                                 route_out(16);
+                                note_partial_read_take(&desc, r.sub, r.layout, r.flags, taken);
                             }
                         }
                     }
@@ -5649,6 +5650,44 @@ fn note_small_take(
             desc.Flags.0,
             desc.SampleDesc.Count,
             layout,
+            flags & 1
+        );
+    }
+}
+
+/// Says the first eight pooled takes that zero only a subresource range and
+/// leave the texture in a layout shaders read (T-775): what the texture is
+/// and which subresources were named, so the unnamed ones that keep the
+/// previous member's bytes can be told apart. The event is rare (a few
+/// thousand in a run, mostly at load).
+fn note_partial_read_take(
+    desc: &windows::Win32::Graphics::Direct3D12::D3D12_RESOURCE_DESC,
+    sub: [u32; 6],
+    layout: [u32; 2],
+    flags: u32,
+    taken: Taken,
+) {
+    use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+    static SAID: AtomicU64 = AtomicU64::new(0);
+    if SAID.fetch_add(1, Relaxed) < 8 {
+        tracing::info!(
+            "alias pool partial read: {}x{}x{} mips {} format {} flags {:#x} samples {} \
+             sub [{}, {}, {}, {}, {}, {}] layout {}>{} discard {} {taken:?}",
+            desc.Width,
+            desc.Height,
+            desc.DepthOrArraySize,
+            desc.MipLevels,
+            desc.Format.0,
+            desc.Flags.0,
+            desc.SampleDesc.Count,
+            sub[0],
+            sub[1],
+            sub[2],
+            sub[3],
+            sub[4],
+            sub[5],
+            layout[0],
+            layout[1],
             flags & 1
         );
     }
