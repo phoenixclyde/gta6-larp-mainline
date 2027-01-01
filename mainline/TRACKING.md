@@ -1,6 +1,6 @@
 # Tracking — what we watch and how it stays current
 
-Maintained for `phoenixclyde/gta6-larp-mainline`. Last manual review: **2026-12-20 03:25 GMT+8**（T-104 复核快照 CHANGED 3：larpcity 08d3ea9956 / vodka-rdna v1.5.0-pre.1 / Jaxe v2026.12.19.1；已更新 PROJECTS/BACKPORTS）。
+Maintained for `phoenixclyde/gta6-larp-mainline`. Last manual review: **2027-01-01 23:30 GMT+8（R-197 全量复核：主线 1295 提交 + 三方 206 提交 + 新项目；sources.json 加 8 个提交观察仓；PROJECTS §8、BACKPORTS R-197 节已更新）。**
 
 ## Sources watched
 
@@ -66,3 +66,10 @@ Maintained for `phoenixclyde/gta6-larp-mainline`. Last manual review: **2026-12-
 The live table is `mainline/upstream-status.md`.
 
 > **Base drift (resolved 2026-12-20 03:2x, D-012)**: upstream main `6213361c` → `08d3ea9956`; we rebased the 12 local commits onto it and rebuilt prod exe **`087E967E`** (35,860,992 B), deployed to `Larp-prod`; `car_gate pre` READY. New-baseline on-track car verification = T-109 (next P2-1 car). Future upstream sync uses `git merge origin/main` (main is force-push protected, D-013).
+
+## 2027-01-01 R-197 全量复核记录
+
+- `sources.json` 新增提交观察：**core** `clancy`（ka1qux/clancy-larp，GPL-3.0-or-later，★696，v3.1.18）、`xiaohu`（larpxiaohu/xiaohu-launcher，GPL-3.0，★186，v4.3.0）；**extended** `lmb-smoove`（epsilon-a/LMB-Smoove）、`magicnative-amd`（bbb2b/MagicNative-AMD）、`larp-aurora`（aiyou26/Larp-Aurora）、`openrr`（OpenNeuralRendering/OpenRR）、`vodka-continued`（vodka-continued-pc-build/vodka-continued）、`redline`（xSavunBeyHD/redline）。合计 21 个提交观察仓 + Gitea 主线；XSEmu 仍 release-only。
+- 新增观察仓的首次 commit 扫描由下一轮 `mainline-upstream-watch`（或手动 `python mainline/scripts/thirdparty_watch.py`，需 GITHUB_TOKEN）完成；首次扫描前不改 `thirdparty-state.json`。
+- 发布/版本要点与拒收清单见 `PROJECTS.md` §8；候选落账 T-779..T-793 见 `BACKPORTS.md` R-197 节与 `TUNING-PLAN.md` 总账（793 项）。
+- 2026-12-20 的 "Sources watched" 表与 Version snapshot 仍保留原值作历史；实时表以 `mainline/upstream-status.md` 为准。

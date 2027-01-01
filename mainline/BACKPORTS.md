@@ -213,3 +213,29 @@ Items to evaluate (most are env-switch style on its larp-amd base):
 | T-175 | 体积雾重建历史权重修正（4 程序 Code 规则） | Jaxe `c21cedbc49` | P3 TODO | 未移植；Cache FULL |
 | T-176 | Anti-Lag 2 慢调用守卫（opt-in） | Jaxe `df844438`+`b720fac0`+`23db6dfe` | P4 TODO | 未移植；Cache NONE |
 | T-177 | 新 TDR：p4_4_wave64_emulation_readfirstlane_pair_and_ballot_dedup | 上游 #550 回归（`c3b32ce1`） | P1 DONE（A2 `dc42583c`） | 已修：恢复 pre-#550 wave_base；p4_4 pass；lib 511/2 |
+
+---
+
+## R-197 全量分诊（2027-01-01 23:30 GMT+8）：主线 1295 提交 + 三方 206 提交 + 新项目
+
+> 证据报告：`albus/_r197_upstream_1295.md`、`_r197_thirdparty.md`、`_r197_new_projects.md`、`_r197_gaps.md`。总账 793 项，新入 T-779..T-793。规则不变：GPL 兼容 + 署名 + 一改一 commit + 一车一变量；**任何改 `crates/larp-shader/` 或 `shaders/` 的回填 Cache FULL/PARTIAL，须机主明确授权整体重编，且等当前在跑车次退出后执行**。上游 1295 提交里无任何 bit35 修复（env 文档删的 46 行全是本 fork 自研开关，合并不可覆盖）；已在 HEAD 的 10 项等价（a4ddc69f / 590b18e6+8b42cb2d / a6757f7f / f7f4dc10 / fe1e73a5 / 52489175 / 85495285 / 98cf5b3f / 1b3be7de / 97fbba73 等）禁止重复立项。
+
+| T | 事项 | 来源（SHA / 项目） | 优先级 / 状态 | Cache 与备注 |
+|---|---|---|---|---|
+| T-779 | 整波标志 0x80 按 lane 误判（H1：6 个 RTShadowTrace32TemporalHQ 替换 + 翻译器数值/lane-mask join 标量比较） | 主线 `31c028ed`（#1582） | P1 TODO | FULL；前置 T-781 命中 RT 阴影 + 机主授权；带 `number_mask_tests.rs` |
+| T-780 | packed f16 高半掩码误编译（RX 9070 XT 明载，`LARP_BARE_HIGH_HALVES`） | 主线 `b8fc3809` | P1 TODO | FULL；约 6 行核心 + `f16_tests.rs`；与 T-779 同批 |
+| T-781 | T-778 零重建单变量 A/B 序列（rt_directional_shadows=off → upscaler=off/native → `LARP_LAMP_CONTACT_SHADOWS=0` → `LARP_LOOP_FOLD=all`） | R-197 四报告共识 | P1 TODO | NONE；不动车、不动重编译；命中后再定回填 |
+| T-782 | 帧噪声计数 8→64 帧（`LARP_LONG_NOISE`，叶/发/阴影点状噪声） | tequila `8a68509899` | P1 TODO | NONE（仅 Rust exe）；挂点 `apps/larp/src/hooks.rs:3459`；GPL-3.0-or-later 署名 |
+| T-783 | 6 替换 11 处补 `shifted()` host buffer 偏移 | Jaxe `7451313196` | P1 TODO | PARTIAL；我方 11/11 全中；带 `tools/test_heap_shifts.py`；署名 Legend `a5b916a` |
+| T-784 | 同型共享波计数 GPU hang（Classic `shaders/replace/07c93bfb77fecebb.compute.hlsl:75-81` 64 线程组适配） | tequila `be52c67138` | P1 TODO | PARTIAL；51 次复现 28 次 DEVICE_HUNG；归 T-748 0x887A0006 线 |
+| T-785 | 第二深度程序太阳 tile 高 4bit 屏蔽（`CS_DepthProcessing` `6298cb5bfeb38e94` 2 条 Code） | Jaxe `93e29cedbc`（源 #1676 `faf0398f`） | P1 TODO | FULL；与 T-656 相关；只补 HBO 外的第二个程序 |
+| T-786 | Cache NONE 设备移除/RT/屏障批（`e63c5413` 空 TLAS 单三角、`71758d15` 自复制、`786d8c80` split barrier 与 copy sync 分离、`2e05a1d2` 灯影 indirect 分批、`9fe381bd` heap 驱逐等 list、`4329c77b` 写守卫生命周期） | 主线 12-29..12-30 | P1 TODO | NONE；逐项单变量，勿混批；对应 T-748/T-190/T-576/T-582 |
+| T-787 | Jaxe Rust 稳定性小改批（`5ff16f0f1d` mips alloc_zeroed、`2577e5378f` 3D depth、`176c596254` crash 栈上头行、`49bc86b537` FG 暂停重试） | Jaxe | P2 TODO | NONE；首因取证项对 T-758/T-764 有用 |
+| T-788 | 主线内存生命周期/诊断 NONE 批（`3491f880` 帧重置清陈旧槽、`ce219ef2` torn-down、`8003180e` 常量 18→27 MiB、`4c57e10b` 元素池满等待、`561eb4c8` 搜索终止、`ebe71877` 诊断） | 主线 12-27..12-30 | P2 TODO | NONE；不作 bit35 根治 |
+| T-789 | 新项目纳入观察（Clancy、Xiaohu core + 6 支 extended） | R-197 | P2 TODO | 已落盘 sources.json + PROJECTS §8（R-198 先做） |
+| T-790 | Clancy 三守卫 / Redline AliasPool −66% / MagicNative-AMD 屏障与 stale RT 撤离 对照 | Clancy v3.1.9 / Redline v0.5.0 / MagicNative-AMD v1.0.0 | P2 TODO | 核实等价后择优，禁整仓合并 |
+| T-791 | wave32/GI/mask 后续批（`74d93b13`、`faf0398f`、`98af33b1`、`0a62d021`、`8dcbcfd8`、`83f3af14`） | 主线 12-29..12-30 | P3 TODO | FULL/PARTIAL/NONE；第一回填批之后再评估 |
+| T-792 | 显存与流式小改（`dd6a1e1767`、`ac8896975b`、Jaxe 543-2 条、PANDIK v3.4 Classic 子集） | tequila / Jaxe / PANDIK | P3 TODO | NONE；evaluate-first |
+| T-793 | 发布与线索台账刷新（四本发布 + 新项目 + T-778/bit35 一手线索归档） | R-197 | P4 TODO | 已落盘 PROJECTS §8 / TRACKING / 本表（R-198） |
+
+**R-197 外部线索（T-778 相关，未成修复）**：Xiaohu v4.2.4 明载 "Dark shadows that flicker while driving: still open" 且镜像灯亮点归 Ray Reconstruction；PANDIK v3.3 车底阴影颗粒归 `light_probes` 四分之一频率（先以 `upscaler=off/native` 判别）；Clancy #2292 与 Clancy #2400 均为 RX 9070 系阴影异常（#2292 驱动号与我们完全一致）。bit35 无可借鉴修复，社区 #2827 的 bit39 先例为 XMP 硬件成因，与机主"硬件没问题"铁律冲突，仅作形态参照。

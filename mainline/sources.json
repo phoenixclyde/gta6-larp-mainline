@@ -1,5 +1,5 @@
 {
-  "updated": "2026-12-20",
+  "updated": "2027-01-01",
   "gitea": [
     {
       "id": "larpcity-larp",
@@ -11,19 +11,159 @@
     }
   ],
   "github": [
-    { "id": "vodka", "repo": "skuza-oss/vodka", "commits": true, "tier": "core", "role": "most active fork; v0.8.0 RDNA4 ray-query guard; issues #2950 #4311 #3993 #4331" },
-    { "id": "vodka-rdna", "repo": "VGLALALA/vodka-rdna", "commits": true, "tier": "core", "role": "AMD-focused fork; #349 shader guard, FSR version option, XeFG 3x/4x" },
-    { "id": "tequila", "repo": "recompdev/tequila", "commits": true, "tier": "core", "role": "VODKA fork; CPU scheduling / pacing" },
-    { "id": "lmb", "repo": "larp-more-better/larp-more-better", "commits": true, "tier": "core", "role": "LMB fork (larp-frontier upstream); visual/perf fixes reused by VODKA/vodka-rdna" },
-    { "id": "jaxe", "repo": "JaxeMaster/Jaxe", "commits": true, "tier": "core", "role": "AMD RX6000+ layer; version rollback launcher; fixes flow into VODKA" },
-    { "id": "revive", "repo": "VictoryX-dev/Revive", "commits": true, "tier": "core", "role": "original VictoryX line; copy-queue reorder +8-12% fps, LZ4 PSO cache" },
-    { "id": "bedlarp", "repo": "sanzaru-js/BedLarp", "commits": true, "tier": "core", "role": "larp-amd 4.6 tuned for RX 9000/RDNA4 (shader switches, FG async queue)" },
-    { "id": "xsemu", "repo": "zortos293/XSEmu", "commits": false, "tier": "watch", "role": "generic Xbox GDK runner (XCL line); releases only, no commit watch" },
-    { "id": "lumegx-rdna1", "repo": "gabztoo/LumeGX-RDNA1", "commits": true, "tier": "extended", "role": "larp for AMD RDNA1 (RX 5700 XT): mesh records, barycentrics stage, GPU hang fix; discovered 2026-12-20" },
-    { "id": "wizardslop", "repo": "wizard369op/wizardslop", "commits": true, "tier": "extended", "role": "larp fork (LARPSLOP 0.7.3) on AMD Radeon; discovered 2026-12-20" },
-    { "id": "allan", "repo": "LadrilloEnBici/Allan", "commits": true, "tier": "extended", "role": "Windows x64 Xbox Series layer forked from VODKA; v60 LMB compiler + WDDM spill guard; discovered 2026-12-20" },
-    { "id": "sixseven", "repo": "fabionfsc/sixseven", "commits": true, "tier": "extended", "role": "experimental layer built on LarpCity (Preview 40); discovered 2026-12-20" },
-    { "id": "pandik", "repo": "WERFESR/PANDIK-WERFESR-SHADDER", "commits": true, "tier": "extended", "role": "GDK compat layer built on larp; v2.2 VRAM/RAM/RT memory savings; discovered 2026-12-20" },
-    { "id": "aetos", "repo": "apxllxz/Aetos", "commits": true, "tier": "extended", "role": "Xbox Series GDK & D3D12_XS layer; frame pacing experiments; discovered 2026-12-20" }
+    {
+      "id": "vodka",
+      "repo": "skuza-oss/vodka",
+      "commits": true,
+      "tier": "core",
+      "role": "most active fork; v0.8.0 RDNA4 ray-query guard; issues #2950 #4311 #3993 #4331"
+    },
+    {
+      "id": "vodka-rdna",
+      "repo": "VGLALALA/vodka-rdna",
+      "commits": true,
+      "tier": "core",
+      "role": "AMD-focused fork; #349 shader guard, FSR version option, XeFG 3x/4x"
+    },
+    {
+      "id": "tequila",
+      "repo": "recompdev/tequila",
+      "commits": true,
+      "tier": "core",
+      "role": "VODKA fork; CPU scheduling / pacing"
+    },
+    {
+      "id": "lmb",
+      "repo": "larp-more-better/larp-more-better",
+      "commits": true,
+      "tier": "core",
+      "role": "LMB fork (larp-frontier upstream); visual/perf fixes reused by VODKA/vodka-rdna"
+    },
+    {
+      "id": "jaxe",
+      "repo": "JaxeMaster/Jaxe",
+      "commits": true,
+      "tier": "core",
+      "role": "AMD RX6000+ layer; version rollback launcher; fixes flow into VODKA"
+    },
+    {
+      "id": "revive",
+      "repo": "VictoryX-dev/Revive",
+      "commits": true,
+      "tier": "core",
+      "role": "original VictoryX line; copy-queue reorder +8-12% fps, LZ4 PSO cache"
+    },
+    {
+      "id": "bedlarp",
+      "repo": "sanzaru-js/BedLarp",
+      "commits": true,
+      "tier": "core",
+      "role": "larp-amd 4.6 tuned for RX 9000/RDNA4 (shader switches, FG async queue)"
+    },
+    {
+      "id": "xsemu",
+      "repo": "zortos293/XSEmu",
+      "commits": false,
+      "tier": "watch",
+      "role": "generic Xbox GDK runner (XCL line); releases only, no commit watch"
+    },
+    {
+      "id": "lumegx-rdna1",
+      "repo": "gabztoo/LumeGX-RDNA1",
+      "commits": true,
+      "tier": "extended",
+      "role": "larp for AMD RDNA1 (RX 5700 XT): mesh records, barycentrics stage, GPU hang fix; discovered 2026-12-20"
+    },
+    {
+      "id": "wizardslop",
+      "repo": "wizard369op/wizardslop",
+      "commits": true,
+      "tier": "extended",
+      "role": "larp fork (LARPSLOP 0.7.3) on AMD Radeon; discovered 2026-12-20"
+    },
+    {
+      "id": "allan",
+      "repo": "LadrilloEnBici/Allan",
+      "commits": true,
+      "tier": "extended",
+      "role": "Windows x64 Xbox Series layer forked from VODKA; v60 LMB compiler + WDDM spill guard; discovered 2026-12-20"
+    },
+    {
+      "id": "sixseven",
+      "repo": "fabionfsc/sixseven",
+      "commits": true,
+      "tier": "extended",
+      "role": "experimental layer built on LarpCity (Preview 40); discovered 2026-12-20"
+    },
+    {
+      "id": "pandik",
+      "repo": "WERFESR/PANDIK-WERFESR-SHADDER",
+      "commits": true,
+      "tier": "extended",
+      "role": "GDK compat layer built on larp; v2.2 VRAM/RAM/RT memory savings; discovered 2026-12-20"
+    },
+    {
+      "id": "aetos",
+      "repo": "apxllxz/Aetos",
+      "commits": true,
+      "tier": "extended",
+      "role": "Xbox Series GDK & D3D12_XS layer; frame pacing experiments; discovered 2026-12-20"
+    },
+    {
+      "id": "clancy",
+      "repo": "ka1qux/clancy-larp",
+      "commits": true,
+      "tier": "core",
+      "role": "GPL-3.0-or-later; stars 696; v3.1.18 2026-12-31; RDNA4 FSR Ray Regeneration + AMD RT guards (empty TLAS unreachable triangle, far-light gather barriers, RT stays mapped) + Radeon colour-block serialisation; issue #2292 same driver 32.0.32031.5009; added R-197 (T-789)"
+    },
+    {
+      "id": "xiaohu",
+      "repo": "larpxiaohu/xiaohu-launcher",
+      "commits": true,
+      "tier": "core",
+      "role": "GPL-3.0; stars 186; v4.3.0 2027-01-01; RX 9000 RT stop-card fixes (untested on hardware); 'Dark shadows that flicker while driving: still open'; mirror-lamp bright dots blamed on Ray Reconstruction; added R-197 (T-789)"
+    },
+    {
+      "id": "lmb-smoove",
+      "repo": "epsilon-a/LMB-Smoove",
+      "commits": true,
+      "tier": "extended",
+      "role": "GPL-3.0; stars 8; v1.0.4 2026-12-31; LMB-based; RT sun/lamp shadow smoothing, fence flicker, lamps through walls/cars, sea dark squares; added R-197 (T-789)"
+    },
+    {
+      "id": "magicnative-amd",
+      "repo": "bbb2b/MagicNative-AMD",
+      "commits": true,
+      "tier": "extended",
+      "role": "GPL-3.0-or-later; v1.0.0 2026-12-29; Darner fork for AMD RDNA2/3/4; 4-step VRAM governor, stale RT eviction, barrier and queue tweaks; added R-197 (T-789)"
+    },
+    {
+      "id": "larp-aurora",
+      "repo": "aiyou26/Larp-Aurora",
+      "commits": true,
+      "tier": "extended",
+      "role": "GPL-3.0; stars 5; v0.7 2026-12-30; LMB 0.8.1 based; experimental OpenRR for RX 9000 (default off, not verified on RX 9070 XT); added R-197 (T-789)"
+    },
+    {
+      "id": "openrr",
+      "repo": "OpenNeuralRendering/OpenRR",
+      "commits": true,
+      "tier": "extended",
+      "role": "GPL-3.0; stars 39; v0.2.4 2026-12-28; DLSS Ray Reconstruction denoiser for RDNA3/4 on D3D12/Vulkan; added R-197 (T-789)"
+    },
+    {
+      "id": "vodka-continued",
+      "repo": "vodka-continued-pc-build/vodka-continued",
+      "commits": true,
+      "tier": "extended",
+      "role": "GPL-3.0; stars 11; 2026-12-31; continuation after VODKA shut down, 140 community PRs; AMD untested; added R-197 (T-789)"
+    },
+    {
+      "id": "redline",
+      "repo": "xSavunBeyHD/redline",
+      "commits": true,
+      "tier": "extended",
+      "role": "GPL-3.0-or-later; stars 40; v0.5.0 2026-12-26; vodka-rdna+vodka based; RX 6600 8GB AliasPool 1433->481 MB (-66%), RT pool 692->314-439 MB; sun shadow min-max mipmap centre sample fix; added R-197 (T-789)"
+    }
   ]
 }

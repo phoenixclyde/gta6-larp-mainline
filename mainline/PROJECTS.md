@@ -1,7 +1,7 @@
 # GTA6（Xbox Series → Windows）项目全景清单
 
 > Maintained for **phoenixclyde/gta6-larp-mainline**. This is the living directory that `mainline/TRACKING.md` and `mainline/BACKPORTS.md` refer to.
-> **Last review: 2026-12-20 03:25 GMT+8.** Next step: when `upstream-status.md` shows a new version, refresh the affected row and add anything worth backporting to `BACKPORTS.md`.
+> **Last review: 2027-01-01 23:30 GMT+8（R-197 全量复核：主线 1295 提交 + 第三方 206 提交 + 新项目核实；详见 §8 与 `BACKPORTS.md` R-197 节）。** Next step: when `upstream-status.md` shows a new version, refresh the affected row and add anything worth backporting to `BACKPORTS.md`.
 > 口径：只写核验到的；`451` = GitHub DMCA 封锁；`404` = 已删除/不存在；`待核实` = 只见二手来源；两套排名口径（媒体 Gamefa 系 vs PortWatch 社区分）分列，不要混用。
 > 不收录游戏本体文件；本项目清单只做索引。
 
@@ -177,3 +177,38 @@ GitHub API（2026-12-19 12:07–12:12 UTC 查询）：
 - **LarpCity**：正式版即上游本身（gamingwithhomie 维护）；内置 XeSS 不实（`docs/frame-generation.md:3` 明写不随包发 XeSS 二进制，仅 OptiScaler 路由）。测试版 v1.4-rc.2 的 139 PR/RR/native-16-bit/Streamline/约 370 MB/约 22 min 属实，本树基线 `08d3ea9956` 已含。
 - **Kerosene**：`ACDevkit/Kerosene`（MIT，ViceHook 训练器，非移植层）；菜单热键 F4（larp 系/VODKA）、Darner 下 F6。
 - **jaxe**：GPL-3.0 分支，官方仅 Radeon（RX 6000+）；"RX 7000 原生 FP16"未证实。
+
+---
+
+## 8. 2027-01-01 R-197 新增核实项目与发布刷新
+
+> 核实方式：GitHub REST API / Releases / raw README 一手（2027-01-01），二手中介站只作线索。规则：GPL 兼容才可借鉴代码；无 LICENSE 不借鉴；`cnflarp.app` 已知跳广告不访问。
+
+### 8.1 新项目（已加入 `mainline/sources.json` 提交观察）
+
+| 项目 / 仓库 | 许可 | 星 / 活跃（01-01） | 最新版本与日期 | 值得关注 / 可借鉴之点 | 级别 |
+|---|---|---|---|---|---|
+| **Clancy** `https://github.com/ka1qux/clancy-larp` | GPL-3.0-or-later | ★696 / forks 55；pushed 01-01 | **v3.1.18** 2026-12-31 | v3.1.4 AMD RX 9000 (RDNA4) FSR Ray Regeneration（`CLANCY_FSR_RAY_REGEN=1`）；v3.1.9 Windows AMD Radeon RT 三守卫（空 TLAS 单不可达三角 `CLANCY_RT_EMPTY_TOP`、far-light gather 全屏障 `CLANCY_RT_GATHER_BARRIER`、RT 结构常驻映射防 tile unmap 后 `DEVICE_REMOVED` `CLANCY_RT_STAYS_MAPPED`）；v3.1.15 纹身/地面彩色块串行化与 RX 7000 电缆灯影串行化；issue #2292（RX 9070，驱动 **32.0.32031.5009** 同我们，车底/人脚夜间无影） | **core** |
+| **Xiaohu** `https://github.com/larpxiaohu/xiaohu-launcher` | GPL-3.0 | ★186 / forks 12；pushed 01-01 | **v4.3.0** 2027-01-01（v4.2.4 12-31） | v4.2.4 "Crisp shadows"（默认关）；RX 9000 开 RT 停卡若干修复（作者无该卡未实测）；RT 关闭时不触碰 RT；"Dark shadows that flicker while driving: still open"；"Bright dots in mirrored lamps" 归 Ray Reconstruction；RX 9000 RT 减项后 RX 9070 XT 可玩 | **core** |
+| **LMB-Smoove** `https://github.com/epsilon-a/LMB-Smoove` | GPL-3.0 | ★8；pushed 12-31 | **v1.0.4** 2026-12-31 | RT 太阳/灯影边缘平滑、栅栏阴影不再闪、许多灯不再穿墙/穿车；v1.0.4 修 RT 太阳影下海面暗方块（放弃 75m 外水面 RT 太阳影） | extended |
+| **MagicNative-AMD** `https://github.com/bbb2/MagicNative-AMD` | GPL-3.0-or-later | ★0；pushed 12-31 | **v1.0.0** 2026-12-29 | Darner fork，RDNA2/3/4 自动分档；4 档 VRAM Governor；长会话 stale RT 撤离；消除 TEXTURE_BARRIER 后冗余 GLOBAL_BARRIER（约 2×）；AMD `one_queue`/`DIRECT_QUEUE_COMMON` | extended |
+| **Larp-Aurora** `https://github.com/aiyou26/Larp-Aurora` | GPL-3.0 | ★5；pushed 12-30 | **v0.7** 2026-12-30 | 基于 LMB 0.8.1；`OpenRR` 实验默认关（RX 9000，需 FSR Quality、关 FG；**作者明言 RX 9070 XT 未验证**） | extended |
+| **OpenRR** `https://github.com/OpenNeuralRendering/OpenRR` | GPL-3.0 | ★39；pushed 12-28 | v0.2.4 | RDNA3/3.5/4 的 DLSS Ray Reconstruction 去噪替代（D3D12/Vulkan） | extended |
+| **Vodka Continued** `https://github.com/vodka-continued-pc-build/vodka-continued` | GPL-3.0 | ★11；pushed 12-31 | release 12-31（README 自称 1.1.1；二手站 1.1.5/1.1.6 Beta 1 有出入） | 原 VODKA 停更后的接续，收 140 个社区 PR（diff 库）；仅 NVIDIA 单卡验证，AMD 未测 | extended |
+| **Redline** `https://github.com/xSavunBeyHD/redline` | GPL-3.0-or-later | ★40；pushed 12-26 | **v0.5.0** 2026-12-26 | 基于 vodka-rdna+vodka；RX 6600 8GB 实测 AliasPool 1433→481 MB（**−66%**）、RT 池 692→314–439 MB、峰值 VRAM 8107→6458–6701 MB；v0.4.0 含 `52a86f2c41d1882b` sun shadow min-max mipmap 中心采样修复 | extended |
+
+### 8.2 既有项目版本漂移（2026-12-21 → 2027-01-01）
+
+- **主线 larpcity/larp**：v1.4.0（12-27）、v1.4.1（12-30，241 PR，"distant lighting loop kept the card busy until the driver stopped the game" #1674）、v1.4.2（12-30，XeSS 2x–6x）、v1.4.3（12-31，新增 `LARP_FINE_MIPS` / `LARP_RT_TREE_MESHES` / `LARP_ALIAS_LET_GO` / `LARP_JOB_WORKER_CAP`）；版本说明强调翻译器改动需全量重译。
+- **tequila**：v1.0.0（12-30）、v1.1.0（12-31，AMD 灯影 compute barrier 修复 + `rt_local_shadows` 默认上限 Low + 帧噪声 8→64 帧 + 可见性堆死循环守卫）。
+- **Jaxe**：v2026.12.30.1、v2026.12.31.1、v2027.01.01.1（"RX 9070 XT 上 RADV 可再启动"；若干光照/阴影程序读错数据；显存满时 FG 暂停恢复；卡丢失前写完存档）。
+- **PANDIK**：v3.3 / v3.3.1（"Araba altı gölgesi karıncalanmasın"：缩渲染时 `light_probes` 降到 1/4 频率致车底阴影变宽颗粒，提高到全尺寸频率可治，RTX 3060 代价 1.5–4 ms）、v3.4（Mods 页/显存保纹理/读盘合并与 25 ms 熔断；**AMD/Intel 未测**）。
+- **LMB** v0.9.1（NVIDIA DLSS/RR 向：车辆拖影 `LARP_GI_STEADY`、RR 室内白点 `LARP_RR_REFLECTION_CUT`）、**LumeGX** 1.0.17（RDNA1，丢卡/白屏/纹理回归）、**Aetos** 1.9.26（Native PC 集成）、**Revive** dev-140（AOT pack/coalescing，无 Classic 可搬修复）、**XSEmu** v0.7.12（runner 清单）。
+- **Darner**：GTA HUB v2026.12.30.01，v2026.12.25.01 起删 Classic 仅 Native。
+
+### 8.3 拒收 / 禁用
+
+- 二手站线索但 GitHub 无对应运行时仓：Mandy、Suspect、Digamma、Kelvaroq、WingVIn（仅小 fork）。
+- 关键词堆砌/疑似批量 SEO 仓：`codeknightrivet/GTA-6-KytyPS5-GTA6-GTAVI`、`mrspade85/portwatch`、`jm9924861-jpg/projectshades`、`Clementine5555/GTA-6-PC`。
+- 无 LICENSE 不借鉴代码：`cgz12345/vodka-legacy`、`Anthropia-tool/amd-rdna4-packed-fp16-issue`（仅作 RDNA4 f16 编译器错值证据引用，对应上游 `b8fc3809`）。
+- `cnflarp.app` 仍跳广告，不访问；`portwatch-vi.xyz` 榜单 JS 动态渲染，不可作依据。
