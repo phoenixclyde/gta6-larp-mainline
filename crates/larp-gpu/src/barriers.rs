@@ -1807,9 +1807,21 @@ impl Read {
             && r.layout[1] == LAYOUT_UNDEFINED
             && r.layout[0] != LAYOUT_UNDEFINED
         {
-            self.zeroed.push(self.textures.len());
-            zeros = true;
-            route_out(18);
+            // SAFETY: a plain query on a live resource.
+            let desc = unsafe { copy.texture.GetDesc() };
+            match release_route(desc.Flags, desc.Format.0 as u32, desc.SampleDesc.Count) {
+                Some(Taken::Cleared) => {
+                    self.zeroed.push(self.textures.len());
+                    zeros = true;
+                    route_out(18);
+                }
+                Some(Taken::Copied) => {
+                    self.copied.push(self.textures.len());
+                    zeros = true;
+                    route_out(18);
+                }
+                _ => {}
+            }
         }
         if copy.pooled()
             && r.layout[0] != LAYOUT_UNDEFINED
@@ -5509,6 +5521,41 @@ fn taken(
     samples: u32,
 ) -> Option<Taken> {
     taken_with(layout, flags, made, format, samples, alias_zero_stale())
+}
+
+/// What zeros a pooled texture the title lets go (to the undefined layout)
+/// can be given as (T-776): the same kinds [`taken_with`] clears or copies
+/// zeros into, without the discard and layout conditions of a take. `None`
+/// where neither a clear nor a copy of zeros is legal for the resource (a
+/// texture with no target flag is never the target of a clear, which
+/// D3D12 refuses by removing the device).
+fn release_route(
+    made: windows::Win32::Graphics::Direct3D12::D3D12_RESOURCE_FLAGS,
+    format: u32,
+    samples: u32,
+) -> Option<Taken> {
+    use windows::Win32::Graphics::Direct3D12::{
+        D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL, D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET,
+        D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
+    };
+    let target = made.contains(D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET);
+    let depth = made.contains(D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL);
+    let ua = made.contains(D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
+    if samples != 1 {
+        return None;
+    }
+    if zeroed_by_clear(target, format, samples)
+        || (target && typeless(format) && typeless_clear_format(format).is_some())
+        || depth
+    {
+        Some(Taken::Cleared)
+    } else if !target && ua {
+        Some(Taken::Copied)
+    } else if !target && !depth && !typeless(format) {
+        Some(Taken::Copied)
+    } else {
+        None
+    }
 }
 
 /// [`taken`] with the setting of `LARP_ALIAS_ZERO_STALE` given, for the
@@ -9575,6 +9622,28 @@ mod tests {
         for off in ["0", "off", "false", "no", " OFF "] {
             assert!(!asked(Some(off)), "{off:?}");
         }
+    }
+
+    #[test]
+    fn release_route_clears_targets_and_depths_copies_the_rest() {
+        use windows::Win32::Graphics::Direct3D12::{
+            D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL as DEPTH, D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET as TARGET,
+            D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS as UNORDERED, D3D12_RESOURCE_FLAG_NONE as NONE,
+        };
+        const R11G11B10: u32 = 26;
+        const RGBA8_TYPELESS: u32 = 27;
+        let route = |made, format, samples| release_route(made, format, samples);
+        // A target or a depth texture is cleared; an unordered-access or plain
+        // sampled texture gets a copy of zeros; several samples none.
+        assert_eq!(route(TARGET, R11G11B10, 1), Some(Taken::Cleared));
+        assert_eq!(route(DEPTH, 40, 1), Some(Taken::Cleared));
+        assert_eq!(route(TARGET, RGBA8_TYPELESS, 1), Some(Taken::Cleared));
+        assert_eq!(route(NONE | UNORDERED, R11G11B10, 1), Some(Taken::Copied));
+        assert_eq!(route(NONE, 28, 1), Some(Taken::Copied));
+        assert_eq!(route(TARGET, R11G11B10, 4), None);
+        // A typeless texture that is no target has no typed view to clear or
+        // copy through here.
+        assert_eq!(route(NONE, RGBA8_TYPELESS, 1), None);
     }
 
     #[test]
