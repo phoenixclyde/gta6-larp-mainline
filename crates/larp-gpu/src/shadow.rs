@@ -3973,6 +3973,14 @@ impl Shadow {
         Arc::new(copy)
     }
 
+    /// [`Shadow::test_owned`], placed in the alias pool's heaps.
+    #[cfg(test)]
+    pub(crate) fn test_pooled(start: u64, len: u64) -> Arc<Shadow> {
+        let mut copy = Self::test_owned(start, len, false);
+        Arc::get_mut(&mut copy).expect("fresh fixture").aliased_pool = true;
+        copy
+    }
+
     /// A lightweight shadow for exercising the production `Step::GpuWrite` classifier in tests.
     #[cfg(test)]
     pub(crate) fn gpu_write_test(start: u64, len: u64) -> std::sync::Arc<Self> {

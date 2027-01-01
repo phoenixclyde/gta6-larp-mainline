@@ -33,13 +33,16 @@
 //! use.
 //!
 //! **The order of lists.** A draw state that names staged slots is *live*
-//! ([`Live`]) from its first bind of tables through lists, with a serial of
+//! ([`Live`]) from its first bind for a draw or dispatch, with a serial of
 //! a count that only grows, until its submission has run or it is reset or
 //! dropped (`crate::draw`'s `State`: the title's list, with every host list
-//! it was cut into). (Where freed memory is held, `crate::perf_flags::hold_freed`,
-//! it is live from its first bind of any kind, and a host list that names a
-//! buffer of pieces and a recording of calls written down have places of their
-//! own: what is not a view waits for them too, [`after_live_lists`].)
+//! it was cut into). What is not a view waits for the live lists too
+//! ([`after_live_lists`]), and some commands bind nothing: so a host list
+//! has a place of its own from its first command that names something in
+//! the alias pool's heaps, be it a copy, a clear or a barrier
+//! (`crate::host::HostList::names_pool`). Where freed memory is held
+//! (`crate::perf_flags::hold_freed`), a host list that names a buffer of
+//! pieces and a recording of calls written down have places as well.
 //! A staged view ends in one of these ways, which are all
 //! there are: a kept view of a table's entry let go or replaced in its
 //! entry ([`sweep`], a making); a view kept by address taken out of its map
@@ -557,6 +560,8 @@ pub(crate) enum Whose {
     Draws,
     /// A host list that names a buffer of pieces.
     Pieces,
+    /// A host list that names something in the alias pool's heaps.
+    Pool,
     /// The calls of a title list of type `kind` that are written down only,
     /// from the first that can name memory, `call`.
     Calls { kind: u32, call: &'static str },
@@ -888,6 +893,7 @@ impl Holder {
         let whose = match self.whose {
             Whose::Draws => "the draws or dispatches of a list".to_owned(),
             Whose::Pieces => "a host list that names streamed buffers".to_owned(),
+            Whose::Pool => "a host list that names a render target or buffer in the shared pool".to_owned(),
             Whose::Calls { kind, call } => {
                 let kind = match kind {
                     0 => "graphics",
@@ -1088,11 +1094,11 @@ const WAITING_MOST: usize = 1 << 16;
 
 /// A draw state's place in the order of lists (the module notes, "The
 /// order of lists"): its serial while it is live, 0 otherwise. Made live
-/// at its first bind of tables through lists ([`Live::begin`], before any
-/// look at a staged view), it ends when its submission has run or it is
-/// reset or dropped ([`Live::end`]). While it is live, what [`take`] and
-/// [`find`] gave it stands: the slots stay with their views, and the
-/// views' records may be read.
+/// at its first bind ([`Live::begin`], before any look at a staged view),
+/// it ends when its submission has run or it is reset or dropped
+/// ([`Live::end`]). While it is live, what [`take`] and [`find`] gave it
+/// stands: the slots stay with their views, and the views' records may be
+/// read.
 #[derive(Default)]
 pub(crate) struct Live(u64);
 

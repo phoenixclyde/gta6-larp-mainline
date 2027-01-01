@@ -9002,6 +9002,9 @@ struct Recording {
     /// texture the list names alive until it is reset, even if the title
     /// releases the resource first.
     named: FastMap<usize, Named>,
+    /// A target binding alone does no work. Keep its pooled copies out
+    /// of the queue access sets and the test for an untouched list.
+    pool_targets: FastMap<usize, std::sync::Arc<crate::resource::HostTexture>>,
     /// The layouts the list's title barriers leave their textures in, in
     /// recorded order: host copy, subresource range, host layout. Applied
     /// to the textures when the list is submitted
@@ -9041,6 +9044,7 @@ impl Recording {
         self.heap_buffers = false;
         self.texture_tables = false;
         self.named.clear();
+        self.pool_targets.clear();
         self.entries.clear();
         self.incoming_reads.clear();
         self.partial_depth.clear();
@@ -9079,12 +9083,15 @@ pub(crate) struct HostList {
     /// emptied with it ([`HostList::clear`]), so a copy found here is held.
     held_lately: [std::sync::atomic::AtomicUsize; HELD_LATELY],
     /// The list's own place in the order of lists
-    /// (`crate::descriptor::stage::Live`), where freed memory is held
-    /// (`crate::perf_flags::hold_freed`): live from its first hold of a
-    /// buffer of pieces, by whatever command, until it has run or is
-    /// cleared or dropped. Holding the buffer keeps no piece in it: the
-    /// piece's space waits for this (`crate::pieces`).
-    names_pieces: Mutex<crate::descriptor::stage::Live>,
+    /// (`crate::descriptor::stage::Live`): live from the first command, of
+    /// whatever kind, that names something whose memory goes before the
+    /// list lets go of it, until the list has run or it is cleared or
+    /// dropped. That is a texture or buffer placed in the alias pool's heaps
+    /// ([`HostList::names_pool`]), and where freed memory is held
+    /// (`crate::perf_flags::hold_freed`) a buffer of pieces: holding the
+    /// buffer keeps no piece in it, the piece's space waits for this
+    /// (`crate::pieces`).
+    own_place: Mutex<crate::descriptor::stage::Live>,
     fed_access: FedAccess,
     /// Upload memory for data the list's draws make (expanded vertices),
     /// reused after a reset.
@@ -21055,7 +21062,7 @@ impl Host {
                 compute_list,
                 deferred: Mutex::default(),
                 held_lately: std::array::from_fn(|_| std::sync::atomic::AtomicUsize::new(0)),
-                names_pieces: Mutex::default(),
+                own_place: Mutex::default(),
                 fed_access: Default::default(),
                 scratch: Mutex::default(),
                 has_away: std::sync::atomic::AtomicBool::new(false),
@@ -26878,13 +26885,10 @@ impl HostList {
         alias: &std::sync::Arc<crate::resource::HostTexture>,
         source: &std::sync::Arc<crate::resource::HostTexture>,
     ) -> (bool, u64) {
-        let alias_key = std::sync::Arc::as_ptr(alias) as usize;
         let source_key = std::sync::Arc::as_ptr(source) as usize;
         let named = &mut self.recording().named;
         let source_epoch = named.get(&source_key).map_or(0, |n| n.write_epoch);
-        let alias_named = named
-            .entry(alias_key)
-            .or_insert_with(|| Named::of(alias));
+        let alias_named = self.note(named, alias);
         (
             alias_named.alias_copy.needs_refresh(source_key, source_epoch),
             source_epoch,
@@ -26897,13 +26901,9 @@ impl HostList {
         source: &std::sync::Arc<crate::resource::HostTexture>,
         source_epoch: u64,
     ) {
-        let alias_key = std::sync::Arc::as_ptr(alias) as usize;
         let source_key = std::sync::Arc::as_ptr(source) as usize;
         let named = &mut self.recording().named;
-        let alias_named = named
-            .entry(alias_key)
-            .or_insert_with(|| Named::of(alias));
-        alias_named.alias_copy.refreshed(source_key, source_epoch);
+        self.note(named, alias).alias_copy.refreshed(source_key, source_epoch);
     }
 
     #[cfg_attr(feature = "diagnostics", track_caller)]
@@ -26932,7 +26932,7 @@ impl HostList {
         let class = use_class(wanted);
         let (before, _new) = {
             let named = &mut self.recording().named;
-            let n = named.entry(std::sync::Arc::as_ptr(copy) as usize).or_insert_with(|| Named::of(copy));
+            let n = self.note(named, copy);
             if write {
                 n.write_epoch = n.write_epoch.wrapping_add(1);
                 self.twin_sides.forget(&mut n.sides);
@@ -27131,7 +27131,7 @@ impl HostList {
         for (i, (barrier, &(at, written, terminal))) in textures.iter_mut().zip(says).enumerate() {
             let copy = &copies[at];
             let key = std::sync::Arc::as_ptr(copy) as usize;
-            let n = named.entry(key).or_insert_with(|| Named::of(copy));
+            let n = self.note(named, copy);
             if written {
                 n.write_epoch = n.write_epoch.wrapping_add(1);
             }
@@ -27200,7 +27200,7 @@ impl HostList {
     /// order with another queue's lists that read it hangs on this ([`Touch`]).
     pub(crate) fn note_bracket(&self, copy: &std::sync::Arc<crate::resource::HostTexture>) {
         let mut recording = self.recording();
-        let n = recording.named.entry(std::sync::Arc::as_ptr(copy) as usize).or_insert_with(|| Named::of(copy));
+        let n = self.note(&mut recording.named, copy);
         n.bracket = true;
         self.twin_sides.forget(&mut n.sides);
     }
@@ -27426,7 +27426,7 @@ impl HostList {
         self.holds_twin(twin);
         if !colour {
             let named = &mut self.recording().named;
-            named.entry(std::sync::Arc::as_ptr(depth) as usize).or_insert_with(|| Named::of(depth)).write = true;
+            self.note(named, depth).write = true;
         }
         crate::cardzones::own(self, "layer: depth textures and their twins");
         self.own_use(&twin.colour, if colour { COPY_DEST } else { COPY_SOURCE });
@@ -27482,7 +27482,7 @@ impl HostList {
 
     fn set_sides(&self, depth: &std::sync::Arc<crate::resource::HostTexture>, sides: crate::twinsides::Sides) {
         let named = &mut self.recording().named;
-        named.entry(std::sync::Arc::as_ptr(depth) as usize).or_insert_with(|| Named::of(depth)).sides = sides;
+        self.note(named, depth).sides = sides;
     }
 
     /// Counts a twin copy that would change nothing. Whether it is left out;
@@ -28991,9 +28991,10 @@ impl HostList {
             }
             first
         };
-        if first && shadow.pieces_buffer() && crate::perf_flags::hold_freed() {
-            let mut own = self.names_pieces.lock().unwrap_or_else(|e| e.into_inner());
-            own.begin_as(crate::descriptor::stage::Whose::Pieces);
+        if first && shadow.aliased_pool() && crate::poolheap::hold_lists() {
+            self.names_pool();
+        } else if first && shadow.pieces_buffer() && crate::perf_flags::hold_freed() {
+            self.take_place(crate::descriptor::stage::Whose::Pieces);
         }
         #[cfg(feature = "diagnostics")]
         {
@@ -29003,12 +29004,69 @@ impl HostList {
         first
     }
 
+    /// The list has a place of its own in the order of lists from here on
+    /// ([`HostList::own_place`]), if it has none yet: as `whose`.
+    fn take_place(&self, whose: crate::descriptor::stage::Whose) {
+        self.own_place.lock().unwrap_or_else(|e| e.into_inner()).begin_as(whose);
+    }
+
+    /// A command about to be recorded names a texture or buffer placed in the
+    /// alias pool's heaps, and the title still has it: the list is live from
+    /// here on, while `LARP_ALIAS_HOLD_LISTS` is on: the list holds the host
+    /// copy, not the memory, and a heap of a layout the title replaced is
+    /// evicted once the lists live when it is handed to retirement have run,
+    /// and only the list's place tells of that (`crate::poolheap`). Not left
+    /// to the first bind of a draw or dispatch (`crate::draw`), which may come
+    /// after the title let go of the texture, or never.
+    pub(crate) fn names_pool(&self) {
+        if crate::poolheap::hold_lists() {
+            self.take_place(crate::descriptor::stage::Whose::Pool);
+        }
+    }
+
+    /// OMSetRenderTargets holds no reference. A later bind can replace
+    /// these targets before any draw puts them in `Recording::named`.
+    pub(crate) fn hold_pool_targets(
+        &self,
+        mut targets: impl Iterator<Item = std::sync::Arc<crate::resource::HostTexture>>,
+    ) {
+        if !crate::poolheap::hold_lists() {
+            return;
+        }
+        let Some(first) = targets.next() else { return };
+        self.names_pool();
+        let mut recording = self.recording();
+        for copy in std::iter::once(first).chain(targets) {
+            let key = std::sync::Arc::as_ptr(&copy) as usize;
+            if !recording.named.contains_key(&key) {
+                recording.pool_targets.entry(key).or_insert(copy);
+            }
+        }
+    }
+
+    /// What the list notes of `copy` in `named` ([`Recording::named`]), which
+    /// holds the copy from here on. Every note of a texture is made here, so
+    /// that the first of one in the alias pool's heaps gives the list its
+    /// place ([`HostList::names_pool`]).
+    fn note<'a>(
+        &self,
+        named: &'a mut FastMap<usize, Named>,
+        copy: &std::sync::Arc<crate::resource::HostTexture>,
+    ) -> &'a mut Named {
+        named.entry(std::sync::Arc::as_ptr(copy) as usize).or_insert_with(|| {
+            if copy.pooled() {
+                self.names_pool();
+            }
+            Named::of(copy)
+        })
+    }
+
     /// The list stands in the order of lists from where `live` began, if
     /// that is before its own place: the title wrote its calls down then,
     /// and they were made on this list later (`crate::list`'s `thin`).
     pub(crate) fn live_since(&self, mut live: crate::descriptor::stage::Live) {
         {
-            let mut own = self.names_pieces.lock().unwrap_or_else(|e| e.into_inner());
+            let mut own = self.own_place.lock().unwrap_or_else(|e| e.into_inner());
             if own.serial() == 0 || (live.serial() != 0 && live.serial() < own.serial()) {
                 std::mem::swap(&mut *own, &mut live);
             }
@@ -29019,7 +29077,7 @@ impl HostList {
 
     /// The serial of the list's place in the order of lists (0: none).
     pub(crate) fn order_place(&self) -> u64 {
-        self.names_pieces.lock().unwrap_or_else(|e| e.into_inner()).serial()
+        self.own_place.lock().unwrap_or_else(|e| e.into_inner()).serial()
     }
 
     /// What is being recorded leaves something others go by from now on, whether
@@ -29083,7 +29141,7 @@ impl HostList {
     /// recording will: its place in the order of lists, for the caller to
     /// let go with no lock held.
     pub(crate) fn take_live(&self) -> crate::descriptor::stage::Live {
-        std::mem::take(&mut *self.names_pieces.lock().unwrap_or_else(|e| e.into_inner()))
+        std::mem::take(&mut *self.own_place.lock().unwrap_or_else(|e| e.into_inner()))
     }
 
     /// Holds every copy of `set` until the list is reset, as
@@ -43800,7 +43858,7 @@ pub(crate) mod pix_test_support {
             compute_list: false,
             deferred: Mutex::default(),
             held_lately: std::array::from_fn(|_| std::sync::atomic::AtomicUsize::new(0)),
-            names_pieces: Mutex::default(),
+            own_place: Mutex::default(),
             fed_access: Default::default(),
             scratch: Mutex::default(),
             has_away: std::sync::atomic::AtomicBool::new(false),

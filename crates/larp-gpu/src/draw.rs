@@ -7059,6 +7059,12 @@ impl State {
             self.gbuffer_bound(list, gbuffer.as_ref());
         }
         self.targets_key = self.targets.iter().fold(self.depth as u64, |key, &t| key.rotate_left(17) ^ t as u64) << 2 | 2;
+        // The list names them from here on, whether or not it draws
+        // ([`State::targets_used`]): a binding holds no reference, and a later
+        // bind may replace the targets before any draw puts them in
+        // `Recording::named`.
+        let set = self.targets.iter().chain((self.depth != 0).then_some(&self.depth));
+        list.hold_pool_targets(set.filter_map(|&t| crate::resource::pooled_copy(t as This)));
         // SAFETY: an open list; the views were just made.
         unsafe {
             list.list.OMSetRenderTargets(
@@ -7816,11 +7822,15 @@ impl State {
         if compute && self.traces_unbuilt(p) {
             return false;
         }
-        // Freed memory held for the lists that may read it: live from here,
-        // before any address is looked up, and not from the first tables
-        // read through lists only (`HostList::hold_copy` has the commands
-        // that bind nothing).
-        if crate::perf_flags::hold_freed() {
+        // Live from here, before any address is looked up, and not from the
+        // first tables read through lists only: a program may pick any buffer
+        // the view heap shows, or find one by its address, and the list names
+        // none of those one by one. Freed memory held for the lists
+        // (`crate::perf_flags::hold_freed`) and the heaps of a replaced alias
+        // pool (`crate::poolheap`) wait for it. (`HostList::names_pool` has the
+        // commands that bind nothing; `LARP_ALIAS_HOLD_LISTS=0` keeps the
+        // earlier gate for a one-variable comparison.)
+        if crate::poolheap::hold_lists() || crate::perf_flags::hold_freed() {
             self.live.begin();
         }
         // Scope thread-local weak shadow lookups (`descriptor::host::find_in_list`)
@@ -18238,6 +18248,45 @@ mod fast_bind_idle_tests {
         let mut off = false;
         assert_eq!(resolved_for_fast_bind(Some(REAL), &mut off), Some(REAL));
         assert!(!off);
+    }
+
+    /// A list is live from its first bind, also of a program that reads no
+    /// table and where freed memory is not held for the lists: it may have
+    /// found a buffer in the heaps of a replaced alias pool by its address
+    /// (`crate::poolheap`).
+    #[test]
+    fn a_list_is_live_from_its_first_bind_without_a_table() {
+        crate::host::alone_in_process::alone(
+            module_path!(),
+            "a_list_is_live_from_its_first_bind_without_a_table",
+            &[("LARP_HOLD_FREED", "0")],
+            || {
+                let (pipeline, list, _log, mut state) = bound("0000000000071b1d");
+                let p = crate::pipeline::host_pipeline(std::ptr::from_ref(&*pipeline) as This).expect("a ready pipeline");
+                assert_eq!(state.order_place(), 0);
+                assert!(state.bind(&list, p, true));
+                assert_ne!(state.order_place(), 0);
+                state.leave_order();
+                assert_eq!(state.order_place(), 0);
+            },
+        );
+    }
+
+    /// `LARP_ALIAS_HOLD_LISTS=0` keeps the earlier gate: a bind is live only
+    /// where freed memory is held for the lists (`LARP_HOLD_FREED`).
+    #[test]
+    fn switched_off_a_bind_is_live_only_where_freed_memory_is_held() {
+        crate::host::alone_in_process::alone(
+            module_path!(),
+            "switched_off_a_bind_is_live_only_where_freed_memory_is_held",
+            &[("LARP_HOLD_FREED", "0"), ("LARP_ALIAS_HOLD_LISTS", "0")],
+            || {
+                let (pipeline, list, _log, mut state) = bound("00000000000fb1d4");
+                let p = crate::pipeline::host_pipeline(std::ptr::from_ref(&*pipeline) as This).expect("a ready pipeline");
+                assert!(state.bind(&list, p, true));
+                assert_eq!(state.order_place(), 0);
+            },
+        );
     }
 
     /// A compute pipeline that reads one root constant, bound on a mock list.

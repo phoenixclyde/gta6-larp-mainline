@@ -3211,6 +3211,15 @@ pub(crate) fn host_copy_at(this: This) -> Option<*const HostTexture> {
     resource(this).host.made.get().and_then(Option::as_ref).map(|(copy, _)| std::sync::Arc::as_ptr(copy))
 }
 
+/// A target's already made host copy if it lies in the alias pool's heaps.
+pub(crate) fn pooled_copy(this: This) -> Option<std::sync::Arc<HostTexture>> {
+    if this.is_null() {
+        return None;
+    }
+    let (copy, _) = resource(this).host.made.get()?.as_ref()?;
+    copy.pooled().then(|| copy.clone())
+}
+
 /// Whether `this` is one of our resources (a pointer the title hands back).
 pub(crate) fn is_resource(this: This) -> bool {
     // SAFETY: the caller's pointer is an object of ours or null.

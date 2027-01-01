@@ -61,6 +61,14 @@
 //! would not be resident: the eviction waits for the lists live then
 //! (`crate::host::retire_after_lists`).
 //!
+//! Those waits go by the lists that are live, so a list is live before the
+//! first of its commands that names something in these heaps, whatever the
+//! command is (`crate::host::HostList::names_pool`; a draw or dispatch, which
+//! may find a buffer by its address or in the view heap, from its bind on).
+//! The title lets go of a member after it recorded that command: the list is
+//! live when the heaps are handed to retirement, also where its first draw
+//! comes later.
+//!
 //! The heap is cut into heaps of at most [`heap_most`] bytes where no member
 //! lies across the cut ([`in_parts`]).
 //!
@@ -452,6 +460,21 @@ fn first_uses_enabled(value: Option<&std::ffi::OsStr>) -> bool {
     // Unlike switch::on, a mistyped value must not enable an experiment
     // that can overwrite another resource's contents.
     larp_core::switch::asked_in("LARP_ALIAS_INIT", value).unwrap_or(false)
+}
+
+/// `LARP_ALIAS_HOLD_LISTS`, on unless switched off: a list takes its own place
+/// in the order of lists (`crate::descriptor::stage::Live`) at the first of its
+/// commands that names something in the alias pool's heaps
+/// (`crate::host::HostList::names_pool`), and a draw or dispatch from its bind
+/// on (`crate::draw`). The heaps of a replaced layout wait for it
+/// (`crate::host::retire_after_lists`).
+pub(crate) fn hold_lists() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| hold_lists_asked(std::env::var_os("LARP_ALIAS_HOLD_LISTS").as_deref()))
+}
+
+fn hold_lists_asked(value: Option<&std::ffi::OsStr>) -> bool {
+    larp_core::switch::asked_in("LARP_ALIAS_HOLD_LISTS", value).unwrap_or(true)
 }
 
 /// `texture` was just placed in a pool's heap in host layout `layout`: it is
@@ -1105,6 +1128,24 @@ mod first_use_tests {
 }
 
 #[cfg(test)]
+mod hold_lists_tests {
+    use super::hold_lists_asked;
+    use std::ffi::OsStr;
+
+    /// Unset, empty, an on word or a word that is no switch word keep the
+    /// default, on; only an off word turns the list holds of the pool off.
+    #[test]
+    fn alias_hold_lists_defaults_on_and_turns_off_only_by_an_off_word() {
+        for value in [None, Some(""), Some("1"), Some("on"), Some("true"), Some("yes"), Some(" ON "), Some("typo")] {
+            assert!(hold_lists_asked(value.map(OsStr::new)), "{value:?}");
+        }
+        for value in [Some("0"), Some("off"), Some("false"), Some("no"), Some(" OFF ")] {
+            assert!(!hold_lists_asked(value.map(OsStr::new)), "{value:?}");
+        }
+    }
+}
+
+#[cfg(test)]
 mod replaced_tests {
     use super::*;
 
@@ -1167,6 +1208,100 @@ mod replaced_tests {
                 assert_eq!(evictions().0, 1);
                 super::retire(vec![Heaps::from([])]);
                 assert_eq!(evictions().0, 2, "no list is live: at once, as before");
+            },
+        );
+    }
+
+    /// A list may name members of the pool with commands that bind nothing
+    /// (a copy, clear or resolve, a barrier, a copy of a pool buffer, or a
+    /// target set before any draw), before the title lets go of them, and be
+    /// bound for its first draw only after: the heaps handed to retirement
+    /// wait for it from the first such command on, whichever it is.
+    #[test]
+    fn a_list_that_names_a_pooled_resource_is_live_until_it_runs() {
+        crate::host::alone_in_process::alone(
+            module_path!(),
+            "a_list_that_names_a_pooled_resource_is_live_until_it_runs",
+            &[],
+            || {
+                use crate::barriers::{ACCESS_COPY_SOURCE, LAYOUT_COPY_SOURCE, WHOLE, around};
+                use crate::host::{HostList, pix_test_support::mock_host_list};
+                use crate::resource::copyback_tests::{host_texture, pooled_host_texture};
+                const COPY_SOURCE: u32 = 0x800;
+                let commands: [(&str, fn(&HostList)); 6] = [
+                    ("a copy, clear or resolve", |list| {
+                        list.uses(std::ptr::null(), &pooled_host_texture(), COPY_SOURCE);
+                    }),
+                    ("a barrier", |list| {
+                        let copy = pooled_host_texture();
+                        let [mut barrier, _] = around(&copy.texture, WHOLE, LAYOUT_COPY_SOURCE, ACCESS_COPY_SOURCE);
+                        let says = [(0, false, false)];
+                        list.stated_batch(&[copy], std::slice::from_mut(&mut barrier), &says, &mut Vec::new());
+                    }),
+                    ("a move of the layer's", |list| list.note_bracket(&pooled_host_texture())),
+                    ("a copy into an alias", |list| {
+                        list.alias_write_epoch(&pooled_host_texture(), &host_texture());
+                    }),
+                    ("targets set before a draw", |list| {
+                        let copies = [pooled_host_texture(), pooled_host_texture()];
+                        let held: Vec<_> = copies.iter().map(Arc::downgrade).collect();
+                        list.hold_pool_targets(copies.into_iter());
+                        list.hold_pool_targets(std::iter::once(pooled_host_texture()));
+                        assert!(held.iter().all(|copy| copy.upgrade().is_some()), "the recording still names the first targets");
+                        assert!(list.untouched(), "setting targets alone does no work");
+                    }),
+                    ("a copy of a buffer", |list| {
+                        list.hold_copy(&crate::shadow::Shadow::test_pooled(0x1_0000, 0x1_0000));
+                    }),
+                ];
+                for (what, name) in commands {
+                    let (list, _log) = mock_host_list();
+                    name(&list);
+                    let serial = list.order_place();
+                    assert_ne!(serial, 0, "{what}: the list names the pool from its first command");
+                    let before = evictions();
+                    super::retire(vec![Heaps::from([])]);
+                    assert_eq!(evictions(), before, "{what}: the heaps wait for a list that named the pool");
+                    // Its first draw or dispatch comes after the release.
+                    let mut live = list.take_live();
+                    assert_eq!(live.serial(), serial);
+                    live.end();
+                    assert_eq!(evictions(), (before.0 + 1, before.1), "{what}: handed over once the list has run");
+                }
+
+                // Nothing waits for a list that names none of the pool.
+                let (list, _log) = mock_host_list();
+                list.uses(std::ptr::null(), &host_texture(), COPY_SOURCE);
+                list.hold_copy(&crate::shadow::Shadow::test_owned(0x1_0000, 0x1_0000, false));
+                assert_eq!(list.order_place(), 0);
+            },
+        );
+    }
+
+    /// `LARP_ALIAS_HOLD_LISTS=0` keeps the earlier behavior: naming a pooled
+    /// resource gives the list no place of its own, and the heaps are handed
+    /// to retirement at once.
+    #[test]
+    fn switched_off_a_list_naming_the_pool_has_no_place() {
+        crate::host::alone_in_process::alone(
+            module_path!(),
+            "switched_off_a_list_naming_the_pool_has_no_place",
+            &[("LARP_ALIAS_HOLD_LISTS", "0")],
+            || {
+                use crate::host::pix_test_support::mock_host_list;
+                use crate::resource::copyback_tests::pooled_host_texture;
+                const COPY_SOURCE: u32 = 0x800;
+                let (list, _log) = mock_host_list();
+                list.uses(std::ptr::null(), &pooled_host_texture(), COPY_SOURCE);
+                list.hold_copy(&crate::shadow::Shadow::test_pooled(0x1_0000, 0x1_0000));
+                let copies = [pooled_host_texture()];
+                let held = Arc::downgrade(&copies[0]);
+                list.hold_pool_targets(copies.into_iter());
+                assert!(held.upgrade().is_none(), "off: setting targets holds nothing");
+                assert_eq!(list.order_place(), 0, "off: the list has no place of its own");
+                let before = evictions();
+                super::retire(vec![Heaps::from([])]);
+                assert_eq!(evictions(), (before.0 + 1, before.1), "off: handed over at once, as before");
             },
         );
     }
