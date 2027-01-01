@@ -357,6 +357,8 @@ const RUNTIME_ONLY: &[&str] = &[
     "LARP_LEAN_POOL_VOLUMES",
     // Which barriers wait where the pool's members share memory (`barriers`).
     "LARP_ALIAS_WAITS",
+    // Execution stages of title texture barriers only (`barriers`).
+    "LARP_DEPTH_READ_SYNC",
     // Which lists the alias pool's heaps wait for (`poolheap::hold_lists`).
     "LARP_ALIAS_HOLD_LISTS",
     // How long a list's draws keep the buffers they found by address (`descriptor::stage`).
@@ -2032,6 +2034,8 @@ mod tests {
             ("LARP_ALIAS_HEAP_MAX_MB", "0"),
             ("LARP_ALIAS_HEAP_MAX_MB", "512"),
             ("LARP_ALIAS_WAITS", "0"),
+            ("LARP_DEPTH_READ_SYNC", "0"),
+            ("LARP_DEPTH_READ_SYNC", "1"),
             ("LARP_ALIAS_HOLD_LISTS", "0"),
             ("LARP_ALIAS_HOLD_LISTS", "1"),
             ("LARP_COPY_ENHANCED_BARRIER", "0"),

@@ -1016,6 +1016,11 @@ pub fn plan(safe: bool, strict: bool, cache_dir: &Path, given: Given) -> Plan {
             why: "buffers and textures share heaps where the card allows it",
         },
         Override {
+            var: "LARP_DEPTH_READ_SYNC",
+            value: "0".to_owned(),
+            why: "keep the original stages for depth reads",
+        },
+        Override {
             var: "LARP_ALIAS_HOLD_LISTS",
             value: "0".to_owned(),
             why: "keep the earlier alias-pool heap release while recovering",
@@ -1422,6 +1427,17 @@ mod tests {
                 assert_eq!(value(&p, VAR), Some("0"));
                 assert_eq!(p.overrides.iter().filter(|o| o.var == VAR).count(), 1);
             }
+        }
+    }
+
+    #[test]
+    fn safe_mode_disables_depth_read_sync() {
+        const VAR: &str = "LARP_DEPTH_READ_SYNC";
+        assert_eq!(value(&plan(false, false, &cache(), Given::default()), VAR), None);
+        for (safe, strict) in [(true, false), (false, true), (true, true)] {
+            let p = plan(safe, strict, &cache(), Given::default());
+            assert_eq!(value(&p, VAR), Some("0"));
+            assert_eq!(value(&p.from_previous_crash(false), VAR), Some("0"));
         }
     }
 

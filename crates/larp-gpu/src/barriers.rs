@@ -168,6 +168,7 @@ pub(crate) const ACCESS_COMMON: u32 = 0;
 pub(crate) const ACCESS_CONSTANT_BUFFER: u32 = 0x2;
 pub(crate) const ACCESS_UNORDERED_ACCESS: u32 = 0x10;
 const ACCESS_DEPTH_STENCIL_WRITE: u32 = 0x20;
+const ACCESS_DEPTH_STENCIL_READ: u32 = 0x40;
 pub(crate) const ACCESS_SHADER_RESOURCE: u32 = 0x80;
 pub(crate) const ACCESS_INDIRECT_ARGUMENT: u32 = 0x200;
 pub(crate) const ACCESS_COPY_DEST: u32 = 0x400;
@@ -289,6 +290,26 @@ struct TextureRecord {
 }
 
 impl TextureRecord {
+    // The title's state 20 reads both depth and shader data. ALL_SHADING
+    // covers the shaders but not the depth tests. Use the same stages for
+    // a texture and the global that orders its twin.
+    fn host_sync(&self) -> [u32; 2] {
+        static ENABLED: std::sync::LazyLock<bool> =
+            std::sync::LazyLock::new(|| larp_core::switch::asked("LARP_DEPTH_READ_SYNC").unwrap_or(true));
+        let mut stages = self.sync;
+        if (self.access[0] | self.access[1]) & ACCESS_DEPTH_STENCIL_READ != 0 && *ENABLED {
+            for (sync, access) in stages.iter_mut().zip(self.access) {
+                if access & ACCESS_DEPTH_STENCIL_READ != 0
+                    && *sync & SYNC_ALL_SHADING != 0
+                    && *sync & (SYNC_ALL | SYNC_DRAW | SYNC_SPLIT) == 0
+                {
+                    *sync |= SYNC_DEPTH_STENCIL;
+                }
+            }
+        }
+        stages
+    }
+
     // A copy into the twin follows the end. A copy back precedes the
     // beginning. The depth texture cannot be used between those halves.
     fn twin_transfer(&self) -> Option<bool> {
@@ -1632,7 +1653,9 @@ impl Read {
             copy.casts(),
             crate::dlssfg::generated_each() != 0 || crate::slfg::live() || crate::hudless::wanted(),
         );
-        let translate = |i: usize| side_with_copy(r.layout[i], r.access[i], r.sync[i], depth_unordered, widen);
+        // The depth stage exists on a direct list only.
+        let sync = if self.direct { r.host_sync() } else { r.sync };
+        let translate = |i: usize| side_with_copy(r.layout[i], r.access[i], sync[i], depth_unordered, widen);
         let before = translate(0);
         // Title resources each own their host copy; layer-owned textures returned
         // above. Distinct resources cannot alias a copy on this path.
@@ -1641,7 +1664,7 @@ impl Read {
             // The entry's texture barrier does not name the twin, so a global
             // one orders its accesses. The twin may not be made yet: a list
             // recorded later and run ahead of this one can make and write it.
-            self.take(Global { sync: r.sync, access: r.access });
+            self.take(Global { sync, access: r.access });
         }
         if let (Some(entering), Some(twin)) = (transfer, twin) {
             self.twins.push((entering, at, twin, r.sub));
@@ -8998,7 +9021,6 @@ mod tests {
     #[test]
     fn global_takes_rejects_non_common_layout_transitions_to_common() {
         const ACCESS_RENDER_TARGET: u32 = 0x8;
-        const ACCESS_DEPTH_STENCIL_READ: u32 = 0x40;
         const ACCESS_RESOLVE_DEST: u32 = 0x1000;
         let g = |access| Global { sync: [SYNC_ALL, SYNC_ALL], access };
 
@@ -9677,6 +9699,46 @@ mod tests {
             log.assert_no_failures();
         }
         SHARES_MEMORY.set(None);
+    }
+
+    #[test]
+    fn depth_read_sync_covers_both_sides_of_the_recorded_transition() {
+        use crate::resource::copyback_tests::{depth_texture, title_texture_hosted_by};
+        use windows::core::Interface;
+        use windows::Win32::Graphics::Direct3D12::D3D12_BARRIER_ACCESS_DEPTH_STENCIL_READ;
+
+        let read = D3D12_BARRIER_ACCESS_DEPTH_STENCIL_READ.0 as u32 | ACCESS_SHADER_RESOURCE;
+        let covered = SYNC_ALL_SHADING | SYNC_DEPTH_STENCIL;
+        for i in 0..2 {
+            let title = title_texture_hosted_by(depth_texture());
+            let mut record = texture_record(title.as_raw() as usize, [LAYOUT_DEPTH_STENCIL_WRITE; 2]);
+            record.access = [ACCESS_DEPTH_STENCIL_WRITE; 2];
+            record.sync = [SYNC_DEPTH_STENCIL; 2];
+            record.layout[i] = LAYOUT_DEPTH_STENCIL_READ;
+            record.access[i] = read;
+            record.sync[i] = SYNC_ALL_SHADING;
+            let (list, log) = crate::host::pix_test_support::mock_host_list();
+            call(&list, GROUP_TEXTURE, 1, std::ptr::from_ref(&record).cast());
+            let mut expected = [SYNC_DEPTH_STENCIL; 2];
+            expected[i] = covered;
+            assert_eq!(*log.texture_syncs.lock().unwrap(), [expected]);
+            log.assert_no_failures();
+        }
+    }
+
+    #[test]
+    fn depth_read_sync_leaves_special_and_unrelated_stages_alone() {
+        for i in 0..2 {
+            let mut record = texture_record(0, [LAYOUT_DEPTH_STENCIL_READ; 2]);
+            record.access[i] = ACCESS_DEPTH_STENCIL_READ | ACCESS_SHADER_RESOURCE;
+            for sync in [SYNC_ALL, SYNC_DRAW, SYNC_SPLIT, SYNC_NONE, SYNC_ALL_SHADING | SYNC_DEPTH_STENCIL] {
+                record.sync[i] = sync;
+                assert_eq!(record.host_sync(), record.sync);
+            }
+            record.sync[i] = SYNC_ALL_SHADING;
+            record.access[i] = ACCESS_SHADER_RESOURCE;
+            assert_eq!(record.host_sync(), record.sync);
+        }
     }
 
     /// A pooled texture taken into use with no wait waits for all there was,
