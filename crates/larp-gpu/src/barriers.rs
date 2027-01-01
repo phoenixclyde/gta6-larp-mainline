@@ -5379,6 +5379,11 @@ fn taken_with(
         Taken::Samples
     } else if zeroed_by_clear(target, format, samples) {
         Taken::Cleared
+    } else if zero_it && samples == 1 && made.contains(D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL) {
+        // A depth-stencil texture of one sample: cleared to zero through a
+        // depth-stencil view where the take is being zeroed (T-763). Its
+        // format may be typeless (the view names the typed depth format).
+        Taken::Cleared
     } else if !target && made.contains(D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS) {
         Taken::Copied
     } else if zero_it && !target && !made.contains(D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL) && !typeless(format) {
@@ -5420,11 +5425,16 @@ fn note_taken(
     /// are: with the depth flag, a typeless format, a plain sampled
     /// texture (no flag, one sample), a render target, or anything else.
     static OTHER: [AtomicU64; 5] = [const { AtomicU64::new(0) }; 5];
+    /// Cleared takes whose texture is a depth-stencil one.
+    static DEPTH_CLEARED: AtomicU64 = AtomicU64::new(0);
     static ALL: AtomicU64 = AtomicU64::new(0);
     if ALL.load(Relaxed) >= SAID_AT {
         return;
     }
     SEEN[taken as usize].fetch_add(1, Relaxed);
+    if taken == Taken::Cleared && made.contains(windows::Win32::Graphics::Direct3D12::D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL) {
+        DEPTH_CLEARED.fetch_add(1, Relaxed);
+    }
     if flags & 1 == 0 {
         let unordered = matches!(layout[1], LAYOUT_UNORDERED_ACCESS | LAYOUT_DIRECT_UNORDERED_ACCESS);
         let at = if written_layout(layout[1]) && !unordered {
@@ -5463,12 +5473,13 @@ fn note_taken(
         let route = |at: usize| ZERO_ROUTES[at].load(Relaxed);
         tracing::info!(
             "alias pool: of the first {SAID_AT} times the title took a texture that shares memory into use, {} were given \
-             zeros by a clear and {} by a copy; left holding what shares their memory: {} discarded to be drawn, cleared or \
+             zeros by a clear ({} of them depth) and {} by a copy; left holding what shares their memory: {} discarded to be drawn, cleared or \
              copied into, {} with no discard ({} into a layout only writing reaches, {} into one shaders read, {} into \
              unordered access), {} of several samples, {} depth textures, typeless targets and others ({} with the depth \
              flag, {} of the rest of a typeless format, {} plain sampled of no flag, {} render targets, {} other); zero \
              routes: {} of {} clear asks cleared, {} of {} copy asks copied, {} calls without the zeros buffer (said once)",
             n(Taken::Cleared),
+            DEPTH_CLEARED.load(Relaxed),
             n(Taken::Copied),
             n(Taken::Written),
             n(Taken::Kept),
@@ -5620,6 +5631,15 @@ fn renders_to(format: u32) -> bool {
 /// whole conflicting set stands as the title stated it.
 fn zeroed_batch(textures: &[Texture], zeroed: &[usize], scratch: &mut BatchScratch) {
     scratch.split(textures.len(), zeroed.len());
+    // Where a picked entry is sent for its clear: a render target for a
+    // colour texture, depth-stencil write for a depth one (`is_depth`).
+    let cleared_state = |depth: bool| {
+        if depth {
+            (SYNC_DEPTH_STENCIL, ACCESS_DEPTH_STENCIL_WRITE, LAYOUT_DEPTH_STENCIL_WRITE)
+        } else {
+            (SYNC_RENDER_TARGET, ACCESS_RENDER_TARGET, LAYOUT_RENDER_TARGET)
+        }
+    };
     for &i in zeroed {
         let t = textures[i];
         if scratch.cleared.iter().any(|&c| textures[c].resource == t.resource && textures[c].sub == t.sub) {
@@ -5629,10 +5649,11 @@ fn zeroed_batch(textures: &[Texture], zeroed: &[usize], scratch: &mut BatchScrat
         let Some(last) = chain_end(textures, i) else { continue };
         scratch.cleared.push(i);
         let fin = textures[last];
+        let (sync, access, layout) = cleared_state(scratch.is_depth.get(i).copied().unwrap_or(false));
         scratch.then.push(Texture {
-            sync: [SYNC_RENDER_TARGET, fin.sync[1]],
-            access: [ACCESS_RENDER_TARGET, fin.access[1]],
-            layout: [LAYOUT_RENDER_TARGET, fin.layout[1]],
+            sync: [sync, fin.sync[1]],
+            access: [access, fin.access[1]],
+            layout: [layout, fin.layout[1]],
             resource: t.resource,
             sub: t.sub,
             flags: 0,
@@ -5649,9 +5670,10 @@ fn zeroed_batch(textures: &[Texture], zeroed: &[usize], scratch: &mut BatchScrat
         }
         let mut e = *t;
         if scratch.cleared.contains(&idx) {
-            e.layout[1] = LAYOUT_RENDER_TARGET;
-            e.access[1] = ACCESS_RENDER_TARGET;
-            e.sync[1] = SYNC_RENDER_TARGET;
+            let (sync, access, layout) = cleared_state(scratch.is_depth.get(idx).copied().unwrap_or(false));
+            e.layout[1] = layout;
+            e.access[1] = access;
+            e.sync[1] = sync;
         }
         scratch.first.push(e);
     }
@@ -5665,11 +5687,15 @@ struct BatchScratch {
     dropped: Vec<bool>,
     then: Vec<Texture>,
     first: Vec<Texture>,
+    /// One flag per entry of `textures`: whether its clear goes through a
+    /// depth-stencil view (filled by `zero_textures` before `zeroed_batch`;
+    /// empty in tests, read as false).
+    is_depth: Vec<bool>,
 }
 
 impl BatchScratch {
     fn new() -> Self {
-        BatchScratch { cleared: Vec::new(), dropped: Vec::new(), then: Vec::new(), first: Vec::new() }
+        BatchScratch { cleared: Vec::new(), dropped: Vec::new(), then: Vec::new(), first: Vec::new(), is_depth: Vec::new() }
     }
 
     /// Clears the buffers and sizes them for this call: `dropped` one flag
@@ -5865,24 +5891,44 @@ fn zero_textures(list: &HostList, read: &mut Read) {
     for &i in read.zeroed.iter().chain(&read.copied) {
         wait_for_the_memory(&mut read.textures[i]);
     }
-    // The most one clear of the picked entries takes, from each one's
-    // texture: one reservation of this thread's view heap covers every
-    // clear of the call ([`reserve_views`], [`clear_range`]).
-    let needed = cleared_slots(read.zeroed.iter().filter_map(|&i| {
-        let t = &read.textures[i];
-        // SAFETY: the texture is borrowed from `read.copies`, live for the call.
-        let texture = unsafe { ID3D12Resource::from_raw_borrowed(&t.resource) }?;
-        // SAFETY: a plain query on a live resource.
-        let desc = unsafe { texture.GetDesc() };
-        Some(clear_view_ranges(&desc, t.sub))
-    }));
     // The batches live in this thread's scratch across calls. After the
     // largest call has warmed it, clears and copied-zero barriers reuse
     // their capacity.
     SCRATCH.with(|scratch| {
         let mut scratch = scratch.borrow_mut();
         let scratch = scratch.get_or_insert_with(BatchScratch::new);
-        let planned = zero_plan(&read.textures, &read.zeroed, needed, reserve_views, scratch);
+        // Which cleared textures are depth-stencil ones, and the most views
+        // one clear of each kind takes: one reservation of this thread's
+        // view heap per kind covers every clear of the call.
+        scratch.is_depth.clear();
+        scratch.is_depth.resize(read.textures.len(), false);
+        let mut needed_rtv = 0usize;
+        let mut needed_dsv = 0usize;
+        for &i in &read.zeroed {
+            let t = &read.textures[i];
+            // SAFETY: the texture is borrowed from `read.copies`, live for the call.
+            let Some(texture) = (unsafe { ID3D12Resource::from_raw_borrowed(&t.resource) }) else { continue };
+            // SAFETY: a plain query on a live resource.
+            let desc = unsafe { texture.GetDesc() };
+            let (mip_range, slice_range) = clear_view_ranges(&desc, t.sub);
+            let need = if slice_range.is_empty() { 0 } else { mip_range.len() };
+            if desc.Flags.0 & windows::Win32::Graphics::Direct3D12::D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL.0 != 0 {
+                scratch.is_depth[i] = true;
+                needed_dsv = needed_dsv.max(need);
+            } else {
+                needed_rtv = needed_rtv.max(need);
+            }
+        }
+        let needed = needed_rtv.max(needed_dsv);
+        let planned = zero_plan(&read.textures, &read.zeroed, needed, |_| {
+            if needed_rtv > 0 {
+                reserve_views(needed_rtv)?;
+            }
+            if needed_dsv > 0 {
+                reserve_dsv_views(needed_dsv)?;
+            }
+            Ok(())
+        }, scratch);
         // Said once, and the flag is only read on the steady path: once it
         // is set, no write touches the shared cache line per call.
         if planned.is_none() && !SKIPPED.load(Relaxed) {
@@ -6062,6 +6108,7 @@ fn clear_view_ranges(desc: &D3D12_RESOURCE_DESC, sub: [u32; 6]) -> (std::ops::Ra
 
 /// Each view covers the whole selected slice range of one mip. Slots can
 /// be reused between clears, so reserve for the largest range in the batch.
+#[allow(dead_code)]
 fn cleared_slots(ranges: impl IntoIterator<Item = (std::ops::Range<u32>, std::ops::Range<u32>)>) -> usize {
     let mut needed = 0;
     for (mip_range, slice_range) in ranges {
@@ -6119,6 +6166,44 @@ thread_local! {
     static RTV_VIEWS: std::cell::RefCell<Option<RtvViews>> = const { std::cell::RefCell::new(None) };
 }
 
+// This thread's depth-stencil view heap for the depth clears of a call
+// ([`clear_depth_range`]), grown like [`RTV_VIEWS`].
+thread_local! {
+    static DSV_VIEWS: std::cell::RefCell<Option<RtvViews>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Grows this thread's depth-stencil view heap to `capacity` slots
+/// ([`DSV_VIEWS`], [`clear_depth_range`]), as [`reserve_views`] does for
+/// render target views.
+fn reserve_dsv_views(capacity: usize) -> Result<(), ()> {
+    use windows::Win32::Graphics::Direct3D12::*;
+    let Some(host) = crate::host::host() else { return Err(()) };
+    DSV_VIEWS.with(|views| {
+        let mut views = views.borrow_mut();
+        let capacity = u32::try_from(capacity).map_err(|_| ())?.max(16);
+        if views.as_ref().is_none_or(|held| held.capacity < capacity) {
+            // SAFETY: a plain creation on our device.
+            let made = unsafe {
+                host.device.CreateDescriptorHeap::<ID3D12DescriptorHeap>(&D3D12_DESCRIPTOR_HEAP_DESC {
+                    Type: D3D12_DESCRIPTOR_HEAP_TYPE_DSV,
+                    NumDescriptors: capacity,
+                    ..Default::default()
+                })
+            };
+            let Ok(made) = made else { return Err(()) };
+            // SAFETY: the new DSV heap and its creating device are live.
+            let (start, step) = unsafe {
+                (
+                    made.GetCPUDescriptorHandleForHeapStart().ptr,
+                    host.device.GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_DSV),
+                )
+            };
+            *views = Some(RtvViews { _heap: made, capacity, start, step: step as usize });
+        }
+        Ok(())
+    })
+}
+
 /// The kind of render target view a clear's view of a texture takes:
 /// every texture dimension the allocator places a render target in (its
 /// `d3d12ma` resource classes) has one, so no pooled target's clear is
@@ -6142,6 +6227,87 @@ fn rtv_kind(dimension: D3D12_RESOURCE_DIMENSION, array: bool) -> Option<RtvKind>
         D3D12_RESOURCE_DIMENSION_TEXTURE3D => Some(RtvKind::Texture3D),
         _ => None,
     }
+}
+
+/// The typed depth format a depth-stencil view of a texture of `format`
+/// takes: the format itself where typed (20, 40, 45, 55), else the typed
+/// parent of its typeless family. `None` for anything else.
+fn depth_view_format(format: u32) -> Option<u32> {
+    match format {
+        20 | 40 | 45 | 55 => Some(format),
+        19 => Some(20),
+        39 => Some(40),
+        44 => Some(45),
+        53 => Some(55),
+        _ => None,
+    }
+}
+
+/// Whether typed depth format `format` carries a stencil plane.
+fn depth_format_has_stencil(format: u32) -> bool {
+    matches!(format, 20 | 45)
+}
+
+/// The kind of depth-stencil view a clear's view of a texture takes: none
+/// for a 3D texture or a buffer (D3D12 has no 3D depth view).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum DsvKind {
+    Texture1D,
+    Texture1DArray,
+    Texture2D,
+    Texture2DArray,
+}
+
+/// The [`DsvKind`] of a texture of `dimension`, which has more than one
+/// array slice.
+fn dsv_kind(dimension: D3D12_RESOURCE_DIMENSION, array: bool) -> Option<DsvKind> {
+    use windows::Win32::Graphics::Direct3D12::*;
+    match dimension {
+        D3D12_RESOURCE_DIMENSION_TEXTURE1D => Some(if array { DsvKind::Texture1DArray } else { DsvKind::Texture1D }),
+        D3D12_RESOURCE_DIMENSION_TEXTURE2D => Some(if array { DsvKind::Texture2DArray } else { DsvKind::Texture2D }),
+        _ => None,
+    }
+}
+
+/// One depth clear spans the selected array slices of a mip.
+fn clear_depth_view(
+    typed: u32,
+    kind: DsvKind,
+    mip: u32,
+    slice_range: &std::ops::Range<u32>,
+) -> windows::Win32::Graphics::Direct3D12::D3D12_DEPTH_STENCIL_VIEW_DESC {
+    use windows::Win32::Graphics::Direct3D12::*;
+    let mut view = D3D12_DEPTH_STENCIL_VIEW_DESC {
+        Format: windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT(typed as i32),
+        ..Default::default()
+    };
+    match kind {
+        DsvKind::Texture2DArray => {
+            view.ViewDimension = D3D12_DSV_DIMENSION_TEXTURE2DARRAY;
+            view.Anonymous.Texture2DArray = D3D12_TEX2D_ARRAY_DSV {
+                MipSlice: mip,
+                FirstArraySlice: slice_range.start,
+                ArraySize: slice_range.len() as u32,
+            };
+        }
+        DsvKind::Texture2D => {
+            view.ViewDimension = D3D12_DSV_DIMENSION_TEXTURE2D;
+            view.Anonymous.Texture2D = D3D12_TEX2D_DSV { MipSlice: mip };
+        }
+        DsvKind::Texture1DArray => {
+            view.ViewDimension = D3D12_DSV_DIMENSION_TEXTURE1DARRAY;
+            view.Anonymous.Texture1DArray = D3D12_TEX1D_ARRAY_DSV {
+                MipSlice: mip,
+                FirstArraySlice: slice_range.start,
+                ArraySize: slice_range.len() as u32,
+            };
+        }
+        DsvKind::Texture1D => {
+            view.ViewDimension = D3D12_DSV_DIMENSION_TEXTURE1D;
+            view.Anonymous.Texture1D = D3D12_TEX1D_DSV { MipSlice: mip };
+        }
+    }
+    view
 }
 
 /// One clear spans the selected array slices of a mip, or all its depth for 3D.
@@ -6188,11 +6354,16 @@ fn clear_view(
 }
 
 /// Clears subresource range `sub` (a [`Texture::sub`]) of render target
-/// `texture`, in RENDER_TARGET, to zero.
+/// `texture`, in RENDER_TARGET, to zero; a depth-stencil texture is cleared
+/// in DEPTH_STENCIL_WRITE through a depth-stencil view instead.
 fn clear_range(list: &ID3D12GraphicsCommandList7, texture: &ID3D12Resource, sub: [u32; 6]) {
     use windows::Win32::Graphics::Direct3D12::*;
     // SAFETY: a plain query on a live resource.
     let desc = unsafe { texture.GetDesc() };
+    if desc.Flags.0 & D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL.0 != 0 {
+        clear_depth_range(list, texture, &desc, sub);
+        return;
+    }
     let (mip_range, slice_range) = clear_view_ranges(&desc, sub);
     if mip_range.is_empty() || slice_range.is_empty() {
         return;
@@ -6210,6 +6381,44 @@ fn clear_range(list: &ID3D12GraphicsCommandList7, texture: &ID3D12Resource, sub:
             unsafe {
                 host.device.CreateRenderTargetView(texture, Some(&view), handle);
                 list.ClearRenderTargetView(handle, &[0.0; 4], None);
+            }
+        }
+    });
+}
+
+/// Clears subresource range `sub` of depth-stencil texture `texture`, in
+/// DEPTH_STENCIL_WRITE, to zero (depth 0.0, stencil 0), through a
+/// depth-stencil view of the typed depth parent of `desc`'s format.
+fn clear_depth_range(
+    list: &ID3D12GraphicsCommandList7,
+    texture: &ID3D12Resource,
+    desc: &D3D12_RESOURCE_DESC,
+    sub: [u32; 6],
+) {
+    use windows::Win32::Graphics::Direct3D12::*;
+    let Some(typed) = depth_view_format(desc.Format.0 as u32) else { return };
+    let (mip_range, slice_range) = clear_view_ranges(desc, sub);
+    if mip_range.is_empty() || slice_range.is_empty() {
+        return;
+    }
+    let Some(kind) = dsv_kind(desc.Dimension, desc.DepthOrArraySize > 1) else { return };
+    let Some(host) = crate::host::host() else { return };
+    let flags = if depth_format_has_stencil(typed) {
+        D3D12_CLEAR_FLAG_DEPTH | D3D12_CLEAR_FLAG_STENCIL
+    } else {
+        D3D12_CLEAR_FLAG_DEPTH
+    };
+    DSV_VIEWS.with(|views| {
+        let held = views.borrow();
+        let Some(views) = held.as_ref() else { return };
+        for (slot, mip) in mip_range.enumerate() {
+            let handle = D3D12_CPU_DESCRIPTOR_HANDLE { ptr: views.start + slot * views.step };
+            let view = clear_depth_view(typed, kind, mip, &slice_range);
+            // SAFETY: needed_dsv reserved a slot per mip on this thread;
+            // clear_view_ranges bounds the view to the live texture.
+            unsafe {
+                host.device.CreateDepthStencilView(texture, Some(&view), handle);
+                list.ClearDepthStencilView(handle, flags, 0.0, 0, None);
             }
         }
     });
@@ -8955,7 +9164,7 @@ mod tests {
         assert_eq!(at(LAYOUT_GENERIC_READ, 0, UNORDERED, R11G11B10, 1, StaleZero::Read), Some(Taken::Copied));
         assert_eq!(at(LAYOUT_DIRECT_GENERIC_READ, 0, UNORDERED, R11G11B10, 1, StaleZero::Read), Some(Taken::Copied));
         assert_eq!(at(LAYOUT_RENDER_TARGET, 0, TARGET | UNORDERED, R11G11B10, 1, StaleZero::Read), Some(Taken::Kept));
-        assert_eq!(at(LAYOUT_SHADER_RESOURCE, 0, DEPTH, 40, 1, StaleZero::Read), Some(Taken::Other));
+        assert_eq!(at(LAYOUT_SHADER_RESOURCE, 0, DEPTH, 40, 1, StaleZero::Read), Some(Taken::Cleared));
         assert_eq!(at(LAYOUT_SHADER_RESOURCE, 0, TARGET | UNORDERED, RGBA8_TYPELESS, 1, StaleZero::Read), Some(Taken::Other));
         // A plain sampled texture (no render target or unordered access) is
         // given zeros by a copy of zeros too (T-756).
@@ -8977,7 +9186,7 @@ mod tests {
         assert_eq!(at(LAYOUT_COPY_DEST, 1, TARGET, R11G11B10, 1, StaleZero::Discard), Some(Taken::Cleared));
         assert_eq!(at(LAYOUT_RESOLVE_DEST, 1, TARGET, R11G11B10, 1, StaleZero::Discard), Some(Taken::Cleared));
         assert_eq!(at(LAYOUT_DIRECT_COPY_DEST, 1, TARGET, R11G11B10, 1, StaleZero::Discard), Some(Taken::Cleared));
-        assert_eq!(at(LAYOUT_DEPTH_STENCIL_WRITE, 1, DEPTH, 40, 1, StaleZero::Discard), Some(Taken::Other));
+        assert_eq!(at(LAYOUT_DEPTH_STENCIL_WRITE, 1, DEPTH, 40, 1, StaleZero::Discard), Some(Taken::Cleared));
         assert_eq!(at(LAYOUT_RENDER_TARGET, 1, TARGET | UNORDERED, RGBA8_TYPELESS, 1, StaleZero::Discard), Some(Taken::Other));
         assert_eq!(at(LAYOUT_RENDER_TARGET, 1, TARGET, R11G11B10, 4, StaleZero::Discard), Some(Taken::Samples));
         // A take with no discard into a layout only writing reaches stays Kept:
@@ -8996,8 +9205,13 @@ mod tests {
         assert_eq!(at(LAYOUT_SHADER_RESOURCE, 1, NONE, R11G11B10, 1, StaleZero::All), Some(Taken::Copied));
         assert_eq!(at(LAYOUT_RENDER_TARGET, 0, NONE, R11G11B10, 1, StaleZero::All), Some(Taken::Copied));
         assert_eq!(at(LAYOUT_SHADER_RESOURCE, 1, NONE, RGBA8_TYPELESS, 1, StaleZero::All), Some(Taken::Other));
-        assert_eq!(at(LAYOUT_SHADER_RESOURCE, 1, DEPTH, 40, 1, StaleZero::All), Some(Taken::Other));
-        assert_eq!(at(LAYOUT_RENDER_TARGET, 1, DEPTH, 40, 1, StaleZero::All), Some(Taken::Other));
+        assert_eq!(at(LAYOUT_SHADER_RESOURCE, 1, DEPTH, 40, 1, StaleZero::All), Some(Taken::Cleared));
+        assert_eq!(at(LAYOUT_RENDER_TARGET, 1, DEPTH, 40, 1, StaleZero::All), Some(Taken::Cleared));
+        assert_eq!(at(LAYOUT_DEPTH_STENCIL_WRITE, 1, DEPTH, 40, 1, StaleZero::All), Some(Taken::Cleared));
+        // A multisampled depth texture still has no clear route.
+        assert_eq!(at(LAYOUT_RENDER_TARGET, 1, DEPTH, 40, 4, StaleZero::All), Some(Taken::Samples));
+        // Off leaves a depth take with a discard as it was.
+        assert_eq!(at(LAYOUT_SHADER_RESOURCE, 1, DEPTH, 40, 1, StaleZero::Off), Some(Taken::Other));
         assert_eq!(at(LAYOUT_RENDER_TARGET, 1, TARGET | UNORDERED, RGBA8_TYPELESS, 1, StaleZero::All), Some(Taken::Other));
         assert_eq!(at(LAYOUT_RENDER_TARGET, 0, TARGET, R11G11B10, 4, StaleZero::All), Some(Taken::Samples));
         assert_eq!(at(LAYOUT_RENDER_TARGET, 1, TARGET, R11G11B10, 4, StaleZero::All), Some(Taken::Samples));
@@ -9008,6 +9222,29 @@ mod tests {
             assert_eq!(taken_with([u, u], 1, TARGET, R11G11B10, 1, zero_stale), None);
             assert_eq!(taken_with([LAYOUT_SHADER_RESOURCE, u], 1, TARGET, R11G11B10, 1, zero_stale), None);
         }
+    }
+
+    /// Depth view formats: typed depth formats pass through; typeless
+    /// families map to their typed parent; anything else has none.
+    #[test]
+    fn depth_view_format_maps_typeless_families_to_their_typed_parent() {
+        use windows::Win32::Graphics::Direct3D12::{D3D12_RESOURCE_DIMENSION_TEXTURE2D, D3D12_RESOURCE_DIMENSION_TEXTURE3D};
+        assert_eq!(depth_view_format(20), Some(20));
+        assert_eq!(depth_view_format(40), Some(40));
+        assert_eq!(depth_view_format(45), Some(45));
+        assert_eq!(depth_view_format(55), Some(55));
+        assert_eq!(depth_view_format(19), Some(20));
+        assert_eq!(depth_view_format(39), Some(40));
+        assert_eq!(depth_view_format(44), Some(45));
+        assert_eq!(depth_view_format(53), Some(55));
+        assert_eq!(depth_view_format(28), None);
+        assert_eq!(depth_view_format(27), None);
+        assert_eq!(depth_view_format(0), None);
+        assert!(depth_format_has_stencil(20) && depth_format_has_stencil(45));
+        assert!(!depth_format_has_stencil(40) && !depth_format_has_stencil(55));
+        assert_eq!(dsv_kind(D3D12_RESOURCE_DIMENSION_TEXTURE2D, false), Some(DsvKind::Texture2D));
+        assert_eq!(dsv_kind(D3D12_RESOURCE_DIMENSION_TEXTURE2D, true), Some(DsvKind::Texture2DArray));
+        assert_eq!(dsv_kind(D3D12_RESOURCE_DIMENSION_TEXTURE3D, false), None);
     }
 
     /// A texture left as it is is named once for each shape and use, and no
