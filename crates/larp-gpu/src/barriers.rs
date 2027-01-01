@@ -5065,10 +5065,17 @@ fn compose_texture(prev: &Texture, next: &Texture) -> Option<Texture> {
     })
 }
 
+// An empty batch takes a whole call as it stands, including repeated
+// resources. Changing an earlier entry can break the next one's layout.
+// Let compose_texture check the last entry even if its range differs.
+fn last_texture(existing: &[Texture], next: &Texture) -> Option<usize> {
+    existing.iter().rposition(|prev| prev.resource == next.resource)
+}
+
 fn can_merge_textures(existing: &[Texture], incoming: &[Texture]) -> bool {
     let mut added = 0usize;
     for (idx, next) in incoming.iter().enumerate() {
-        let mut prior = existing.iter().find(|prev| prev.resource == next.resource).copied();
+        let mut prior = last_texture(existing, next).map(|at| existing[at]);
         let mut matched = prior.is_some();
         for earlier in &incoming[..idx] {
             if earlier.resource == next.resource {
@@ -5095,8 +5102,8 @@ fn can_merge_textures(existing: &[Texture], incoming: &[Texture]) -> bool {
 
 fn merge_textures(existing: &mut Vec<Texture>, incoming: &mut Vec<Texture>) {
     for next in incoming.drain(..) {
-        if let Some(prev) = existing.iter_mut().find(|prev| prev.resource == next.resource) {
-            *prev = compose_texture(prev, &next).expect("checked composable before merge");
+        if let Some(at) = last_texture(existing, &next) {
+            existing[at] = compose_texture(&existing[at], &next).expect("checked composable before merge");
         } else {
             existing.push(next);
         }
@@ -11390,6 +11397,52 @@ mod tests {
         assert_eq!(lazy.load_received(), [DIRTY_COPY; CONSUMER_COUNT]);
         lazy.clear();
         assert_eq!(lazy.load_received(), [0; CONSUMER_COUNT]);
+    }
+
+    #[test]
+    fn lazy_barriers_only_compose_with_the_last_use_of_a_texture() {
+        use crate::host::pix_test_support::mock_host_list;
+        use crate::resource::copyback_tests::host_texture;
+
+        let texture = host_texture();
+        let first = Texture {
+            sync: [SYNC_ALL, SYNC_COMPUTE_SHADING],
+            access: [ACCESS_COMMON, ACCESS_UNORDERED_ACCESS],
+            layout: [LAYOUT_COMMON, LAYOUT_UNORDERED_ACCESS],
+            resource: texture.texture.as_raw(),
+            sub: WHOLE,
+            flags: 0,
+        };
+        let write = Texture {
+            sync: [SYNC_COMPUTE_SHADING; 2],
+            access: [ACCESS_UNORDERED_ACCESS; 2],
+            layout: [LAYOUT_UNORDERED_ACCESS; 2],
+            ..first
+        };
+        let read = Texture {
+            access: [ACCESS_UNORDERED_ACCESS, ACCESS_SHADER_RESOURCE],
+            layout: [LAYOUT_UNORDERED_ACCESS, LAYOUT_GENERIC_READ],
+            ..write
+        };
+
+        // A later barrier on one mip prevents a merge into the earlier whole texture.
+        let mip = Texture { sub: [0; 6], ..write };
+        assert!(!can_merge_textures(&[first, mip], &[read]));
+        assert!(can_merge_textures(&[first, write], &[read]));
+
+        let (mut list, log) = mock_host_list();
+        list.pending_barriers = Pending::with_lazy(true);
+        let lazy = list.pending_barriers.lazy.as_ref().unwrap();
+        let mut pair = Read { lazy: true, textures: vec![first, write], ..Read::default() };
+        let mut next = Read { lazy: true, textures: vec![read], ..Read::default() };
+        enqueue_lazy(&list, lazy, &mut pair);
+        enqueue_lazy(&list, lazy, &mut next);
+        assert!(log.ops.lock().unwrap().is_empty(), "the adjacent scopes can compose");
+        let batch = lazy.queue.lock().unwrap();
+        assert_eq!(batch.textures.len(), 2);
+        assert_eq!(batch.textures[0].layout, [LAYOUT_COMMON, LAYOUT_UNORDERED_ACCESS]);
+        assert_eq!(batch.textures[1].layout, [LAYOUT_UNORDERED_ACCESS, LAYOUT_GENERIC_READ]);
+        assert_eq!(batch.textures[1].access, [ACCESS_UNORDERED_ACCESS, ACCESS_SHADER_RESOURCE]);
     }
 
     #[test]
