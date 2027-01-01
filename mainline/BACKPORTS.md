@@ -228,7 +228,7 @@ Items to evaluate (most are env-switch style on its larp-amd base):
 | T-782 | 帧噪声计数 8→64 帧（`LARP_LONG_NOISE`，叶/发/阴影点状噪声） | tequila `8a68509899` | P1 TODO | NONE（仅 Rust exe）；挂点 `apps/larp/src/hooks.rs:3459`；GPL-3.0-or-later 署名 |
 | T-783 | 6 替换 11 处补 `shifted()` host buffer 偏移 | Jaxe `7451313196` | P1 TODO | PARTIAL；我方 11/11 全中；带 `tools/test_heap_shifts.py`；署名 Legend `a5b916a` |
 | T-784 | 同型共享波计数 GPU hang（Classic `shaders/replace/07c93bfb77fecebb.compute.hlsl:75-81` 64 线程组适配） | tequila `be52c67138` | P1 TODO | PARTIAL；51 次复现 28 次 DEVICE_HUNG；归 T-748 0x887A0006 线 |
-| T-785 | 第二深度程序太阳 tile 高 4bit 屏蔽（`CS_DepthProcessing` `6298cb5bfeb38e94` 2 条 Code） | Jaxe `93e29cedbc`（源 #1676 `faf0398f`） | P1 TODO | FULL；与 T-656 相关；只补 HBO 外的第二个程序 |
+| T-785 | 第二深度程序太阳 tile 高 4bit 屏蔽（`CS_DepthProcessing` `6298cb5bfeb38e94` 2 条 Code） | Jaxe `93e29cedbc`（源 #1676 `faf0398f`） | P1 TODO | PARTIAL（R-201 改判：只重译 6298cb5bfeb38e94）；与 T-656 无耦合不并车；只补 HBO 外的第二个程序 |
 | T-786 | Cache NONE 设备移除/RT/屏障批（`e63c5413` 空 TLAS 单三角、`71758d15` 自复制、`786d8c80` split barrier 与 copy sync 分离、`2e05a1d2` 灯影 indirect 分批、`9fe381bd` heap 驱逐等 list、`4329c77b` 写守卫生命周期） | 主线 12-29..12-30 | P1 TODO | NONE；逐项单变量，勿混批；对应 T-748/T-190/T-576/T-582 |
 | T-787 | Jaxe Rust 稳定性小改批（`5ff16f0f1d` mips alloc_zeroed、`2577e5378f` 3D depth、`176c596254` crash 栈上头行、`49bc86b537` FG 暂停重试） | Jaxe | P2 TODO | NONE；首因取证项对 T-758/T-764 有用 |
 | T-788 | 主线内存生命周期/诊断 NONE 批（`3491f880` 帧重置清陈旧槽、`ce219ef2` torn-down、`8003180e` 常量 18→27 MiB、`4c57e10b` 元素池满等待、`561eb4c8` 搜索终止、`ebe71877` 诊断） | 主线 12-27..12-30 | P2 TODO | NONE；不作 bit35 根治 |
