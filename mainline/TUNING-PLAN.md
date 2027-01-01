@@ -821,7 +821,7 @@
 ### 0.3 本轮进度（脚本生成，勿手改）
 
 <!-- PROGRESS:START -->
-Last computed: **2027-01-01 23:28** (by `mainline/scripts/plan_status.py`)
+Last computed: **2027-01-01 23:36** (by `mainline/scripts/plan_status.py`)
 
 - 总事项: 793（有效 786，取消 7）
 - 状态: DONE 315 · DOING 85 · NEXT 0 · TODO 367 · BLOCKED 19 · CANCELLED 7
@@ -1131,6 +1131,7 @@ Last computed: **2027-01-01 23:28** (by `mainline/scripts/plan_status.py`)
 | R-20270101-56 | 2027-01-01 22:54 | 313/771 | 40.6% (加权 46.1%) | R-196 T-778 审计：确定缺陷 H1(6 个 RT 阴影替换 0x80 标志按 lane 误用，上游 31c028ed 未回填)/H2(无效射线入 TraceRayInline)/H3(b8fc3809 f16 掩码)/H4(64-lane 波)；零重建 A/B 先 rt_directional_shadows=off |
 | R-20270101-57 | 2027-01-01 23:23 | 313/786 | 39.8% (加权 45.2%) | R-197: 主线1295提交+三方206提交+新项目+缺口矩阵四份全量分诊完成；新入 T-779..T-793 共15项（P1 8项含零重建A/B/31c028ed/b8fc3809/tequila噪声/Jaxe偏移与波计数/tile屏蔽/设备移除NONE批；P2-P4 观察与候选），全部待 B58 退出且重载授权 |
 | R-20270101-58 | 2027-01-01 23:28 | 315/786 | 40.1% (加权 45.5%) | R-198: 不动车；T-789/T-793 完成 —— sources.json 加 8 仓（Clancy/Xiaohu core + 6 extended）、PROJECTS §8/TRACKING/BACKPORTS R-197 节落盘并同步镜像 |
+| R-20270101-59 | 2027-01-01 23:36 | 315/786 | 40.1% (加权 45.5%) | R-198b: T-790 评估完成 —— 并入 T-786 第7子项 Clancy GATHER_BARRIER(Cache NONE)；新开 T-794 SPARSE_STAYS_MAPPED(P2 opt-in)；e63c5413 已被 02258287 覆盖；Redline/MagicNative-AMD 不立项 |
 <!-- HISTORY:END -->
 
 ### 0.5 总账（唯一台账，按编号）
