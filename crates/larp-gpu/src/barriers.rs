@@ -5358,7 +5358,9 @@ fn taken_with(
     samples: u32,
     zero_stale: StaleZero,
 ) -> Option<Taken> {
-    use windows::Win32::Graphics::Direct3D12::{D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS};
+    use windows::Win32::Graphics::Direct3D12::{
+        D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL, D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
+    };
     if layout[0] != LAYOUT_UNDEFINED || layout[1] == LAYOUT_UNDEFINED {
         return None;
     }
@@ -5378,6 +5380,12 @@ fn taken_with(
     } else if zeroed_by_clear(target, format, samples) {
         Taken::Cleared
     } else if !target && made.contains(D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS) {
+        Taken::Copied
+    } else if zero_it && !target && !made.contains(D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL) && !typeless(format) {
+        // A plain sampled texture (no render target, depth or unordered
+        // access flag): a copy of zeros into it needs no flag, only a
+        // COPY_DEST state and a typed format. It read what other members
+        // of the pool left where it has not been written.
         Taken::Copied
     } else {
         Taken::Other
@@ -5437,12 +5445,14 @@ fn note_taken(
         let n = |taken: Taken| SEEN[taken as usize].load(Relaxed);
         let kept = |at: usize| KEPT_IN[at].load(Relaxed);
         let other = |at: usize| OTHER[at].load(Relaxed);
+        let route = |at: usize| ZERO_ROUTES[at].load(Relaxed);
         tracing::info!(
             "alias pool: of the first {SAID_AT} times the title took a texture that shares memory into use, {} were given \
              zeros by a clear and {} by a copy; left holding what shares their memory: {} discarded to be drawn, cleared or \
              copied into, {} with no discard ({} into a layout only writing reaches, {} into one shaders read, {} into \
              unordered access), {} of several samples, {} depth textures, typeless targets and others ({} with the depth \
-             flag, {} of the rest of a typeless format) (said once)",
+             flag, {} of the rest of a typeless format); zero routes: {} of {} clear asks cleared, {} of {} copy asks \
+             copied, {} calls without the zeros buffer (said once)",
             n(Taken::Cleared),
             n(Taken::Copied),
             n(Taken::Written),
@@ -5454,6 +5464,11 @@ fn note_taken(
             n(Taken::Other),
             other(0),
             other(1),
+            route(1),
+            route(0),
+            route(3),
+            route(2),
+            route(4),
         );
     }
 }
@@ -5808,6 +5823,11 @@ fn ranges_overlap(a: [u32; 6], b: [u32; 6]) -> bool {
         && b[2] < a[2].saturating_add(a[3].max(1))
 }
 
+/// Counts of the zero routes, read by [`note_taken`]'s line: clear asks,
+/// clears done, copy asks, copies done, calls that found no zeros buffer.
+static ZERO_ROUTES: [std::sync::atomic::AtomicU64; 5] =
+    [const { std::sync::atomic::AtomicU64::new(0) }; 5];
+
 /// Records the call's barriers with the entries to clear ([`taken`]) sent to
 /// RENDER_TARGET, clears what those name to zero, and takes them on to the
 /// layout the title named (see [`zeroed_batch`] for a resource the call
@@ -5862,18 +5882,24 @@ fn zero_textures(list: &HostList, read: &mut Read) {
             let Some(texture) = (unsafe { ID3D12Resource::from_raw_borrowed(&t.resource) }) else { continue };
             clear_range(&list.list7, texture, t.sub);
         }
+        ZERO_ROUTES[0].fetch_add(read.zeroed.len() as u64, Relaxed);
+        ZERO_ROUTES[1].fetch_add(scratch.cleared.len() as u64, Relaxed);
         // (Behind the title's batch and the clears, whose textures are others.)
-        if !read.copied.is_empty()
-            && let Some(zeros) = zero_texels()
-        {
-            copied_batch(&read.textures, &read.copied, &mut scratch.first, &mut scratch.then);
-            if !scratch.first.is_empty() {
-                record(&list.list7, &[], &scratch.first);
-                for t in &scratch.first {
-                    // SAFETY: as above.
-                    let Some(texture) = (unsafe { ID3D12Resource::from_raw_borrowed(&t.resource) }) else { continue };
-                    copy_zeros(&list.list7, texture, t.sub, zeros);
+        if !read.copied.is_empty() {
+            ZERO_ROUTES[2].fetch_add(read.copied.len() as u64, Relaxed);
+            if let Some(zeros) = zero_texels() {
+                copied_batch(&read.textures, &read.copied, &mut scratch.first, &mut scratch.then);
+                if !scratch.first.is_empty() {
+                    record(&list.list7, &[], &scratch.first);
+                    for t in &scratch.first {
+                        // SAFETY: as above.
+                        let Some(texture) = (unsafe { ID3D12Resource::from_raw_borrowed(&t.resource) }) else { continue };
+                        copy_zeros(&list.list7, texture, t.sub, zeros);
+                    }
                 }
+                ZERO_ROUTES[3].fetch_add(scratch.first.len() as u64, Relaxed);
+            } else {
+                ZERO_ROUTES[4].fetch_add(1, Relaxed);
             }
         }
         if !scratch.then.is_empty() {
@@ -8913,7 +8939,12 @@ mod tests {
         assert_eq!(at(LAYOUT_RENDER_TARGET, 0, TARGET | UNORDERED, R11G11B10, 1, StaleZero::Read), Some(Taken::Kept));
         assert_eq!(at(LAYOUT_SHADER_RESOURCE, 0, DEPTH, 40, 1, StaleZero::Read), Some(Taken::Other));
         assert_eq!(at(LAYOUT_SHADER_RESOURCE, 0, TARGET | UNORDERED, RGBA8_TYPELESS, 1, StaleZero::Read), Some(Taken::Other));
-        assert_eq!(at(LAYOUT_SHADER_RESOURCE, 0, NONE, R11G11B10, 1, StaleZero::Read), Some(Taken::Other));
+        // A plain sampled texture (no render target or unordered access) is
+        // given zeros by a copy of zeros too (T-756).
+        assert_eq!(at(LAYOUT_SHADER_RESOURCE, 0, NONE, R11G11B10, 1, StaleZero::Read), Some(Taken::Copied));
+        assert_eq!(at(LAYOUT_SHADER_RESOURCE, 1, NONE, R11G11B10, 1, StaleZero::Read), Some(Taken::Other));
+        assert_eq!(at(LAYOUT_SHADER_RESOURCE, 0, NONE, RGBA8_TYPELESS, 1, StaleZero::Read), Some(Taken::Other));
+        assert_eq!(at(LAYOUT_RENDER_TARGET, 0, NONE, R11G11B10, 1, StaleZero::Read), Some(Taken::Kept));
         assert_eq!(at(LAYOUT_SHADER_RESOURCE, 0, TARGET, R11G11B10, 4, StaleZero::Read), Some(Taken::Samples));
         // With a discard, Read leaves the take as it was.
         assert_eq!(at(LAYOUT_SHADER_RESOURCE, 1, TARGET, R11G11B10, 4, StaleZero::Read), Some(Taken::Samples));
@@ -8943,7 +8974,12 @@ mod tests {
         assert_eq!(at(LAYOUT_RENDER_TARGET, 0, TARGET | UNORDERED, R11G11B10, 1, StaleZero::All), Some(Taken::Cleared));
         assert_eq!(at(LAYOUT_COPY_DEST, 0, TARGET, R11G11B10, 1, StaleZero::All), Some(Taken::Cleared));
         assert_eq!(at(LAYOUT_SHADER_RESOURCE, 0, UNORDERED, R11G11B10, 1, StaleZero::All), Some(Taken::Copied));
+        assert_eq!(at(LAYOUT_SHADER_RESOURCE, 0, NONE, R11G11B10, 1, StaleZero::All), Some(Taken::Copied));
+        assert_eq!(at(LAYOUT_SHADER_RESOURCE, 1, NONE, R11G11B10, 1, StaleZero::All), Some(Taken::Copied));
+        assert_eq!(at(LAYOUT_RENDER_TARGET, 0, NONE, R11G11B10, 1, StaleZero::All), Some(Taken::Copied));
+        assert_eq!(at(LAYOUT_SHADER_RESOURCE, 1, NONE, RGBA8_TYPELESS, 1, StaleZero::All), Some(Taken::Other));
         assert_eq!(at(LAYOUT_SHADER_RESOURCE, 1, DEPTH, 40, 1, StaleZero::All), Some(Taken::Other));
+        assert_eq!(at(LAYOUT_RENDER_TARGET, 1, DEPTH, 40, 1, StaleZero::All), Some(Taken::Other));
         assert_eq!(at(LAYOUT_RENDER_TARGET, 1, TARGET | UNORDERED, RGBA8_TYPELESS, 1, StaleZero::All), Some(Taken::Other));
         assert_eq!(at(LAYOUT_RENDER_TARGET, 0, TARGET, R11G11B10, 4, StaleZero::All), Some(Taken::Samples));
         assert_eq!(at(LAYOUT_RENDER_TARGET, 1, TARGET, R11G11B10, 4, StaleZero::All), Some(Taken::Samples));
