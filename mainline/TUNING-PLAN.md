@@ -806,7 +806,7 @@
 ### 0.3 本轮进度（脚本生成，勿手改）
 
 <!-- PROGRESS:START -->
-Last computed: **2027-01-01 22:36** (by `mainline/scripts/plan_status.py`)
+Last computed: **2027-01-01 22:41** (by `mainline/scripts/plan_status.py`)
 
 - 总事项: 778（有效 771，取消 7）
 - 状态: DONE 313 · DOING 85 · NEXT 0 · TODO 354 · BLOCKED 19 · CANCELLED 7
@@ -1111,6 +1111,7 @@ Last computed: **2027-01-01 22:36** (by `mainline/scripts/plan_status.py`)
 | R-20270101-51 | 2027-01-01 22:30 | 313/771 | 40.6% (加权 46.1%) | R-192: B56 SHARE=0 镀铬条/暂停切换 明显好转（来自纹理共享/清零），车底阴影暗处亮斑仍在→非共享（T-778）；B57 拟 SHARE 开+ZERO_STALE=0 看能否保共享并修镀铬；T-777 DONE |
 | R-20270101-52 | 2027-01-01 22:34 | 313/771 | 40.6% (加权 46.1%) | R-193: B57 发车 PID 8696（共享恢复 2.09GiB、ZERO_STALE=0 关 take 清零、release 清零仍 on）；take 不再全清（kept 57352/written 44813/other 8573）；待机主看镀铬条首次黑/暂停/暗斑 |
 | R-20270101-53 | 2027-01-01 22:36 | 313/771 | 40.6% (加权 46.1%) | R-194: B57 截图=镀铬条 6s 黑→17s 金属（ZERO_STALE=0 不救镀铬）、阴影亮斑仍在、门板孤立橙点；建议回 baseline 共享+ZERO_STALE=all |
+| R-20270101-54 | 2027-01-01 22:41 | 313/771 | 40.6% (加权 46.1%) | R-195: B58 回 baseline 发车 PID 7136（共享 2.09GiB + SHARE_BUFFERS=0 + ZERO_STALE=all）22:40:06 进世界 33.7fps；take 100% 清零；T-778 暗斑转查渲染路径 |
 <!-- HISTORY:END -->
 
 ### 0.5 总账（唯一台账，按编号）
