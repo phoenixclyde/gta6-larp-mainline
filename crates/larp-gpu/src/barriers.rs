@@ -1735,6 +1735,33 @@ impl Read {
                         note_gap(8);
                     }
                 }
+                {
+                    // Diagnostic (T-767): whether the clear range covers less
+                    // than the whole texture (an explicit full range is the
+                    // whole).
+                    use windows::Win32::Graphics::Direct3D12::D3D12_RESOURCE_DIMENSION_TEXTURE3D;
+                    let mips = u32::from(desc.MipLevels).max(1);
+                    let slices = if desc.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE3D {
+                        1
+                    } else {
+                        u32::from(desc.DepthOrArraySize).max(1)
+                    };
+                    let (mip_range, slice_range) = clear_view_ranges(&desc, r.sub);
+                    if mip_range != (0..mips) || slice_range != (0..slices) {
+                        note_gap(16);
+                        if matches!(taken, Taken::Cleared | Taken::Copied) {
+                            note_gap(17);
+                        }
+                        let unordered = matches!(r.layout[1], LAYOUT_UNORDERED_ACCESS | LAYOUT_DIRECT_UNORDERED_ACCESS);
+                        if !written_layout(r.layout[1]) && !unordered {
+                            note_gap(18);
+                        }
+                    }
+                }
+                if taken == Taken::Cleared && typeless(desc.Format.0 as u32) {
+                    note_gap(19);
+                    note_typeless_clear(&desc, r.layout[1], r.flags);
+                }
                 if !matches!(taken, Taken::Cleared | Taken::Copied) {
                     note_left(|| Left {
                         size: [desc.Width as u32, desc.Height, u32::from(desc.DepthOrArraySize)],
@@ -5447,7 +5474,11 @@ fn taken_with(
         Taken::Written
     } else if samples > 1 {
         Taken::Samples
-    } else if zeroed_by_clear(target, format, samples) {
+    } else if zeroed_by_clear(target, format, samples)
+        || (target && samples == 1 && typeless(format) && typeless_clear_format(format).is_some())
+    {
+        // A typeless render target of one sample is cleared to zero through
+        // a render target view of a typed member of its family (T-770).
         Taken::Cleared
     } else if zero_it && samples == 1 && made.contains(D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL) {
         // A depth-stencil texture of one sample: cleared to zero through a
@@ -5485,10 +5516,37 @@ fn taken_with(
 /// (SYNC_NONE or NO_ACCESS before) on a defined layout; 10 among them from
 /// COMMON; 11 a pooled buffer record; 12 with a memory wait from
 /// [`memory_wait`]; 13 begin waits; 14 end waits; 15 begin waits whose after
-/// access does not write.
-static GAPS: [std::sync::atomic::AtomicU64; 16] = [const { std::sync::atomic::AtomicU64::new(0) }; 16];
+/// access does not write; 16 a take whose clear range is not the whole
+/// texture; 17 among them zeroed; 18 among them into a read layout; 19 a
+/// typeless target cleared through a typed view.
+static GAPS: [std::sync::atomic::AtomicU64; 20] = [const { std::sync::atomic::AtomicU64::new(0) }; 20];
 /// Once the gap line is said the counts stop being written.
 static GAPS_OVER: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Says the first few typeless textures given zeros through a typed view
+/// (T-770), at most eight, with what they are.
+fn note_typeless_clear(
+    desc: &windows::Win32::Graphics::Direct3D12::D3D12_RESOURCE_DESC,
+    layout: u32,
+    flags: u32,
+) {
+    use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+    static SAID: AtomicU64 = AtomicU64::new(0);
+    if SAID.fetch_add(1, Relaxed) < 8 {
+        tracing::info!(
+            "alias pool: typeless target given zeros through a typed view: {}x{}x{} mips {} format {} flags {:#x} \
+             into layout {} discard {}",
+            desc.Width,
+            desc.Height,
+            desc.DepthOrArraySize,
+            desc.MipLevels,
+            desc.Format.0,
+            desc.Flags.0,
+            layout,
+            flags & 1
+        );
+    }
+}
 
 fn note_gap(at: usize) {
     use std::sync::atomic::Ordering::Relaxed;
@@ -5613,6 +5671,14 @@ fn note_taken(
                 gap(13),
                 gap(15),
                 gap(14),
+            );
+            tracing::info!(
+                "alias pool gaps 2: takes whose clear range is not the whole texture: {} (zeroed {}, into read {}); \
+                 typeless targets cleared through a typed view: {} (said once)",
+                gap(16),
+                gap(17),
+                gap(18),
+                gap(19),
             );
         }
     }
@@ -6364,6 +6430,27 @@ fn depth_format_has_stencil(format: u32) -> bool {
     matches!(format, 20 | 45)
 }
 
+/// The typed colour format a render target view of a typeless colour
+/// texture takes for the zero clear (T-770): zeros are the same in any
+/// typed member of the family, so the first plain member is used. `None`
+/// for a format that is not a typeless colour one: depth families are
+/// cleared through a depth-stencil view ([`depth_view_format`]) and block
+/// compressed formats have no render target view.
+fn typeless_clear_format(format: u32) -> Option<u32> {
+    match format {
+        1 => Some(2),   // R32G32B32A32_FLOAT
+        5 => Some(6),   // R32G32B32_FLOAT
+        9 => Some(10),  // R16G16B16A16_FLOAT
+        15 => Some(16), // R32G32_FLOAT
+        23 => Some(24), // R10G10B10A2_UNORM
+        27 => Some(28), // R8G8B8A8_UNORM
+        33 => Some(34), // R16G16_FLOAT
+        48 => Some(49), // R8G8_UNORM
+        60 => Some(61), // R8_UNORM
+        _ => None,
+    }
+}
+
 /// The kind of depth-stencil view a clear's view of a texture takes: none
 /// for a 3D texture or a buffer (D3D12 has no 3D depth view).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -6432,9 +6519,13 @@ fn clear_view(
     kind: RtvKind,
     mip: u32,
     slice_range: &std::ops::Range<u32>,
+    format: u32,
 ) -> D3D12_RENDER_TARGET_VIEW_DESC {
     use windows::Win32::Graphics::Direct3D12::*;
-    let mut view = D3D12_RENDER_TARGET_VIEW_DESC { Format: desc.Format, ..Default::default() };
+    let mut view = D3D12_RENDER_TARGET_VIEW_DESC {
+        Format: windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT(format as i32),
+        ..Default::default()
+    };
     match kind {
         RtvKind::Texture3D => {
             view.ViewDimension = D3D12_RTV_DIMENSION_TEXTURE3D;
@@ -6484,6 +6575,15 @@ fn clear_range(list: &ID3D12GraphicsCommandList7, texture: &ID3D12Resource, sub:
     if mip_range.is_empty() || slice_range.is_empty() {
         return;
     }
+    let format = desc.Format.0 as u32;
+    let view_format = if typeless(format) {
+        match typeless_clear_format(format) {
+            Some(typed) => typed,
+            None => return,
+        }
+    } else {
+        format
+    };
     let Some(kind) = rtv_kind(desc.Dimension, desc.DepthOrArraySize > 1) else { return };
     let Some(host) = crate::host::host() else { return };
     RTV_VIEWS.with(|views| {
@@ -6491,7 +6591,7 @@ fn clear_range(list: &ID3D12GraphicsCommandList7, texture: &ID3D12Resource, sub:
         let Some(views) = held.as_ref() else { return };
         for (slot, mip) in mip_range.enumerate() {
             let handle = D3D12_CPU_DESCRIPTOR_HANDLE { ptr: views.start + slot * views.step };
-            let view = clear_view(&desc, kind, mip, &slice_range);
+            let view = clear_view(&desc, kind, mip, &slice_range, view_format);
             // SAFETY: cleared_slots reserved a slot per mip on this thread;
             // clear_view_ranges bounds the view to the live texture.
             unsafe {
@@ -9099,7 +9199,7 @@ mod tests {
             let (mips, slices) = clear_view_ranges(&desc, [1, 2, 3, 4, 0, 1]);
             assert_eq!(mips, 1..3);
             for mip in mips {
-                let view = clear_view(&desc, kind, mip, &slices);
+                let view = clear_view(&desc, kind, mip, &slices, 28);
                 assert_eq!(view.Format, DXGI_FORMAT_R8G8B8A8_UNORM);
                 if dimension == D3D12_RESOURCE_DIMENSION_TEXTURE1D {
                     assert_eq!(view.ViewDimension, D3D12_RTV_DIMENSION_TEXTURE1DARRAY);
@@ -9183,7 +9283,7 @@ mod tests {
             assert_eq!(taken(1, TARGET | UNORDERED, R11G11B10, 1), Some(Taken::Cleared), "layout {to}");
             assert_eq!(taken(1, UNORDERED, R11G11B10, 1), Some(Taken::Copied), "layout {to}");
             assert_eq!(taken(1, UNORDERED, RGBA8_TYPELESS, 1), Some(Taken::Copied), "layout {to}");
-            assert_eq!(taken(1, TARGET | UNORDERED, RGBA8_TYPELESS, 1), Some(Taken::Other), "layout {to}");
+            assert_eq!(taken(1, TARGET | UNORDERED, RGBA8_TYPELESS, 1), Some(Taken::Cleared), "layout {to}");
             assert_eq!(taken(0, TARGET | UNORDERED, R11G11B10, 1), Some(Taken::Kept), "layout {to}");
             assert_eq!(taken(1, TARGET, R11G11B10, 4), Some(Taken::Samples), "layout {to}");
             assert_eq!(taken(1, DEPTH, 40, 1), Some(Taken::Other), "layout {to}");
@@ -9225,8 +9325,8 @@ mod tests {
     /// texture: `Off` keeps the older rule for every layout and kind, and
     /// each setting sends the takes it names through the clear or the copy
     /// that gives zeros. What can be given zeros by neither (several
-    /// samples, a typeless target, a depth texture with no render target)
-    /// stays as it was.
+    /// samples, a typeless target of a family the host has no typed view
+    /// for, a depth texture with no render target) stays as it was.
     #[test]
     fn zero_stale_sends_more_pooled_takes_through_the_zero_routes() {
         use windows::Win32::Graphics::Direct3D12::{
@@ -9261,7 +9361,7 @@ mod tests {
             assert_eq!(at(to, 1, TARGET | UNORDERED, R11G11B10, 1, StaleZero::Off), Some(Taken::Cleared), "layout {to}");
             assert_eq!(at(to, 1, UNORDERED, R11G11B10, 1, StaleZero::Off), Some(Taken::Copied), "layout {to}");
             assert_eq!(at(to, 1, UNORDERED, RGBA8_TYPELESS, 1, StaleZero::Off), Some(Taken::Copied), "layout {to}");
-            assert_eq!(at(to, 1, TARGET | UNORDERED, RGBA8_TYPELESS, 1, StaleZero::Off), Some(Taken::Other), "layout {to}");
+            assert_eq!(at(to, 1, TARGET | UNORDERED, RGBA8_TYPELESS, 1, StaleZero::Off), Some(Taken::Cleared), "layout {to}");
             assert_eq!(at(to, 0, TARGET | UNORDERED, R11G11B10, 1, StaleZero::Off), Some(Taken::Kept), "layout {to}");
             assert_eq!(at(to, 1, TARGET, R11G11B10, 4, StaleZero::Off), Some(Taken::Samples), "layout {to}");
             assert_eq!(at(to, 1, DEPTH, 40, 1, StaleZero::Off), Some(Taken::Other), "layout {to}");
@@ -9281,7 +9381,7 @@ mod tests {
         assert_eq!(at(LAYOUT_DIRECT_GENERIC_READ, 0, UNORDERED, R11G11B10, 1, StaleZero::Read), Some(Taken::Copied));
         assert_eq!(at(LAYOUT_RENDER_TARGET, 0, TARGET | UNORDERED, R11G11B10, 1, StaleZero::Read), Some(Taken::Kept));
         assert_eq!(at(LAYOUT_SHADER_RESOURCE, 0, DEPTH, 40, 1, StaleZero::Read), Some(Taken::Cleared));
-        assert_eq!(at(LAYOUT_SHADER_RESOURCE, 0, TARGET | UNORDERED, RGBA8_TYPELESS, 1, StaleZero::Read), Some(Taken::Other));
+        assert_eq!(at(LAYOUT_SHADER_RESOURCE, 0, TARGET | UNORDERED, RGBA8_TYPELESS, 1, StaleZero::Read), Some(Taken::Cleared));
         // A plain sampled texture (no render target or unordered access) is
         // given zeros by a copy of zeros too (T-756).
         assert_eq!(at(LAYOUT_SHADER_RESOURCE, 0, NONE, R11G11B10, 1, StaleZero::Read), Some(Taken::Copied));
@@ -9303,7 +9403,7 @@ mod tests {
         assert_eq!(at(LAYOUT_RESOLVE_DEST, 1, TARGET, R11G11B10, 1, StaleZero::Discard), Some(Taken::Cleared));
         assert_eq!(at(LAYOUT_DIRECT_COPY_DEST, 1, TARGET, R11G11B10, 1, StaleZero::Discard), Some(Taken::Cleared));
         assert_eq!(at(LAYOUT_DEPTH_STENCIL_WRITE, 1, DEPTH, 40, 1, StaleZero::Discard), Some(Taken::Cleared));
-        assert_eq!(at(LAYOUT_RENDER_TARGET, 1, TARGET | UNORDERED, RGBA8_TYPELESS, 1, StaleZero::Discard), Some(Taken::Other));
+        assert_eq!(at(LAYOUT_RENDER_TARGET, 1, TARGET | UNORDERED, RGBA8_TYPELESS, 1, StaleZero::Discard), Some(Taken::Cleared));
         assert_eq!(at(LAYOUT_RENDER_TARGET, 1, TARGET, R11G11B10, 4, StaleZero::Discard), Some(Taken::Samples));
         // A take with no discard into a layout only writing reaches stays Kept:
         // no discard keeps what was written, which is not to be cleared.
@@ -9328,7 +9428,7 @@ mod tests {
         assert_eq!(at(LAYOUT_RENDER_TARGET, 1, DEPTH, 40, 4, StaleZero::All), Some(Taken::Samples));
         // Off leaves a depth take with a discard as it was.
         assert_eq!(at(LAYOUT_SHADER_RESOURCE, 1, DEPTH, 40, 1, StaleZero::Off), Some(Taken::Other));
-        assert_eq!(at(LAYOUT_RENDER_TARGET, 1, TARGET | UNORDERED, RGBA8_TYPELESS, 1, StaleZero::All), Some(Taken::Other));
+        assert_eq!(at(LAYOUT_RENDER_TARGET, 1, TARGET | UNORDERED, RGBA8_TYPELESS, 1, StaleZero::All), Some(Taken::Cleared));
         assert_eq!(at(LAYOUT_RENDER_TARGET, 0, TARGET, R11G11B10, 4, StaleZero::All), Some(Taken::Samples));
         assert_eq!(at(LAYOUT_RENDER_TARGET, 1, TARGET, R11G11B10, 4, StaleZero::All), Some(Taken::Samples));
 
@@ -9361,6 +9461,31 @@ mod tests {
         assert_eq!(dsv_kind(D3D12_RESOURCE_DIMENSION_TEXTURE2D, false), Some(DsvKind::Texture2D));
         assert_eq!(dsv_kind(D3D12_RESOURCE_DIMENSION_TEXTURE2D, true), Some(DsvKind::Texture2DArray));
         assert_eq!(dsv_kind(D3D12_RESOURCE_DIMENSION_TEXTURE3D, false), None);
+    }
+
+    /// Typeless colour formats map to a typed member of their family for
+    /// the zero clear; depth families, block compressed ones and typed
+    /// formats have none.
+    #[test]
+    fn typeless_clear_format_maps_colour_families_to_a_typed_member() {
+        for (typeless_format, typed) in [
+            (1, 2),
+            (5, 6),
+            (9, 10),
+            (15, 16),
+            (23, 24),
+            (27, 28),
+            (33, 34),
+            (48, 49),
+            (60, 61),
+        ] {
+            assert_eq!(typeless_clear_format(typeless_format), Some(typed), "format {typeless_format}");
+            assert_eq!(crate::resource::family(typeless_format), crate::resource::family(typed), "family of {typeless_format}");
+            assert!(!typeless(typed), "typed member {typed}");
+        }
+        for none in [0, 19, 20, 28, 39, 40, 44, 45, 53, 55, 70, 73, 76, 79, 82, 90, 94, 97] {
+            assert_eq!(typeless_clear_format(none), None, "format {none}");
+        }
     }
 
     /// A texture left as it is is named once for each shape and use, and no
