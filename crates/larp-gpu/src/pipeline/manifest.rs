@@ -539,6 +539,11 @@ const RUNTIME_ONLY: &[&str] = &[
     "LARP_RECORD_PEER_SKIP",
     "LARP_SORT_NULL_GUARD",
     "LARP_SORT_NULL_SKIP",
+    // The title's nullable scene-node bit-35 pointer guard and skip
+    // switches (T-741/T-742): title CPU code only, never a pipeline's
+    // description or translation.
+    "LARP_TITLE_SKIP_GUARD",
+    "LARP_TITLE_SKIP",
     // Startup window rectangle (`larp_hle::modules::lifecycle`): window only,
     // never a pipeline blob input.
     "LARP_WINDOW_AT",
@@ -2742,6 +2747,10 @@ mod tests {
         assert!(!affects_blobs(OsStr::new("LARP_SORT_NULL_GUARD")));
         assert!(RUNTIME_ONLY.contains(&"LARP_SORT_NULL_SKIP"));
         assert!(!affects_blobs(OsStr::new("LARP_SORT_NULL_SKIP")));
+        assert!(RUNTIME_ONLY.contains(&"LARP_TITLE_SKIP_GUARD"));
+        assert!(!affects_blobs(OsStr::new("LARP_TITLE_SKIP_GUARD")));
+        assert!(RUNTIME_ONLY.contains(&"LARP_TITLE_SKIP"));
+        assert!(!affects_blobs(OsStr::new("LARP_TITLE_SKIP")));
         assert!(RUNTIME_ONLY.contains(&"LARP_FRAME_PACING"));
         assert!(!affects_blobs(OsStr::new("LARP_FRAME_PACING")));
         assert!(RUNTIME_ONLY.contains(&"LARP_TEX_CONSOLIDATE"));
