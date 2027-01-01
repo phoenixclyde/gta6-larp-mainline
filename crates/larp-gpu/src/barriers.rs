@@ -1678,7 +1678,7 @@ impl Read {
             // SAFETY: a plain query on a live resource.
             let desc = unsafe { copy.texture.GetDesc() };
             if let Some(taken) = taken(r.layout, r.flags, desc.Flags, desc.Format.0 as u32, desc.SampleDesc.Count) {
-                note_taken(taken, r.layout, r.flags, desc.Flags, desc.Format.0 as u32);
+                note_taken(taken, r.layout, r.flags, desc.Flags, desc.Format.0 as u32, desc.SampleDesc.Count);
                 if !matches!(taken, Taken::Cleared | Taken::Copied) {
                     note_left(|| Left {
                         size: [desc.Width as u32, desc.Height, u32::from(desc.DepthOrArraySize)],
@@ -5407,6 +5407,7 @@ fn note_taken(
     flags: u32,
     made: windows::Win32::Graphics::Direct3D12::D3D12_RESOURCE_FLAGS,
     format: u32,
+    samples: u32,
 ) {
     use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
     /// A few hundred a frame: about half a minute.
@@ -5415,9 +5416,10 @@ fn note_taken(
     /// Takes with no discard: into a layout only writing reaches, into one
     /// shaders read, into unordered access.
     static KEPT_IN: [AtomicU64; 3] = [const { AtomicU64::new(0) }; 3];
-    /// Those taken that are `Other`: with the depth flag, and of the rest
-    /// a typeless format.
-    static OTHER: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
+    /// Those taken that are `Other`, of either discard flag, by what they
+    /// are: with the depth flag, a typeless format, a plain sampled
+    /// texture (no flag, one sample), a render target, or anything else.
+    static OTHER: [AtomicU64; 5] = [const { AtomicU64::new(0) }; 5];
     static ALL: AtomicU64 = AtomicU64::new(0);
     if ALL.load(Relaxed) >= SAID_AT {
         return;
@@ -5433,13 +5435,26 @@ fn note_taken(
             1
         };
         KEPT_IN[at].fetch_add(1, Relaxed);
-    } else if taken == Taken::Other {
-        use windows::Win32::Graphics::Direct3D12::D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL;
-        if made.contains(D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL) {
-            OTHER[0].fetch_add(1, Relaxed);
+    }
+    if taken == Taken::Other {
+        use windows::Win32::Graphics::Direct3D12::{
+            D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL, D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET,
+            D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
+        };
+        let at = if made.contains(D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL) {
+            0
         } else if typeless(format) {
-            OTHER[1].fetch_add(1, Relaxed);
-        }
+            1
+        } else if samples != 1 {
+            4
+        } else if made.contains(D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET) {
+            3
+        } else if made.contains(D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS) {
+            4
+        } else {
+            2
+        };
+        OTHER[at].fetch_add(1, Relaxed);
     }
     if ALL.fetch_add(1, Relaxed) + 1 == SAID_AT {
         let n = |taken: Taken| SEEN[taken as usize].load(Relaxed);
@@ -5451,8 +5466,8 @@ fn note_taken(
              zeros by a clear and {} by a copy; left holding what shares their memory: {} discarded to be drawn, cleared or \
              copied into, {} with no discard ({} into a layout only writing reaches, {} into one shaders read, {} into \
              unordered access), {} of several samples, {} depth textures, typeless targets and others ({} with the depth \
-             flag, {} of the rest of a typeless format); zero routes: {} of {} clear asks cleared, {} of {} copy asks \
-             copied, {} calls without the zeros buffer (said once)",
+             flag, {} of the rest of a typeless format, {} plain sampled of no flag, {} render targets, {} other); zero \
+             routes: {} of {} clear asks cleared, {} of {} copy asks copied, {} calls without the zeros buffer (said once)",
             n(Taken::Cleared),
             n(Taken::Copied),
             n(Taken::Written),
@@ -5464,6 +5479,9 @@ fn note_taken(
             n(Taken::Other),
             other(0),
             other(1),
+            other(2),
+            other(3),
+            other(4),
             route(1),
             route(0),
             route(3),
