@@ -9376,6 +9376,9 @@ impl State {
         for stage in &p.stages {
             crate::barriers::exposure_wait(list, &stage.shader.hash);
         }
+        for stage in &p.stages {
+            crate::barriers::gather_wait(list, &stage.shader.hash);
+        }
         crate::barriers::compute_run(list, 1);
         #[cfg(feature = "diagnostics")]
         list.note_op(|| self.op_text(format!("dispatch {x}x{y}x{z}"), true));
@@ -9402,6 +9405,9 @@ impl State {
             }
             // (As an indirect one where `LARP_DISPATCH_OVERLAP` asks, on an Intel card.)
             _ => crate::overlap::dispatch(list, &mut self.cursor, [x, y, z]),
+        }
+        for stage in &p.stages {
+            crate::barriers::gather_wait(list, &stage.shader.hash);
         }
         crate::barriers::mark_dirty(list, crate::barriers::DIRTY_COMPUTE_SHADING);
         order_compute_output(self, list, p);
@@ -12652,6 +12658,7 @@ impl State {
         if kind == DISPATCH {
             for stage in &p.stages {
                 crate::barriers::exposure_wait_indirect(list, &stage.shader.hash);
+                crate::barriers::gather_wait(list, &stage.shader.hash);
             }
         }
         // (`execute_split` counts its parts itself.)
@@ -12677,6 +12684,11 @@ impl State {
                 )
             }
         };
+        if kind == DISPATCH {
+            for stage in &p.stages {
+                crate::barriers::gather_wait(list, &stage.shader.hash);
+            }
+        }
         crate::barriers::mark_dirty(list, indirect_dirty_stages(kind));
         if kind == MESH && (crate::mesh_rest::fenced() || crate::mesh_rest::rest_direct()) {
             list.leave_mesh();

@@ -311,6 +311,9 @@ const RUNTIME_ONLY: &[&str] = &[
     "LARP_RT_SERIAL_BUILDS",
     "LARP_RT_BUILD_LOG",
     "LARP_RT_HOLD_FRAMES",
+    // Global unordered-access barrier around the two far-light gathers on AMD's Windows
+    // driver (Clancy `de8f57a85a4ba315`): host-side waits only, no PSO input.
+    "LARP_RT_GATHER_BARRIER",
     "LARP_CARD_TIMES",
     // Which views of a table a draw makes with an end (`host` `hit_record_ends`): no shader or PSO.
     "LARP_HIT_RECORD_ENDS",
@@ -321,6 +324,7 @@ const RUNTIME_ONLY: &[&str] = &[
     "LARP_CARD_SPLIT",
     "LARP_GEOMETRY_HEAPS",
     // Only sizes the host's own indirect clamp and command sequence.
+    "LARP_LAMP_DISPATCH_PARTS",
     "LARP_INDIRECT_PARTS",
     // Opt-in diagnostic: route RT lighting indirect dispatches through the host's clamp; no PSO input.
     "LARP_GUARD_RT_DISPATCH",
@@ -2756,7 +2760,7 @@ mod tests {
         assert!(!affects_blobs(OsStr::new("LARP_ALLOW_TAA_OFF")));
         assert!(RUNTIME_ONLY.contains(&"LARP_FRAME_NUMBER"));
         assert!(!affects_blobs(OsStr::new("LARP_FRAME_NUMBER")));
-        for name in ["LARP_RT_SERIAL_BUILDS", "LARP_RT_BUILD_LOG", "LARP_RT_HOLD_FRAMES", "LARP_NO_LETTERBOX", "LARP_FG_SPIN_US", "LARP_RESIDENCY_IDLE_LOW", "LARP_DUALSENSE", "LARP_DLSS_INT8_DIR", "LARP_DSTORAGE_FILE_READS"] {
+        for name in ["LARP_RT_SERIAL_BUILDS", "LARP_RT_BUILD_LOG", "LARP_RT_HOLD_FRAMES", "LARP_RT_GATHER_BARRIER", "LARP_NO_LETTERBOX", "LARP_FG_SPIN_US", "LARP_RESIDENCY_IDLE_LOW", "LARP_DUALSENSE", "LARP_DLSS_INT8_DIR", "LARP_DSTORAGE_FILE_READS"] {
             assert!(RUNTIME_ONLY.contains(&name), "{name}");
             assert!(!affects_blobs(OsStr::new(name)), "{name}");
         }

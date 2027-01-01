@@ -9526,4 +9526,28 @@ mod video_set_cache_tests {
         assert!(!objects.last_set.contains_key(&1));
         assert!(objects.last_set.contains_key(&MAX_VIDEO_SETS));
     }
+
+    #[test]
+    fn a_partly_loaded_volume_has_the_slices_of_its_levels() {
+        // Eight levels of a 128 x 128 BC5 texture, loaded from level 2 on.
+        let of = |dimension: u32, depth: u32| {
+            let mut key = [0u32; 14];
+            (key[0], key[4], key[6]) = (dimension, 128, 128);
+            (key[7], key[8], key[9]) = (depth | (8 << 16), 83, 1); // BC5_UNORM, one plane
+            key[11] = 0x105; // SW_4KB_S
+            let shape = super::make_shape(&key, 2, true).unwrap();
+            assert_eq!(shape.levels(), (2, 2));
+            let host = crate::resource::placed_host_desc(&shape.desc).unwrap();
+            (shape, u32::from(host.DepthOrArraySize))
+        };
+        for depth in [128, 19, 3, 1] {
+            let (shape, host) = of(4, depth); // TEXTURE_3D
+            for level in 0..6 {
+                let title = shape.layout.subresource_depth(2 + level);
+                assert_eq!((host >> level).max(1), title, "depth {depth}, level {}", 2 + level);
+            }
+        }
+        // An array keeps its layers.
+        assert_eq!(of(3, 19).1, 19); // TEXTURE_2D
+    }
 }

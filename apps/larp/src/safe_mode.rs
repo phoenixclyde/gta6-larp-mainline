@@ -1108,6 +1108,11 @@ pub fn plan(safe: bool, strict: bool, cache_dir: &Path, given: Given) -> Plan {
             why: "keep the ordinary MVFG scaled depth scratch lifetime",
         },
         Override {
+            var: "LARP_LAMP_DISPATCH_PARTS",
+            value: "0".to_owned(),
+            why: "keep the original set of indirect dispatches that run in parts",
+        },
+        Override {
             var: "LARP_MVFG_HISTORY_MEMBER_REUSE",
             value: "0".to_owned(),
             why: "experimental MVFG history copy reuse off",
@@ -1516,6 +1521,7 @@ mod tests {
         assert_eq!(value(&plan, "LARP_FG_ASIDE_RETIRE"), Some("0"));
         assert_eq!(value(&plan, "LARP_FRAME_GENERATION"), Some("off"));
         assert_eq!(value(&plan, "LARP_MVFG_HISTORY_MEMBER_REUSE"), Some("0"));
+        assert_eq!(value(&plan, "LARP_LAMP_DISPATCH_PARTS"), Some("0"));
         assert_eq!(value(&plan, "LARP_FG_PICTURE_REUSE"), Some("0"));
         assert_eq!(value(&plan, "LARP_FG_HUDLESS_LAZY"), Some("0"));
         assert_eq!(value(&plan, "LARP_DISPLAY_MODE"), Some("windowed"));
@@ -1789,6 +1795,7 @@ mod tests {
             "LARP_GEOMETRY_EMPTY_TRIM=0",
             "LARP_FRAME_GENERATION=off",
             "LARP_MVFG_HISTORY_MEMBER_REUSE=0",
+            "LARP_LAMP_DISPATCH_PARTS=0",
             "LARP_FG_PICTURE_REUSE=0",
             "LARP_FG_HUDLESS_LAZY=0",
             "LARP_SL_INPUT_IDLE_TRIM=0",

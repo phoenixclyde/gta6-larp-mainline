@@ -246,7 +246,9 @@ impl At {
     #[allow(clippy::too_many_arguments)]
     fn read_for(&self, handle: u64, wants: bool, texinfo: usize, entry: u32, extra: u32, offset: u32, size: u32) {
         if wants {
-            self.read(texinfo, entry, extra, layer::read_into(handle, u64::from(offset), u64::from(size)), size);
+            if let Some(at) = layer::read_into(handle, u64::from(offset), u64::from(size)) {
+                self.read(texinfo, entry, extra, at, size);
+            }
         } else {
             layer::not_read(u64::from(size));
         }

@@ -254,6 +254,7 @@
 //! store; levels detiled again that differ from what filled the found
 //! texture (`LARP_KEPT_CHECK`); no budget reported for the card.
 
+use std::alloc::{Layout, alloc_zeroed};
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
@@ -565,7 +566,8 @@ impl ReadPool {
     const LIMIT: usize = 32 << 20;
     const SLOTS: usize = 16;
 
-    fn zeroed(&self, len: usize) -> Box<[u8]> {
+    /// None where there is no memory left for it.
+    fn zeroed(&self, len: usize) -> Option<Box<[u8]>> {
         let reused = self.0.try_lock().ok().and_then(|mut pool| {
             let i = pool.iter().rposition(|b| b.len() == len)?;
             Some(pool.swap_remove(i))
@@ -574,9 +576,19 @@ impl ReadPool {
             // A plain or stored request may write fewer bytes than its
             // destination size. Those gaps must still read as zero.
             bytes.fill(0);
-            bytes
+            Some(bytes)
+        } else if len == 0 {
+            Some(Box::default())
         } else {
-            vec![0; len].into_boxed_slice()
+            let layout = Layout::array::<u8>(len).ok()?;
+            // SAFETY: the layout is a boxed slice's, as `Drop for Memory`
+            // reclaims it with `Box::from_raw`, and is not empty.
+            let at = unsafe { alloc_zeroed(layout) };
+            if at.is_null() {
+                return None;
+            }
+            // SAFETY: `at` is a fresh zeroed allocation of `len` bytes.
+            Some(unsafe { Box::from_raw(std::ptr::slice_from_raw_parts_mut(at, len)) })
         }
     }
 
@@ -711,10 +723,11 @@ unsafe impl Send for Memory {}
 unsafe impl Sync for Memory {}
 
 impl Memory {
-    /// `len` zeroed bytes.
-    fn zeroed(len: usize) -> Arc<Memory> {
-        let at = Box::into_raw(READ_POOL.zeroed(len)).cast::<u8>();
-        Arc::new(Memory { at, len })
+    /// `len` zeroed bytes; None where there is no memory left for them.
+    fn zeroed(len: usize) -> Option<Arc<Memory>> {
+        let bytes = READ_POOL.zeroed(len)?;
+        let at = Box::into_raw(bytes).cast::<u8>();
+        Some(Arc::new(Memory { at, len }))
     }
 
     /// The bytes, to read.
@@ -1532,18 +1545,24 @@ pub fn not_read(len: u64) {
 /// The destination of one read of the handle's open change: real memory of
 /// `len` bytes, for the bytes the title's memory held from `offset` (from
 /// the value of the memory field) on. The title's read is issued with this
-/// address; the bytes that land in it are this module's. Never null: for a
-/// handle not known, or with no open change, the bytes are dropped when they
-/// have landed (counted, said once).
-pub fn read_into(handle: u64, offset: u64, len: u64) -> *mut u8 {
+/// address; the bytes that land in it are this module's. For a handle not
+/// known, or with no open change, the bytes are dropped when they have landed
+/// (counted, said once). None where there is no memory left: the caller makes
+/// no read, and the change goes on without its levels, as after a failed one.
+pub fn read_into(handle: u64, offset: u64, len: u64) -> Option<*mut u8> {
     if len == 0 {
-        return std::ptr::NonNull::<u8>::dangling().as_ptr();
+        return Some(std::ptr::NonNull::<u8>::dangling().as_ptr());
     }
-    add(READS, 1);
-    add(READ_BYTES, len);
     // Made (and zeroed) before the lock: every way through below keeps it,
     // and zeroing megabytes under `MIPS` held up the other threads.
-    let memory = Memory::zeroed(len as usize);
+    let Some(memory) = Memory::zeroed(len as usize) else {
+        premise(UNLANDED, || {
+            format!("no memory for a read of {len:#x} bytes into handle {handle:#x}: its levels are not uploaded")
+        });
+        return None;
+    };
+    add(READS, 1);
+    add(READ_BYTES, len);
     with_mips(move |m| {
         let mut check = None;
         let change = match mip_record(m, handle) {
@@ -1601,7 +1620,7 @@ pub fn read_into(handle: u64, offset: u64, len: u64) -> *mut u8 {
             Buffer { handle, change, offset, memory, landed: LandedRanges::default(), covered: 0, failed: false, check },
         );
         BUFFERS.fetch_add(1, Relaxed);
-        at
+        Some(at)
     })
 }
 
@@ -6612,7 +6631,7 @@ mod upload_image_tests {
             kind: Kind::Whole, texinfo: 0, class: 0, desc: [0; 14], first: 0,
             size: 64, cpu_read: true, shifted: false, content: None,
         });
-        let at = read_into(handle, 0, 64) as usize;
+        let at = read_into(handle, 0, 64).unwrap() as usize;
         issued(handle);
         assert!(reads_pending(handle));
         let first = destination(at, 32);
@@ -6635,7 +6654,7 @@ mod upload_image_tests {
             kind: Kind::Whole, texinfo: 0, class: 0, desc: [0; 14], first: 0,
             size: 64, cpu_read: true, shifted: false, content: None,
         });
-        let at = read_into(handle, 0, 64) as usize;
+        let at = read_into(handle, 0, 64).unwrap() as usize;
         issued(handle);
         let tail = destination(at + 32, 32);
         let Destination::Buffer(hold) = &tail else { panic!("missing tail hold") };
@@ -6664,9 +6683,9 @@ mod upload_image_tests {
         let dirty = vec![0xBC; 64].into_boxed_slice();
         let address = dirty.as_ptr();
         pool.recycle(dirty, Normal);
-        let other = pool.zeroed(63);
+        let other = pool.zeroed(63).unwrap();
         assert_ne!(other.as_ptr(), address);
-        let clean = pool.zeroed(64);
+        let clean = pool.zeroed(64).unwrap();
         assert_eq!(clean.as_ptr(), address);
         assert_eq!(&*clean, &[0; 64]);
         for _ in 0..=ReadPool::SLOTS {

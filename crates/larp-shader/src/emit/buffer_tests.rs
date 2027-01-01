@@ -6486,24 +6486,33 @@ pub(super) mod gpu {
         }
     }
 
-    /// The byte the sun's shadow tiles are chosen by (`2f03a2df10503cef`), packed by the two
-    /// words `by_hash::CODE` puts in and stored as the program stores it, through a view of
-    /// bytes: only four bits of the OR over the wave get into it, whatever it holds past them.
+    /// The byte the sun's shadow tiles are chosen by (`2f03a2df10503cef` and `6298cb5bfeb38e94`),
+    /// packed by the two words `by_hash::CODE` puts in each and stored as the programs store it,
+    /// through a view of bytes: only four bits of the OR over the wave get into it, whatever it
+    /// holds past them.
     #[test]
     fn the_suns_tile_byte_takes_four_bits_of_the_wave() {
         use super::super::by_hash::CODE;
 
-        let edits: Vec<_> = CODE.iter().filter(|r| (r.len, r.fnv) == (7424, 0x7c6d_ae8c_1b0c_607b)).collect();
-        let at: Vec<_> = edits.iter().map(|r| (r.from, r.to, r.words.len(), r.every_host)).collect();
-        assert_eq!(at, [(0x1330, 0x1334, 1, true), (0x1354, 0x1358, 1, true)]);
-        for tiles in [[(0u32, 2u32), (1, 2), (6, 15), (0xF, 15)], [(0x10, 2), (0x1F, 15), (0x35, 2), (0xFFFF_FFF5, 7)]] {
+        // Each program's code, the places of its two words, and its registers: the OR over the wave,
+        // the tile's bits and the byte.
+        let programs = [
+            ((7424, 0x7c6d_ae8c_1b0c_607b), [0x1330, 0x1354], (20, 8, 46)),
+            ((5376, 0xef59_5edc_73bc_edba), [0xc6c, 0xca4], (16, 10, 44)),
+        ];
+        let sets = [[(0u32, 2u32), (1, 2), (6, 15), (0xF, 15)], [(0x10, 2), (0x1F, 15), (0x35, 2), (0xFFFF_FFF5, 7)]];
+        for (program, tiles) in programs.iter().flat_map(|p| sets.map(|tiles| (p, tiles))) {
+            let &(key, places, (wave, tile, byte)) = program;
+            let edits: Vec<_> = CODE.iter().filter(|r| (r.len, r.fnv) == key).collect();
+            let at: Vec<_> = edits.iter().map(|r| (r.from, r.to, r.words.len(), r.every_host)).collect();
+            assert_eq!(at, places.map(|from| (from, from + 4, 1, true)));
             // s_load_dwordx8 s[24:31], s[4:5], 32 (the table's second descriptor); v2 = 0
             let mut body = vec![0x3D << 26 | 0x03 << 18 | 24 << 6 | 4 >> 1, 125 << 25 | 32, vop1(0x001, 2, 128)];
             for (x, &(of_the_wave, of_the_tile)) in tiles.iter().enumerate() {
-                // s20 and s8 as the program has them, and its load over s20 between the two.
-                body.extend([s_mov_b32(20, 0xFF), of_the_wave, s_mov_b32(8, 128 + of_the_tile as u8)]);
-                body.extend([edits[0].words[0], s_mov_b32(20, 0x80), edits[1].words[0]]);
-                body.extend((3..7).map(|v| vop1(0x001, v, sgpr(46))));
+                // The two as the program has them, and its load over the first between the two words.
+                body.extend([s_mov_b32(wave, 0xFF), of_the_wave, s_mov_b32(tile, 128 + of_the_tile as u8)]);
+                body.extend([edits[0].words[0], s_mov_b32(wave, 0x80), edits[1].words[0]]);
+                body.extend((3..7).map(|v| vop1(0x001, v, sgpr(byte))));
                 body.push(vop1(0x001, 1, 128 + x as u16));
                 // image_store v[3:6], v[1:2] in s[24:31]
                 body.extend([0x3C << 26 | 8 << 18 | 0xF << 8 | 1 << 3, (24 >> 2) << 16 | 3 << 8 | 1]);
@@ -6526,7 +6535,7 @@ pub(super) mod gpu {
                 }
                 let words = run_two_views_with(&host, &shader, Some(DXGI_FORMAT_R8_UINT))
                     .unwrap_or_else(|e| panic!("{backend}: {e}"));
-                assert_eq!(words[128].to_le_bytes(), want, "{backend}: {tiles:x?}");
+                assert_eq!(words[128].to_le_bytes(), want, "{backend}, {key:x?}: {tiles:x?}");
             }
         }
     }

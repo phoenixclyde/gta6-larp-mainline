@@ -144,6 +144,36 @@ const PROXY_UI_REST: D3D12_RESOURCE_STATES = D3D12_RESOURCE_STATES(
 /// run.
 const FAILURES_TO_GIVE_UP: u32 = 8;
 
+/// How long frames are presented as they are after our pictures could not be made: memory that is
+/// full while the world loads has room again a moment later.
+const NO_ROOM_PAUSE: Duration = Duration::from_secs(1);
+
+/// What `make` makes, not asked again before `until` where it made nothing last time.
+fn unless_no_room<T>(
+    until: &mut Option<Instant>,
+    now: Instant,
+    make: impl FnOnce() -> Option<T>,
+) -> Option<T> {
+    if until.is_some_and(|until| now < until) {
+        return None;
+    }
+    let made = make();
+    *until = made.is_none().then(|| now + NO_ROOM_PAUSE);
+    made
+}
+
+#[test]
+fn a_full_card_pauses_frame_generation_and_does_not_end_it() {
+    let start = Instant::now();
+    let mut until = None;
+    assert_eq!(unless_no_room(&mut until, start, || None::<u32>), None);
+    let soon = start + NO_ROOM_PAUSE / 2;
+    assert_eq!(unless_no_room(&mut until, soon, || Some(7)), None);
+    let later = start + NO_ROOM_PAUSE;
+    assert_eq!(unless_no_room(&mut until, later, || Some(7)), Some(7));
+    assert_eq!(until, None);
+}
+
 /// The frames FSR generates to one of the title's: the one between two of
 /// them (`frame-interpolation.md`).
 const FSR_MOST: u32 = 1;
@@ -3188,6 +3218,8 @@ struct Presenting {
     last_present_succeeded: bool,
     /// What a feature that could not be made was asked for: not asked again.
     refused: Option<Made>,
+    /// Our pictures could not be made: not asked for again before this.
+    no_room_until: Option<Instant>,
     /// Things lists of ours name, each until our fence passes its value.
     retiring: Vec<(u64, Box<dyn std::any::Any + Send>)>,
     /// Sticky eligibility for off-lock early-aside cleanup; never re-enabled across a provider change.
@@ -4107,6 +4139,7 @@ impl Presenting {
             feature: None,
             last_present_succeeded: false,
             refused: None,
+            no_room_until: None,
             retiring: Vec::new(),
             only_manual_mvfg: true,
             mvfg_tables: Default::default(),
@@ -5944,12 +5977,12 @@ pub(crate) fn present(
         return aside(p, failed);
     }
     let generated_count = if use_proxy { 0 } else { each as usize };
-    let Some(pictures) = p.pictures_for(size, format, generated_count, over) else {
-        give_up(
-            generator,
-            format_args!("no textures for the generated frames"),
-            || None,
-        );
+    let mut no_room_until = p.no_room_until;
+    let pictures = unless_no_room(&mut no_room_until, now, || {
+        p.pictures_for(size, format, generated_count, over)
+    });
+    p.no_room_until = no_room_until;
+    let Some(pictures) = pictures else {
         return aside(p, failed);
     };
     let anew = crate::mvfg::starts_anew(p.anew, inputs.reset, p.earlier.is_some());

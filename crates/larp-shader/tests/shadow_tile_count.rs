@@ -536,13 +536,9 @@ groupshared uint _79[1155];
 
 [WaveSize(32)]
 [numthreads(64, 1, 1)]
-void main(uint3 group_id : SV_GroupID)
+void main(uint3 group_id : SV_GroupID, uint gi : SV_GroupIndex)
 {
-    _79[1154u] = 0u;
-    GroupMemoryBarrierWithGroupSync();
-    uint _107;
-    InterlockedAdd(_79[1154u], (WaveGetLaneIndex() == 0u) ? 32u : 0u, _107);
-    uint _108 = WaveReadLaneFirst(_107);
+    uint _108 = WaveReadLaneFirst(gi) & ~31u;
     uint _113 = _108 + WaveGetLaneIndex();
     uint _150 = _113 & 63u;
     bool _13676 = _150 >= 32u;

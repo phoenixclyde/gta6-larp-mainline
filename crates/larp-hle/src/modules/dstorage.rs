@@ -4218,7 +4218,7 @@ mod queue_tests {
             shifted: false,
             content: None,
         });
-        let ptr = larp_gpu::mips::read_into(handle, 0, len);
+        let ptr = larp_gpu::mips::read_into(handle, 0, len).unwrap();
         larp_gpu::mips::issued(handle);
         assert!(larp_gpu::mips::reads_pending(handle));
         assert!(matches!(

@@ -3925,6 +3925,51 @@ fn exposure_wait_on(list: &HostList, hash: &str, indirect: bool) {
     record(&list.list7, &[EXPOSURE_WAIT], &[]);
 }
 
+/// The two far-light gather dispatches (`CS_GatherFarLights` of the light lists): their
+/// unordered-access stores are read by the passes after them.
+pub(crate) const GATHER_PROGRAMS: [&str; 2] = ["3592426e3e9142d8", "b58eb3ca6ee46427"];
+
+/// The wait around a far-light gather: compute work that stores through unordered access is
+/// done before compute work that reads or stores through it starts. For the compute stage
+/// only, as [`EXPOSURE_WAIT`]; nothing of draws, copies or indirect arguments waits, and no
+/// texture's layout is named.
+pub(crate) const GATHER_WAIT: Global = Global {
+    sync: [SYNC_COMPUTE_SHADING, SYNC_COMPUTE_SHADING],
+    access: [ACCESS_UNORDERED_ACCESS, ACCESS_UNORDERED_ACCESS],
+};
+
+/// `LARP_RT_GATHER_BARRIER` as asked: `1` on, `0` off; unset: [`gather_waits`] decides.
+fn gather_wait_asked() -> Option<bool> {
+    static ASKED: std::sync::OnceLock<Option<bool>> = std::sync::OnceLock::new();
+    *ASKED.get_or_init(|| larp_core::switch::word("LARP_RT_GATHER_BARRIER", &["0", "1"]).map(|w| w == "1"))
+}
+
+/// Whether a dispatch of the compute program `hash` gets [`GATHER_WAIT`] around it: the two
+/// far-light gather programs, on AMD's own Windows driver unless `LARP_RT_GATHER_BARRIER`
+/// (`asked`) is `0`. Adapted from Clancy `de8f57a85a4ba315` (GPL-3.0-or-later): an RX 7900
+/// GRE lost its device (0x887A0006) while the world loaded without the wait. Under Wine
+/// (vkd3d-proton), and on another vendor, nothing is recorded.
+fn gather_waits(asked: Option<bool>, amd_windows: bool, hash: &str) -> bool {
+    asked.unwrap_or(amd_windows) && GATHER_PROGRAMS.iter().any(|g| hash.eq_ignore_ascii_case(g))
+}
+
+/// One [`GATHER_WAIT`] on `list` for a dispatch of the compute program `hash`: called once
+/// before the dispatch and once after it. Nothing is recorded for another program.
+pub(crate) fn gather_wait(list: &HostList, hash: &str) {
+    if !gather_waits(gather_wait_asked(), crate::host::is_amd_on_windows(), hash) {
+        return;
+    }
+    list.noted_barrier();
+    #[cfg(feature = "diagnostics")]
+    {
+        list.note_op(|| format!("wait (ours, around a far-light gather): global {}", GATHER_WAIT.text()));
+        other_barrier(list);
+    }
+    record(&list.list7, &[GATHER_WAIT], &[]);
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| tracing::info!("LARP_RT_GATHER_BARRIER: global unordered-access barrier around the far-light gathers"));
+}
+
 /// The dispatches a host list runs with no [`FULL`] barrier of [`compute_run`] between them
 /// (`LARP_COMPUTE_RUN`; 0, the default: no limit). Read on NVIDIA's Linux driver only.
 fn compute_run_limit(asked: Option<&str>, nvidia_wine: bool) -> u32 {
@@ -10033,6 +10078,28 @@ mod tests {
         assert!(EXPOSURE_WAIT.known());
         assert!(!EXPOSURE_WAIT.orders_indirect());
         assert_ne!(EXPOSURE_WAIT, FULL);
+    }
+
+    /// The gather wait is for the two far-light gathers on AMD's own Windows driver, unless asked off.
+    #[test]
+    fn the_gather_wait_is_for_the_two_gather_programs_on_amd_under_windows() {
+        assert_eq!(GATHER_WAIT.sync, [SYNC_COMPUTE_SHADING; 2]);
+        assert_eq!(GATHER_WAIT.access, [ACCESS_UNORDERED_ACCESS; 2]);
+        assert!(GATHER_WAIT.global_takes());
+        assert!(GATHER_WAIT.known());
+        assert!(!GATHER_WAIT.orders_indirect());
+        for hash in GATHER_PROGRAMS {
+            assert!(gather_waits(None, true, hash), "{hash}");
+            assert!(!gather_waits(None, false, hash), "{hash}: not AMD Windows");
+            assert!(gather_waits(Some(true), false, hash), "{hash}: asked on");
+            assert!(!gather_waits(Some(false), true, hash), "{hash}: asked off");
+            assert!(gather_waits(None, true, &hash.to_uppercase()), "{hash}: case");
+        }
+        for hash in ["214cae4f6e1ef745", "6318f669e4f17d65", "", "3592426e3e9142d"] {
+            for asked in [None, Some(true)] {
+                assert!(!gather_waits(asked, true, hash), "{hash:?} {asked:?}");
+            }
+        }
     }
 
     #[test]
