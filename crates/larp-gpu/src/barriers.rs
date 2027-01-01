@@ -1482,7 +1482,24 @@ fn read_with_lazy(count: u32, groups: *const u8, read: &mut Read, after_full: bo
                             && alias_waits()
                             && shares_memory(r.resource)
                         {
+                            note_gap(12);
+                            let end = g.sync[1] == SYNC_NONE;
+                            if g.sync[0] == SYNC_NONE {
+                                note_gap(13);
+                                if g.sync[1] != SYNC_NONE
+                                    && g.access[1] & BUFFER_WRITES == 0
+                                    && g.access[1] != ACCESS_COMMON
+                                {
+                                    note_gap(15);
+                                }
+                            }
+                            if end && g.sync[0] != SYNC_NONE {
+                                note_gap(14);
+                            }
                             read.keep(wait);
+                        }
+                        if !GAPS_OVER.load(std::sync::atomic::Ordering::Relaxed) && shares_memory(r.resource) {
+                            note_gap(11);
                         }
                     }
                 }
@@ -1674,11 +1691,50 @@ impl Read {
         let mut zeros = false;
         // (Only an entry out of the undefined layout takes a texture into
         // use: the others cost no query of the resource.)
-        if self.direct && r.layout[0] == LAYOUT_UNDEFINED && r.layout[1] != LAYOUT_UNDEFINED && copy.pooled() {
+        if r.layout[0] == LAYOUT_UNDEFINED && r.layout[1] != LAYOUT_UNDEFINED && copy.pooled() {
             // SAFETY: a plain query on a live resource.
             let desc = unsafe { copy.texture.GetDesc() };
-            if let Some(taken) = taken(r.layout, r.flags, desc.Flags, desc.Format.0 as u32, desc.SampleDesc.Count) {
+            if !self.direct {
+                // Diagnostic (T-767): a take on a list that is not a direct
+                // one (a compute queue list), where no clear or copy is
+                // recorded for it.
+                use windows::Win32::Graphics::Direct3D12::{
+                    D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL, D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET,
+                };
+                note_gap(0);
+                if desc.SampleDesc.Count == 1 {
+                    note_gap(1);
+                }
+                if desc.Flags.contains(D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL) {
+                    note_gap(2);
+                }
+                if desc.Flags.contains(D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET) {
+                    note_gap(3);
+                }
+                let unordered = matches!(r.layout[1], LAYOUT_UNORDERED_ACCESS | LAYOUT_DIRECT_UNORDERED_ACCESS);
+                if written_layout(r.layout[1]) || unordered {
+                    note_gap(5);
+                } else {
+                    note_gap(4);
+                }
+            }
+            let taken = if self.direct {
+                taken(r.layout, r.flags, desc.Flags, desc.Format.0 as u32, desc.SampleDesc.Count)
+            } else {
+                None
+            };
+            if let Some(taken) = taken {
                 note_taken(taken, r.layout, r.flags, desc.Flags, desc.Format.0 as u32, desc.SampleDesc.Count);
+                if r.sub[0] != ALL_SUBRESOURCES {
+                    note_gap(6);
+                    if matches!(taken, Taken::Cleared | Taken::Copied) {
+                        note_gap(7);
+                    }
+                    let unordered = matches!(r.layout[1], LAYOUT_UNORDERED_ACCESS | LAYOUT_DIRECT_UNORDERED_ACCESS);
+                    if !written_layout(r.layout[1]) && !unordered {
+                        note_gap(8);
+                    }
+                }
                 if !matches!(taken, Taken::Cleared | Taken::Copied) {
                     note_left(|| Left {
                         size: [desc.Width as u32, desc.Height, u32::from(desc.DepthOrArraySize)],
@@ -1698,6 +1754,20 @@ impl Read {
                 };
                 zeros = list.is_some();
                 list.into_iter().for_each(|list| list.push(self.textures.len()));
+            }
+        }
+        if copy.pooled()
+            && r.layout[0] != LAYOUT_UNDEFINED
+            && r.layout[1] != LAYOUT_UNDEFINED
+            && r.layout[1] != LAYOUT_COMMON
+            && (r.sync[0] == SYNC_NONE || r.access[0] == ACCESS_NO_ACCESS)
+        {
+            // Diagnostic (T-767): a pooled texture entry that starts work
+            // with nothing ordered before it but names a defined layout as
+            // its before, so `taken` does not see it as a take.
+            note_gap(9);
+            if r.layout[0] == LAYOUT_COMMON {
+                note_gap(10);
             }
         }
         if before.0 == LAYOUT_UNDEFINED
@@ -5406,6 +5476,27 @@ fn taken_with(
 /// (`layout`) and those come as `Other` by what they are (`made`,
 /// `format`), so the one line says where the bytes left in a shared
 /// texture can be read.
+/// Diagnostic counts of the pooled uses that the take zeroing does not see
+/// (T-767), by index: 0 a pooled take on a list that is not a direct one; 1
+/// among them one sample; 2 with the depth flag; 3 with the render target
+/// flag; 4 into a read layout; 5 into a written layout; 6 a take of part of a
+/// texture on a direct list; 7 among them zeroed (only the named range); 8
+/// among them into a read layout; 9 a pooled texture entry that starts work
+/// (SYNC_NONE or NO_ACCESS before) on a defined layout; 10 among them from
+/// COMMON; 11 a pooled buffer record; 12 with a memory wait from
+/// [`memory_wait`]; 13 begin waits; 14 end waits; 15 begin waits whose after
+/// access does not write.
+static GAPS: [std::sync::atomic::AtomicU64; 16] = [const { std::sync::atomic::AtomicU64::new(0) }; 16];
+/// Once the gap line is said the counts stop being written.
+static GAPS_OVER: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+fn note_gap(at: usize) {
+    use std::sync::atomic::Ordering::Relaxed;
+    if !GAPS_OVER.load(Relaxed) {
+        GAPS[at].fetch_add(1, Relaxed);
+    }
+}
+
 fn note_taken(
     taken: Taken,
     layout: [u32; 2],
@@ -5499,6 +5590,31 @@ fn note_taken(
             route(2),
             route(4),
         );
+        if !GAPS_OVER.swap(true, Relaxed) {
+            let gap = |at: usize| GAPS[at].load(Relaxed);
+            tracing::info!(
+                "alias pool gaps: pooled takes on non-direct lists: {} (one sample {}, depth {}, target {}, into read {}, \
+                 into written {}); takes of part of a texture on a direct list: {} (zeroed {}, into read {}); pooled \
+                 entries starting work on a defined layout: {} (from common {}); pooled buffer entries: {}, memory \
+                 waits {}, begin waits {} (read-begin {}), end waits {} (said once)",
+                gap(0),
+                gap(1),
+                gap(2),
+                gap(3),
+                gap(4),
+                gap(5),
+                gap(6),
+                gap(7),
+                gap(8),
+                gap(9),
+                gap(10),
+                gap(11),
+                gap(12),
+                gap(13),
+                gap(15),
+                gap(14),
+            );
+        }
     }
 }
 
