@@ -1,9 +1,9 @@
 {
-  "generated": "2026-12-31T07:58:01Z",
+  "generated": "2027-01-01T08:22:10Z",
   "repos": {
     "JaxeMaster/Jaxe": {
       "branch": "main",
-      "head": "8d4199947e09fcd1dbc4774f83466129e13ae43d",
+      "head": "0523286f8520cb299d831b7bebf0907417024e32",
       "name": "JaxeMaster/Jaxe"
     },
     "LadrilloEnBici/Allan": {
@@ -18,12 +18,12 @@
     },
     "VictoryX-dev/Revive": {
       "branch": "main",
-      "head": "aadd725cf287f29267f594364b81dfd79c24ad94",
+      "head": "b3ee9f0377fec61bffbae369a85d8c05e0457e29",
       "name": "VictoryX-dev/Revive"
     },
     "WERFESR/PANDIK-WERFESR-SHADDER": {
       "branch": "main",
-      "head": "eee554e3dda4d4168a3032ca4aff85748b63fbbf",
+      "head": "6c68f8644bb21dc9e5200f60d892a15935f32ea0",
       "name": "WERFESR/PANDIK-WERFESR-SHADDER"
     },
     "apxllxz/Aetos": {
@@ -48,7 +48,7 @@
     },
     "recompdev/tequila": {
       "branch": "main",
-      "head": "4d901129a0edd6d6f8948cd2aaf88b549e372637",
+      "head": "156812b6f3e60a0e2d64b6d2520353837cd9ad59",
       "name": "recompdev/tequila"
     },
     "sanzaru-js/BedLarp": {
