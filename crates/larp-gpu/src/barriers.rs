@@ -1702,6 +1702,7 @@ impl Read {
                     D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL, D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET,
                 };
                 note_gap(0);
+                route_out(17);
                 if desc.SampleDesc.Count == 1 {
                     note_gap(1);
                 }
@@ -1749,12 +1750,17 @@ impl Read {
                     let (mip_range, slice_range) = clear_view_ranges(&desc, r.sub);
                     if mip_range != (0..mips) || slice_range != (0..slices) {
                         note_gap(16);
-                        if matches!(taken, Taken::Cleared | Taken::Copied) {
+                        let zeroed_partial = matches!(taken, Taken::Cleared | Taken::Copied);
+                        if zeroed_partial {
                             note_gap(17);
+                            route_out(15);
                         }
                         let unordered = matches!(r.layout[1], LAYOUT_UNORDERED_ACCESS | LAYOUT_DIRECT_UNORDERED_ACCESS);
                         if !written_layout(r.layout[1]) && !unordered {
                             note_gap(18);
+                            if zeroed_partial {
+                                route_out(16);
+                            }
                         }
                     }
                 }
@@ -5522,6 +5528,37 @@ fn taken_with(
 static GAPS: [std::sync::atomic::AtomicU64; 20] = [const { std::sync::atomic::AtomicU64::new(0) }; 20];
 /// Once the gap line is said the counts stop being written.
 static GAPS_OVER: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// What the zero routes really emitted and what they skipped (T-773), counted
+/// for the whole run: the one-shot lines above stop at their window. By index:
+/// 0 ClearRenderTargetView calls; 1 ClearDepthStencilView calls; 2
+/// CopyTextureRegion of zeros; skips — 3 clear with an empty range, 4 typeless
+/// with no typed member, 5 no render target view kind, 6 no host, 7 no view
+/// slots; 8 depth with no typed format, 9 depth empty range, 10 depth view
+/// kind none (3D depth), 11 depth no host, 12 no depth view slots; 13 copy
+/// with no host; 14 a clear batch refused for want of view slots; 15 partial
+/// takes zeroed; 16 among them into a read layout; 17 takes off direct lists.
+static ROUTES_OUT: [std::sync::atomic::AtomicU64; 18] = [const { std::sync::atomic::AtomicU64::new(0) }; 18];
+/// Every pooled texture take seen, counted past the window the one-shot line
+/// stops at.
+static TAKES_ALL: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+fn route_out(at: usize) {
+    ROUTES_OUT[at].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Seconds into the run when a `routes` line is due (every 30 s), marked as
+/// said; `None` at the other takes.
+fn routes_window_due() -> Option<u64> {
+    use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+    static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+    static LAST: AtomicU64 = AtomicU64::new(0);
+    let ms = START.get_or_init(std::time::Instant::now).elapsed().as_millis() as u64;
+    let last = LAST.load(Relaxed);
+    if ms < last + 30_000 || LAST.compare_exchange(last, ms, Relaxed, Relaxed).is_err() {
+        return None;
+    }
+    Some(ms / 1000)
+}
 
 /// Says the first few typeless textures given zeros through a typed view
 /// (T-770), at most eight, with what they are.
@@ -5577,8 +5614,42 @@ fn note_taken(
     /// Cleared takes whose texture is a depth-stencil one.
     static DEPTH_CLEARED: AtomicU64 = AtomicU64::new(0);
     static ALL: AtomicU64 = AtomicU64::new(0);
-    if ALL.load(Relaxed) >= SAID_AT {
-        return;
+    TAKES_ALL.fetch_add(1, Relaxed);
+    if let Some(secs) = routes_window_due() {
+        let seen = |t: Taken| SEEN[t as usize].load(Relaxed);
+        let out = |at: usize| ROUTES_OUT[at].load(Relaxed);
+        tracing::info!(
+            "alias pool routes at {secs} s: takes {} (clear {}, copy {}, kept {}, written {}, samples {}, other {}); \
+             emitted: clear {} depth {}, zero copies {}; skipped: empty range {}, typeless no member {}, no view \
+             kind {}, no host {}, no view slots {}; depth: no format {}, empty range {}, no view kind (3D) {}, no \
+             host {}, no view slots {}; copy no host {}; batches refused {}; partial takes zeroed {} (into read {}); \
+             takes off direct lists {}",
+            TAKES_ALL.load(Relaxed),
+            seen(Taken::Cleared),
+            seen(Taken::Copied),
+            seen(Taken::Kept),
+            seen(Taken::Written),
+            seen(Taken::Samples),
+            seen(Taken::Other),
+            out(0),
+            out(1),
+            out(2),
+            out(3),
+            out(4),
+            out(5),
+            out(6),
+            out(7),
+            out(8),
+            out(9),
+            out(10),
+            out(11),
+            out(12),
+            out(13),
+            out(14),
+            out(15),
+            out(16),
+            out(17),
+        );
     }
     SEEN[taken as usize].fetch_add(1, Relaxed);
     if taken == Taken::Cleared && made.contains(windows::Win32::Graphics::Direct3D12::D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL) {
@@ -6117,6 +6188,9 @@ fn zero_textures(list: &HostList, read: &mut Read) {
             SKIPPED.store(true, Relaxed);
             tracing::warn!("alias pool: render target clears skipped, the view heap could not be grown (said once)");
         }
+        if planned.is_none() {
+            route_out(14);
+        }
         // A failed plan leaves the title's own batch standing (nothing
         // cleared, nothing restored): `read.textures` is recorded as it is,
         // no clone. A planned one records the scratch's rewritten entries.
@@ -6219,7 +6293,10 @@ fn zero_boxes(height: u32, depth: u32, pitch: u32) -> impl Iterator<Item = [u32;
 /// (a [`Texture::sub`]) of colour texture `texture`, in COPY_DEST.
 fn copy_zeros(list: &ID3D12GraphicsCommandList7, texture: &ID3D12Resource, sub: [u32; 6], zeros: &ID3D12Resource) {
     use windows::Win32::Graphics::Direct3D12::*;
-    let Some(host) = crate::host::host() else { return };
+    let Some(host) = crate::host::host() else {
+        route_out(13);
+        return;
+    };
     // SAFETY: a plain query on a live resource.
     let desc = unsafe { texture.GetDesc() };
     let mips = u32::from(desc.MipLevels).max(1);
@@ -6250,6 +6327,7 @@ fn copy_zeros(list: &ID3D12GraphicsCommandList7, texture: &ID3D12Resource, sub: 
             // SAFETY: an open list, a live texture the list holds
             // (`HostList::stated_batch`) and a buffer that is never let go.
             unsafe { list.CopyTextureRegion(&to, 0, y, z, &from, None) };
+            route_out(2);
         }
     }
 }
@@ -6573,22 +6651,35 @@ fn clear_range(list: &ID3D12GraphicsCommandList7, texture: &ID3D12Resource, sub:
     }
     let (mip_range, slice_range) = clear_view_ranges(&desc, sub);
     if mip_range.is_empty() || slice_range.is_empty() {
+        route_out(3);
         return;
     }
     let format = desc.Format.0 as u32;
     let view_format = if typeless(format) {
         match typeless_clear_format(format) {
             Some(typed) => typed,
-            None => return,
+            None => {
+                route_out(4);
+                return;
+            }
         }
     } else {
         format
     };
-    let Some(kind) = rtv_kind(desc.Dimension, desc.DepthOrArraySize > 1) else { return };
-    let Some(host) = crate::host::host() else { return };
+    let Some(kind) = rtv_kind(desc.Dimension, desc.DepthOrArraySize > 1) else {
+        route_out(5);
+        return;
+    };
+    let Some(host) = crate::host::host() else {
+        route_out(6);
+        return;
+    };
     RTV_VIEWS.with(|views| {
         let held = views.borrow();
-        let Some(views) = held.as_ref() else { return };
+        let Some(views) = held.as_ref() else {
+            route_out(7);
+            return;
+        };
         for (slot, mip) in mip_range.enumerate() {
             let handle = D3D12_CPU_DESCRIPTOR_HANDLE { ptr: views.start + slot * views.step };
             let view = clear_view(&desc, kind, mip, &slice_range, view_format);
@@ -6598,6 +6689,7 @@ fn clear_range(list: &ID3D12GraphicsCommandList7, texture: &ID3D12Resource, sub:
                 host.device.CreateRenderTargetView(texture, Some(&view), handle);
                 list.ClearRenderTargetView(handle, &[0.0; 4], None);
             }
+            route_out(0);
         }
     });
 }
@@ -6612,13 +6704,23 @@ fn clear_depth_range(
     sub: [u32; 6],
 ) {
     use windows::Win32::Graphics::Direct3D12::*;
-    let Some(typed) = depth_view_format(desc.Format.0 as u32) else { return };
+    let Some(typed) = depth_view_format(desc.Format.0 as u32) else {
+        route_out(8);
+        return;
+    };
     let (mip_range, slice_range) = clear_view_ranges(desc, sub);
     if mip_range.is_empty() || slice_range.is_empty() {
+        route_out(9);
         return;
     }
-    let Some(kind) = dsv_kind(desc.Dimension, desc.DepthOrArraySize > 1) else { return };
-    let Some(host) = crate::host::host() else { return };
+    let Some(kind) = dsv_kind(desc.Dimension, desc.DepthOrArraySize > 1) else {
+        route_out(10);
+        return;
+    };
+    let Some(host) = crate::host::host() else {
+        route_out(11);
+        return;
+    };
     let flags = if depth_format_has_stencil(typed) {
         D3D12_CLEAR_FLAG_DEPTH | D3D12_CLEAR_FLAG_STENCIL
     } else {
@@ -6626,7 +6728,10 @@ fn clear_depth_range(
     };
     DSV_VIEWS.with(|views| {
         let held = views.borrow();
-        let Some(views) = held.as_ref() else { return };
+        let Some(views) = held.as_ref() else {
+            route_out(12);
+            return;
+        };
         for (slot, mip) in mip_range.enumerate() {
             let handle = D3D12_CPU_DESCRIPTOR_HANDLE { ptr: views.start + slot * views.step };
             let view = clear_depth_view(typed, kind, mip, &slice_range);
@@ -6636,6 +6741,7 @@ fn clear_depth_range(
                 host.device.CreateDepthStencilView(texture, Some(&view), handle);
                 list.ClearDepthStencilView(handle, flags, 0.0, 0, None);
             }
+            route_out(1);
         }
     });
 }
