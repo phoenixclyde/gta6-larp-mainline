@@ -133,6 +133,42 @@ const FLUSH_RETURN_LOOP: usize = 0x221c_29c;
 /// The faulting read is `[rax+0x411]` (a byte); the twin must cover it.
 const FLUSH_TWIN_SPAN: usize = 0x412;
 
+/// Pool-owner release leaf (`title+0x4dd1df0`) and its write site: a NULL
+/// slot that lost `0` and gained bit 35 (`0x8000_0000_0`) is written as an
+/// object `[rcx+0x1c0]`; repaired by clearing the slot and returning as the
+/// destroy call's empty branch would (T-761).
+const POOL_LEAF: usize = 0x4dd_1df0;
+const POOL_LEAF_BYTES: [u8; 25] = [
+    0x31, 0xc0, 0x48, 0xc7, 0x81, 0xc0, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x89, 0x81, 0xd0, 0x01, 0x00, 0x00, 0x89,
+    0x81, 0xc8, 0x01, 0x00, 0x00,
+];
+const POOL_SITE: usize = 0x4dd_1df2;
+const POOL_SITE_BYTES: [u8; 23] = [
+    0x48, 0xc7, 0x81, 0xc0, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x89, 0x81, 0xd0, 0x01, 0x00, 0x00, 0x89, 0x81, 0xc8,
+    0x01, 0x00, 0x00,
+];
+const POOL_DESTROY: usize = 0x4dd_1c20;
+const POOL_DESTROY_BYTES: [u8; 24] = [
+    0x56, 0x48, 0x83, 0xec, 0x20, 0x48, 0x85, 0xc9, 0x75, 0x06, 0x48, 0x83, 0xc4, 0x20, 0x5e, 0xc3, 0x48, 0x89, 0xce, 0xe8,
+    0xb8, 0x01, 0x00, 0x00,
+];
+const POOL_ARRAY: usize = 0x4dd_1b90;
+const POOL_ARRAY_BYTES: [u8; 18] = [
+    0x56, 0x57, 0x53, 0x48, 0x83, 0xec, 0x20, 0x48, 0x89, 0xce, 0x48, 0x8b, 0x09, 0xe8, 0x7e, 0x00, 0x00, 0x00,
+];
+const POOL_CLEAR: usize = 0x4db_66c0;
+const POOL_CLEAR_BYTES: [u8; 18] = [
+    0x56, 0x48, 0x83, 0xec, 0x20, 0x48, 0x89, 0xce, 0xe8, 0xc3, 0xb4, 0x01, 0x00, 0x48, 0x8b, 0x4e, 0x08, 0xe8,
+];
+const POOL_HANDLER: usize = 0x504_e610;
+const POOL_HANDLER_BYTES: [u8; 16] = [
+    0x41, 0x57, 0x41, 0x56, 0x41, 0x54, 0x56, 0x57, 0x53, 0x48, 0x81, 0xec, 0x08, 0x01, 0x00, 0x00,
+];
+const POOL_RET_LEAF: usize = 0x4dd_1c38;
+const POOL_RET_DESTROY: usize = 0x4dd_1ba2;
+const POOL_RET_ARRAY: usize = 0x4db_66cd;
+const POOL_RET_HANDLER: usize = 0x504_e656;
+
 /// A candidate repair: the bit-35 twin and whether bit 35 was cleared in the
 /// bad value.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -399,6 +435,85 @@ fn flush_fix(context: &CONTEXT, base: usize) -> Option<FlushFix> {
     flush_fix_with(context, base, repair_candidate)
 }
 
+/// The exact frame shape of the pool-owner leaf fault (`title+0x4dd1df2`):
+/// returns `(slot, data, rbx)` when the slot, owner chain and four return
+/// addresses match. Read-only.
+fn pool_shape(context: &CONTEXT, base: usize) -> Option<(u64, u64, u64)> {
+    let rsp = context.Rsp;
+    if rsp & 7 != 0 || !readable_range(rsp, 0xa8) {
+        return None;
+    }
+    if context.Rcx != BIT35 || context.Rsi != BIT35 {
+        return None;
+    }
+    let base = base as u64;
+    if read_qword(rsp)? != base.checked_add(POOL_RET_LEAF as u64)? {
+        return None;
+    }
+    if read_qword(rsp.checked_add(0x30)?)? != base.checked_add(POOL_RET_DESTROY as u64)? {
+        return None;
+    }
+    if read_qword(rsp.checked_add(0x70)?)? != base.checked_add(POOL_RET_ARRAY as u64)? {
+        return None;
+    }
+    if read_qword(rsp.checked_add(0xa0)?)? != base.checked_add(POOL_RET_HANDLER as u64)? {
+        return None;
+    }
+    let slot = read_qword(rsp.checked_add(0x28)?)?;
+    if slot & 7 != 0 || !readable_range(slot, 0x30) || !writable_range(slot, 8) {
+        return None;
+    }
+    if read_qword(slot)? != BIT35 || read_qword(rsp.checked_add(0x68)?)? != slot {
+        return None;
+    }
+    let data = read_qword(slot.checked_add(8)?)?;
+    if data != 0 && !readable_range(data, 8) {
+        return None;
+    }
+    let rbx = context.Rbx;
+    if rbx & 7 != 0 || !readable_range(rbx, 0x58) || read_qword(rsp.checked_add(0x58)?)? != rbx {
+        return None;
+    }
+    let owner = read_qword(rbx.checked_add(0x40)?)?;
+    if owner.checked_add(0x18)? != slot {
+        return None;
+    }
+    if (read_u32(rbx.checked_add(0x50)?)? & 0xff) != 1 {
+        return None;
+    }
+    Some((slot, data, rbx))
+}
+
+/// The repaired pool-owner details, after the shape check.
+struct PoolFix {
+    slot: u64,
+    data: u64,
+    rbx: u64,
+}
+
+impl PoolFix {
+    /// Clears the slot to its healthy NULL, sets the registers the destroy
+    /// call's empty branch would leave and returns to the caller at
+    /// `[rsp+0x30]` (`title+0x4dd1ba2`) skipping the leaf frame.
+    fn apply(&self, context: &mut CONTEXT) {
+        let ret = read_qword(context.Rsp.wrapping_add(0x30)).unwrap_or(0);
+        // SAFETY: `pool_shape` confirmed the slot is writable for 8 bytes.
+        unsafe {
+            (self.slot as *mut u64).write_unaligned(0);
+        }
+        context.Rsi = self.slot;
+        context.Rax = 0;
+        context.Rcx = 0;
+        context.Rsp = context.Rsp.wrapping_add(0x38);
+        context.Rip = ret;
+    }
+}
+
+fn pool_fix(context: &CONTEXT, base: usize) -> Option<PoolFix> {
+    let (slot, data, rbx) = pool_shape(context, base)?;
+    Some(PoolFix { slot, data, rbx })
+}
+
 /// What the handler does for a matching fault.
 static GUARD: AtomicPtr<usize> = AtomicPtr::new(null_mut());
 /// Repairs made since process start, capped at [`REPAIR_CAP`].
@@ -436,10 +551,6 @@ unsafe fn handle(info: *mut EXCEPTION_POINTERS) -> i32 {
     if record.ExceptionCode != EXCEPTION_ACCESS_VIOLATION || record.NumberParameters < 2 {
         return EXCEPTION_CONTINUE_SEARCH;
     }
-    // Only reads take this path; writes go on to the crash report.
-    if record.ExceptionInformation[0] != 0 {
-        return EXCEPTION_CONTINUE_SEARCH;
-    }
     let guard = GUARD.load(Ordering::Acquire);
     if guard.is_null() {
         return EXCEPTION_CONTINUE_SEARCH;
@@ -448,7 +559,12 @@ unsafe fn handle(info: *mut EXCEPTION_POINTERS) -> i32 {
     let base = unsafe { *guard };
     let rip = context.Rip as usize;
     let faulted = record.ExceptionInformation[1] as u64;
-    if rip != base + BOUNDS_SITE && rip != base + FEED_SITE && rip != base + FLUSH_SITE {
+    // Reads at the three read sites; writes only at the pool-owner leaf.
+    let is_write = record.ExceptionInformation[0] != 0;
+    if is_write != (rip == base + POOL_SITE) {
+        return EXCEPTION_CONTINUE_SEARCH;
+    }
+    if rip != base + BOUNDS_SITE && rip != base + FEED_SITE && rip != base + FLUSH_SITE && rip != base + POOL_SITE {
         return EXCEPTION_CONTINUE_SEARCH;
     }
     if rip == base + BOUNDS_SITE {
@@ -586,6 +702,45 @@ unsafe fn handle(info: *mut EXCEPTION_POINTERS) -> i32 {
         }
         return EXCEPTION_CONTINUE_SEARCH;
     }
+    if rip == base + POOL_SITE {
+        if let Some(fix) = pool_fix(context, base) {
+            if faulted != BIT35.wrapping_add(0x1c0) {
+                return EXCEPTION_CONTINUE_SEARCH;
+            }
+            loop {
+                let done = REPAIRED.load(Ordering::Relaxed);
+                if done >= REPAIR_CAP {
+                    if !CAP_SAID.swap(true, Ordering::Relaxed) {
+                        larp_core::deferred_log::log(format_args!(
+                            "title bit35: repair cap of {REPAIR_CAP} reached at title+{:#x}, fault goes on",
+                            rip.wrapping_sub(base)
+                        ));
+                    }
+                    return EXCEPTION_CONTINUE_SEARCH;
+                }
+                if REPAIRED
+                    .compare_exchange_weak(done, done.saturating_add(1), Ordering::AcqRel, Ordering::Relaxed)
+                    .is_ok()
+                {
+                    fix.apply(context);
+                    let n = done.saturating_add(1);
+                    if n <= 8 || n.is_power_of_two() {
+                        larp_core::deferred_log::log(format_args!(
+                            "title bit35: repaired pool-owner slot at title+{:#x} ({n}/{REPAIR_CAP}): tid={} bad={:#x} twin=null slot={:#x} data={:#x} rbx={:#x}",
+                            rip.wrapping_sub(base),
+                            unsafe { GetCurrentThreadId() },
+                            BIT35,
+                            fix.slot,
+                            fix.data,
+                            fix.rbx
+                        ));
+                    }
+                    return EXCEPTION_CONTINUE_EXECUTION;
+                }
+            }
+        }
+        return EXCEPTION_CONTINUE_SEARCH;
+    }
     EXCEPTION_CONTINUE_SEARCH
 }
 
@@ -602,8 +757,8 @@ pub enum Install {
     RegistrationFailed,
 }
 
-/// The ten byte checks, by name and offset in the image.
-const CHECKS: [(&str, usize, &[u8]); 10] = [
+/// The sixteen byte checks, by name and offset in the image.
+const CHECKS: [(&str, usize, &[u8]); 16] = [
     ("bounds prologue", BOUNDS_PROLOGUE, &BOUNDS_PROLOGUE_BYTES),
     ("bounds site", BOUNDS_SITE, &BOUNDS_SITE_BYTES),
     ("feed prologue", FEED_PROLOGUE, &FEED_PROLOGUE_BYTES),
@@ -614,6 +769,12 @@ const CHECKS: [(&str, usize, &[u8]); 10] = [
     ("flush call", FLUSH_CALL, &FLUSH_CALL_BYTES),
     ("flush dispatch", FLUSH_DISPATCH, &FLUSH_DISPATCH_BYTES),
     ("flush thunk", FLUSH_THUNK, &FLUSH_THUNK_BYTES),
+    ("pool leaf", POOL_LEAF, &POOL_LEAF_BYTES),
+    ("pool site", POOL_SITE, &POOL_SITE_BYTES),
+    ("pool destroy", POOL_DESTROY, &POOL_DESTROY_BYTES),
+    ("pool array", POOL_ARRAY, &POOL_ARRAY_BYTES),
+    ("pool clear", POOL_CLEAR, &POOL_CLEAR_BYTES),
+    ("pool handler", POOL_HANDLER, &POOL_HANDLER_BYTES),
 ];
 
 /// The last offset the ten checks reach, checked against the image size.
@@ -653,7 +814,7 @@ unsafe fn check_mapped(base: usize, image_size: usize) -> Result<(), SiteMismatc
 /// # Safety
 /// The image is mapped at `base`, stays so, and no title thread runs yet.
 pub unsafe fn install(hash: &str, base: usize, image_size: usize) {
-    const WITHOUT: &str = "pointers that lost bit 35 keep ending the run at title+0x500dbee / +0x4dd4463 / +0x229624";
+    const WITHOUT: &str = "pointers that lost bit 35 keep ending the run at title+0x500dbee / +0x4dd4463 / +0x229624 / +0x4dd1df2";
     if larp_core::switch::asked(SWITCH) == Some(false) {
         tracing::info!("title bit35: the title's code stays as it is ({SWITCH}=0); {WITHOUT}");
         return;
@@ -687,10 +848,11 @@ pub unsafe fn install(hash: &str, base: usize, image_size: usize) {
         return;
     }
     tracing::info!(
-        "hook: title bit-35 pointer repair placed (title+{:#x}, title+{:#x}, title+{:#x})",
+        "hook: title bit-35 pointer repair placed (title+{:#x}, title+{:#x}, title+{:#x}, title+{:#x})",
         BOUNDS_SITE,
         FEED_SITE,
-        FLUSH_SITE
+        FLUSH_SITE,
+        POOL_SITE
     );
 }
 
@@ -747,11 +909,17 @@ mod tests {
         assert_eq!(CHECKS[7], ("flush call", FLUSH_CALL, FLUSH_CALL_BYTES.as_slice()));
         assert_eq!(CHECKS[8], ("flush dispatch", FLUSH_DISPATCH, FLUSH_DISPATCH_BYTES.as_slice()));
         assert_eq!(CHECKS[9], ("flush thunk", FLUSH_THUNK, FLUSH_THUNK_BYTES.as_slice()));
-        assert_eq!(CHECKS.len(), 10);
+        assert_eq!(CHECKS[10], ("pool leaf", POOL_LEAF, POOL_LEAF_BYTES.as_slice()));
+        assert_eq!(CHECKS[11], ("pool site", POOL_SITE, POOL_SITE_BYTES.as_slice()));
+        assert_eq!(CHECKS[12], ("pool destroy", POOL_DESTROY, POOL_DESTROY_BYTES.as_slice()));
+        assert_eq!(CHECKS[13], ("pool array", POOL_ARRAY, POOL_ARRAY_BYTES.as_slice()));
+        assert_eq!(CHECKS[14], ("pool clear", POOL_CLEAR, POOL_CLEAR_BYTES.as_slice()));
+        assert_eq!(CHECKS[15], ("pool handler", POOL_HANDLER, POOL_HANDLER_BYTES.as_slice()));
+        assert_eq!(CHECKS.len(), 16);
         assert_eq!(FLUSH_SITE_BYTES.as_slice(), &[0x80, 0xb8, 0x11, 0x04, 0x00, 0x00, 0x01, 0x41, 0x8a, 0x86, 0x71, 0x02, 0x00, 0x00, 0x75]);
         // The same byte tables, at relocated offsets in a small image.
-        let mut image = vec![0u8; 0x140];
-        let sites: [(&str, usize, &[u8]); 10] = [
+        let mut image = vec![0u8; 0x200];
+        let sites: [(&str, usize, &[u8]); 16] = [
             ("bounds prologue", 0x00, BOUNDS_PROLOGUE_BYTES.as_slice()),
             ("bounds site", 0x10, BOUNDS_SITE_BYTES.as_slice()),
             ("feed prologue", 0x28, FEED_PROLOGUE_BYTES.as_slice()),
@@ -762,6 +930,12 @@ mod tests {
             ("flush call", 0xC0, FLUSH_CALL_BYTES.as_slice()),
             ("flush dispatch", 0xE0, FLUSH_DISPATCH_BYTES.as_slice()),
             ("flush thunk", 0x100, FLUSH_THUNK_BYTES.as_slice()),
+            ("pool leaf", 0x110, POOL_LEAF_BYTES.as_slice()),
+            ("pool site", 0x130, POOL_SITE_BYTES.as_slice()),
+            ("pool destroy", 0x150, POOL_DESTROY_BYTES.as_slice()),
+            ("pool array", 0x170, POOL_ARRAY_BYTES.as_slice()),
+            ("pool clear", 0x190, POOL_CLEAR_BYTES.as_slice()),
+            ("pool handler", 0x1B0, POOL_HANDLER_BYTES.as_slice()),
         ];
         for &(_, at, bytes) in &sites {
             image[at..at + bytes.len()].copy_from_slice(bytes);
@@ -1031,5 +1205,53 @@ mod tests {
         assert_eq!(read_qword(a_at + 0x88), Some(FLUSH_FIRST));
         assert_eq!(read_qword(a_at + 0x98), Some(slot_at));
         assert_eq!(read_qword(slot_at + 0x58), Some(twin));
+    }
+
+    #[test]
+    fn pool_shape_accepts_the_crash_frame_and_fix_clears_the_slot() {
+        let base = 0x7FFA_7C9F_0000usize;
+        let mut stack = vec![0u8; 0x100];
+        let mut slot = vec![0u8; 0x40];
+        let mut owner = vec![0u8; 0x60];
+        let rsp = stack.as_mut_ptr() as u64;
+        let slot_at = slot.as_mut_ptr() as u64;
+        let owner_at = owner.as_mut_ptr() as u64;
+        put_q(&mut stack, 0x00, (base + POOL_RET_LEAF) as u64);
+        put_q(&mut stack, 0x28, slot_at);
+        put_q(&mut stack, 0x30, (base + POOL_RET_DESTROY) as u64);
+        put_q(&mut stack, 0x58, owner_at);
+        put_q(&mut stack, 0x68, slot_at);
+        put_q(&mut stack, 0x70, (base + POOL_RET_ARRAY) as u64);
+        put_q(&mut stack, 0xa0, (base + POOL_RET_HANDLER) as u64);
+        put_q(&mut slot, 0x00, BIT35);
+        put_q(&mut slot, 0x08, 0);
+        put_q(&mut owner, 0x40, slot_at - 0x18);
+        put_d(&mut owner, 0x50, 1);
+        // SAFETY: a zeroed CONTEXT is valid storage; only the fields read are set.
+        let mut context: CONTEXT = unsafe { std::mem::zeroed() };
+        context.Rsp = rsp;
+        context.Rcx = BIT35;
+        context.Rsi = BIT35;
+        context.Rbx = owner_at;
+        assert_eq!(pool_shape(&context, base), Some((slot_at, 0, owner_at)));
+        let fix = pool_fix(&context, base).expect("the crash frame matches");
+        let mut after = context;
+        fix.apply(&mut after);
+        assert_eq!(read_qword(slot_at), Some(0));
+        assert_eq!(after.Rsi, slot_at);
+        assert_eq!(after.Rax, 0);
+        assert_eq!(after.Rcx, 0);
+        assert_eq!(after.Rsp, rsp + 0x38);
+        assert_eq!(after.Rip as usize, base + POOL_RET_DESTROY);
+        // A wrong bad value, return address or owner byte rejects.
+        let mut bad_rcx = context;
+        bad_rcx.Rcx ^= 1;
+        assert_eq!(pool_shape(&bad_rcx, base), None);
+        let mut wrong_ret = context;
+        put_q(&mut stack, 0x30, 0);
+        assert_eq!(pool_shape(&wrong_ret, base), None);
+        put_q(&mut stack, 0x30, (base + POOL_RET_DESTROY) as u64);
+        put_d(&mut owner, 0x50, 2);
+        assert_eq!(pool_shape(&wrong_ret, base), None);
     }
 }
