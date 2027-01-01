@@ -378,6 +378,8 @@ pub fn run(
     unsafe { larp_loader::title_bit35_guard::install(&hash, image.base(), image.info().size_of_image as usize) };
     // SAFETY: the mapped title image, never unmapped; no title thread runs yet.
     unsafe { larp_loader::title_skip_guard::install(&hash, image.base(), image.info().size_of_image as usize) };
+    // SAFETY: the mapped title image, never unmapped; no title thread runs yet.
+    unsafe { larp_loader::title_ctx_slot_guard::install(&hash, image.base(), image.info().size_of_image as usize) };
     // D3D12Core loads after startup; this handler locates its code at the first fault.
     larp_loader::d3d12_bit35_guard::install();
     // amdxc64 loads with the D3D12 device; this handler locates its code at the first fault.
