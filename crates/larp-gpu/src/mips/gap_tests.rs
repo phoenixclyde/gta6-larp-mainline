@@ -659,7 +659,7 @@ fn on_a_card_the_read_of_the_next_growth_fills_a_failed_one() {
     let read = |from: u32, to: u32, ok: bool| {
         let (start, end) = (place(layout, to - 1, 0).0, place(layout, from, 0).1);
         let len = end - start;
-        let at = read_into(handle, start, len);
+        let at = read_into(handle, start, len).unwrap();
         let into = destination(at as usize, len as usize);
         assert!(matches!(into, Destination::Buffer(_)), "the read's destination is its buffer");
         issued(handle);
