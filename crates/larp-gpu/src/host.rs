@@ -3160,6 +3160,7 @@ fn sweep() {
     crate::rr::hit::reclaim_idle_snapshots(now);
     crate::sharpen::reclaim_idle();
     crate::stabilise::reclaim_idle();
+    crate::upscaler_clean::reclaim_idle();
     crate::rr::reclaim_idle_guides();
     trim_card_work(now);
     crate::rt::reclaim_idle_live(now);

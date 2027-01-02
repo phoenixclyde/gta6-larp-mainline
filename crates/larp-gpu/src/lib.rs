@@ -175,6 +175,7 @@ pub mod shader_cache;
 pub mod shader_replace;
 pub mod sharpen;
 pub mod stabilise;
+mod upscaler_clean;
 mod memory;
 mod memdiag;
 mod shadow;

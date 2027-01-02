@@ -86,7 +86,8 @@ pub(crate) enum Pool {
     /// The sharpening pass's copy of the upscaled picture (`crate::sharpen`).
     Sharpen,
     /// The stabiliser's copy of the upscaled picture and its histories
-    /// (`crate::stabilise`).
+    /// (`crate::stabilise`), and the clean copies of an upscaler's inputs
+    /// (`crate::upscaler_clean`).
     Stabilise,
     /// Ray reconstruction's guides and committed reflection/water snapshots.
     RayReconstruction,

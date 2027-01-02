@@ -1066,6 +1066,11 @@ pub fn plan(safe: bool, strict: bool, cache_dir: &Path, given: Given) -> Plan {
             why: "the sharpening copy keeps its established lifetime",
         },
         Override {
+            var: "LARP_UPSCALER_CLEAN",
+            value: "0".to_owned(),
+            why: "no pass of the layer's before the upscaler",
+        },
+        Override {
             var: "LARP_ADAPTIVE_CARD_HEAPS",
             value: "0".to_owned(),
             why: "restore normal device-local heap growth while recovering",
@@ -1701,6 +1706,14 @@ mod tests {
         assert_eq!(plan.console, Some(Console::SeriesS));
         assert_eq!(STREAM_BUDGET_MB, 2000);
         assert_eq!(CARD_BUDGET_MB, 4096);
+    }
+
+    #[test]
+    fn every_safe_start_leaves_the_upscalers_inputs_as_they_are() {
+        let plan = |strict| plan(true, strict, &cache(), Given::default());
+        for start in [plan(false), plan(true), plan(false).from_previous_crash(false), plan(true).from_previous_crash(false)] {
+            assert_eq!(value(&start, "LARP_UPSCALER_CLEAN"), Some("0"));
+        }
     }
 
     #[test]

@@ -494,6 +494,8 @@ const RUNTIME_ONLY: &[&str] = &[
     "LARP_COMMIT_PRESSURE",
     "LARP_FSR_VERSION",
     "LARP_NIS_IDLE_COPY_TRIM",
+    // A pass of the layer's before the upscaler (`upscaler_clean`).
+    "LARP_UPSCALER_CLEAN",
     // Whether DLSS super resolution is given the title's reactive mask
     // (`dlss`): an input of the evaluation, never a pipeline.
     "LARP_DLSS_BIAS_MASK",

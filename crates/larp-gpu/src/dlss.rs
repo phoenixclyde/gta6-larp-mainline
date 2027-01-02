@@ -3136,6 +3136,15 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
     let (color, depth, vectors, exposure, reactive, out) =
         (resource(0x18), resource(0x48), resource(0x78), resource(0xA8), resource(REACTIVE), resource(0x138));
     let reactive_state: u32 = read(desc, REACTIVE + std::mem::offset_of!(crate::ffx::Resource, state));
+    // What the title names their texels.
+    let named = |resource: usize| {
+        read::<u32>(
+            desc,
+            resource
+                + std::mem::offset_of!(crate::ffx::Resource, description)
+                + std::mem::offset_of!(crate::ffx::ResourceDescription, format),
+        )
+    };
     let title_jitter: [f32; 2] = [read(desc, 0x168), read(desc, 0x16C)];
     // Sanitized before it is negated: a jitter not finite is 0, never NaN.
     let (mut jitter, odd_jitter) = crate::ffx::sanitize_jitter(title_jitter);
@@ -3269,8 +3278,10 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
     let mut ran = false;
     let (title_depth, title_vectors, title_out) = (depth, vectors, out);
     let title_inputs = [color, depth, vectors, exposure];
+    let clean_side = crate::upscaler_clean::before(title_list);
     crate::list::with_state_for_upscaler(title_list, |list, state| {
         ran = true;
+        let borrowed = (input_resource(list, color), input_resource(list, vectors));
         let found = (input(list, color), input(list, depth), input(list, vectors), output(list, out));
         let (Some(color), Some(depth), Some(vectors), Some(out)) = found else {
             SKIPPED.fetch_add(1, Relaxed);
@@ -3287,6 +3298,23 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
             }
             return;
         };
+        // SAFETY: host copies of title resources, alive through this call.
+        let clean = match (clean_side, borrowed) {
+            (Some(side), (Some(texture), Some(moved))) => {
+                let area = if ctx.flags & FFX_DISPLAY_RESOLUTION_MV != 0 { upscale } else { render };
+                crate::upscaler_clean::record(
+                    list,
+                    side,
+                    state,
+                    crate::upscaler_clean::Input::new(texture, render, named(0x18), crate::ffx::Slot::Color),
+                    crate::upscaler_clean::Input::new(moved, area, named(0x78), crate::ffx::Slot::MotionVectors),
+                )
+            }
+            _ => [None, None],
+        };
+        // The list keeps the copies.
+        let color = clean[0].as_ref().map_or(color, |c| c.as_raw());
+        let vectors = clean[1].as_ref().map_or(vectors, |c| c.as_raw());
         let exposure = input(list, exposure);
         if exposure.is_none() {
             NO_EXPOSURE.fetch_add(1, Relaxed);

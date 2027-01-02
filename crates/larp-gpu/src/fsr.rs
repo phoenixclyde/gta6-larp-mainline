@@ -95,6 +95,7 @@ const _: () = {
 };
 
 const RESOURCE_COUNT: usize = 7;
+const COLOUR: usize = 0;
 const DEPTH: usize = 1;
 const MOTION_VECTORS: usize = 2;
 const OUTPUT: usize = 6;
@@ -686,6 +687,8 @@ pub(crate) fn dispatch(ctx: &Context, ctx_flags: u32, desc: *const u8, title_lis
     };
     let mut code = ffx::ERROR;
     let mut ran = false;
+    // Ask for the card's room before taking the title's list.
+    let clean_side = crate::upscaler_clean::before(title_list);
     crate::list::with_state_for_upscaler(title_list, |list, state| {
         ran = true;
         // Time the dispatch as its own zone in the `LARP_CARD_TIMES` sums.
@@ -759,6 +762,24 @@ pub(crate) fn dispatch(ctx: &Context, ctx_flags: u32, desc: *const u8, title_lis
                     Some(h) => ffx::resource_with_format(h, state, title.resources[i].description.format, slot(i)),
                     None => ffx::Resource::NONE,
                 };
+            }
+            if let (Some(side), Some(colour), Some(vectors)) = (clean_side, host[COLOUR], host[MOTION_VECTORS]) {
+                let vectors_area = if ctx_flags & DISPLAY_RESOLUTION_MV != 0 { title.upscale } else { title.render };
+                let input = |i: usize, texture, area| {
+                    crate::upscaler_clean::Input::new(texture, area, title.resources[i].description.format, slot(i))
+                };
+                let clean = crate::upscaler_clean::record(
+                    list,
+                    side,
+                    state,
+                    input(COLOUR, colour, title.render),
+                    input(MOTION_VECTORS, vectors, vectors_area),
+                );
+                for (i, copy) in [COLOUR, MOTION_VECTORS].into_iter().zip(&clean) {
+                    if let Some(copy) = copy {
+                        d.resources[i] = ffx::resource(copy, ffx::STATE_COMPUTE_READ);
+                    }
+                }
             }
             crate::cardzones::own(list, card_name(runtime.library));
             let sharpness = crate::sharpen::strength();
