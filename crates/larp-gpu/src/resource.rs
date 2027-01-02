@@ -2312,6 +2312,78 @@ pub(crate) fn written_is(address: u64, texture: &windows::Win32::Graphics::Direc
     }
 }
 
+/// Per-pass snapshot of live title textures' host `ID3D12Resource` pointers
+/// (raw COM interface addresses) so descriptor sweeps check live ownership in
+/// O(1) without locking `TEXTURES` per slot or under any making stripe.
+///
+/// Built once per sweep phase under `TEXTURES` -> `active_makers` (never
+/// blocking on a maker). If any texture is currently creating its host copy
+/// (`starting_any`), ownership queries conservatively return `true`.
+pub(crate) struct LiveTextures {
+    /// The frame of the sweep.
+    pub(crate) frame: u64,
+    all: std::collections::HashSet<usize>,
+    written_at: std::collections::HashSet<(usize, u64)>,
+    starting_any: bool,
+}
+
+impl LiveTextures {
+    pub(crate) fn snapshot(frame: u64) -> Self {
+        let mut all = std::collections::HashSet::new();
+        let mut written_at = std::collections::HashSet::new();
+        let mut starting_any = false;
+        let live = textures();
+        for &object in live.iter() {
+            let r = resource(object as This);
+            match r.host.made_or_starting() {
+                Ok(Some((copy, _))) => {
+                    let raw = windows::core::Interface::as_raw(&copy.texture) as usize;
+                    all.insert(raw);
+                    if !fills(&r.desc) {
+                        written_at.insert((raw, r.data() as u64));
+                    }
+                }
+                Ok(None) => {}
+                Err(true) => starting_any = true,
+                Err(false) => {}
+            }
+        }
+        Self { frame, all, written_at, starting_any }
+    }
+
+    /// O(1) check: whether any live title texture in this snapshot owns `raw`.
+    pub(crate) fn owns_any(&self, raw: usize) -> bool {
+        self.starting_any || self.all.contains(&raw)
+    }
+
+    /// O(1) check: whether any live host-written title texture at `address` in
+    /// this snapshot owns `raw` (handles multiple written textures aliasing one
+    /// address where `TARGETS_AT` stores only the most recently listed one).
+    pub(crate) fn owns_written_at(&self, raw: usize, address: u64) -> bool {
+        self.starting_any || self.written_at.contains(&(raw, address))
+    }
+}
+
+#[cfg(test)]
+fn live_written_matches(address: u64, mut matches: impl FnMut(&Resource) -> bool) -> bool {
+    {
+        let targets = TARGETS_AT.read().unwrap_or_else(|e| e.into_inner());
+        if let Some(&at) = targets.get(&address)
+            && matches(resource(at as This))
+        {
+            return true;
+        }
+    }
+    let live = textures();
+    for &object in live.iter() {
+        let r = resource(object as This);
+        if !fills(&r.desc) && r.data() as u64 == address && matches(r) {
+            return true;
+        }
+    }
+    false
+}
+
 /// Whether `this` is a texture [`texture_at`] made for views placed in
 /// memory (not a title object).
 pub(crate) fn made_for_views(this: This) -> bool {
@@ -3783,6 +3855,18 @@ impl Drop for Resource {
         // A running submission may still read the host copy (and a depth
         // texture's colour twin).
         let lazy_twin = self.host.lazy_twin.take().flatten();
+        // What slots still show is let go of by a sweep (`crate::released`).
+        // It is owed to one only where nothing else brings a look: the
+        // title's streamed textures (`crate::texevents`) and those in the
+        // alias pool's heaps (`crate::poolheap`) have their own.
+        if crate::host::stale_sweep_enabled() {
+            let twins = made.iter().flat_map(|(_, twin)| twin).chain(&lazy_twin);
+            let twins = twins.flat_map(|twin| std::iter::once(&twin.colour).chain(&twin.plane));
+            for copy in made.iter().map(|(host, _)| host).chain(twins) {
+                let owed = (!fills(&self.desc) && !copy.pooled()).then_some(copy.allocation_bytes);
+                crate::released::released(&copy.texture, owed);
+            }
+        }
         if let Some((host, twin)) = made {
             #[cfg(test)]
             if let Some(probe) = copyback_tests::BEFORE_TEXTURE_RETIRE.take() {
@@ -7233,6 +7317,34 @@ mod held_texture_tests {
             drop(held);
             assert!(held_texture(at).is_none());
         }
+    }
+
+    #[test]
+    fn live_written_matches_preserves_aliased_written_texture_across_targets_at_overwrite_and_removal() {
+        let _alone = alone();
+        let heap = heap();
+        let t1 = title_texture(heap, 16);
+        let t2 = title_texture(heap, 32);
+        let addr = resource(t1).data() as u64;
+        assert_eq!(resource(t2).data() as u64, addr);
+        assert_eq!(target_at(t1), Some(t2 as usize), "t2 overwrites TARGETS_AT");
+
+        // Both t1 and t2 are alive at `addr`: t1 must still match despite
+        // `TARGETS_AT` pointing at t2.
+        assert!(live_written_matches(addr, |r| std::ptr::eq(r, resource(t1))));
+        assert!(live_written_matches(addr, |r| std::ptr::eq(r, resource(t2))));
+
+        // Releasing t2 clears `TARGETS_AT[addr]`, yet live t1 must still match.
+        assert_eq!(resource_release(t2), 0);
+        assert_eq!(target_at(t1), None);
+        assert!(live_written_matches(addr, |r| std::ptr::eq(r, resource(t1))));
+
+        // Once t1 is released too, no live written texture matches it.
+        let t1_ptr = resource(t1) as *const Resource;
+        assert_eq!(resource_release(t1), 0);
+        assert!(!live_written_matches(addr, |r| std::ptr::eq(r, t1_ptr)));
+        assert_eq!(alive(heap), 0);
+        assert_eq!(heap_release(heap), 0);
     }
 }
 

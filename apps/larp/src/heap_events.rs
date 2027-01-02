@@ -464,6 +464,7 @@ extern "system" fn flipping() -> u64 {
     larp_loader::spare_jobs::look();
     // SAFETY: the function as it was.
     let original: extern "system" fn() -> u64 = unsafe { original(FLIP) };
+    crate::constant_room::look();
     // The tick's frame is built: its number goes to the render thread.
     larp_hle::reflex::frame_built();
     if !heapfeed::on() {

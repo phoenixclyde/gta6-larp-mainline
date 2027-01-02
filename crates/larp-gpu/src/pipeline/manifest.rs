@@ -247,6 +247,10 @@ const RUNTIME_ONLY: &[&str] = &[
     // Whether a vehicle's list of detail points stays as short as its reader
     // has room for (`larp_loader::detail_points`).
     "LARP_DETAIL_POINTS_GUARD",
+    // How a thread of the title waits for its turn at a queue (`larp_loader::queue_turn`).
+    "LARP_QUEUE_TURN",
+    // Whether a full element pool of the title answers "none" (`larp_loader::element_pool`).
+    "LARP_ELEMENT_POOL_GUARD",
     // Whether a title pointer that lost bit 35 is put back at two crash
     // sites (`larp_loader::title_bit35_guard`).
     "LARP_TITLE_BIT35_GUARD",
@@ -298,6 +302,9 @@ const RUNTIME_ONLY: &[&str] = &[
     // How the title's threads take turns at its shared tables of views
     // (`apps/larp` `table_locks`).
     "LARP_TABLE_LOCKS",
+    // The sweep of stale texture view slots after a frame reset (off unless
+    // asked for; `crate::host` `stale_sweep_enabled`).
+    "LARP_RESET_STALE_SWEEP",
     "LARP_SHADOW_HYBRID_WORKERS",
     // Which processors the runtime's background threads run on
     // (`crate::driverthreads`).
@@ -621,6 +628,11 @@ const RUNTIME_ONLY: &[&str] = &[
     "LARP_INSTANCE_LIST_GUARD",
     // The count of a pool in the title's own memory.
     "LARP_TEXTURE_ROOM",
+    // How large the title's heap for its materials' constants is
+    // (`apps/larp` `constant_room`).
+    "LARP_CONSTANT_FIT",
+    "LARP_CONSTANT_ROOM",
+    "LARP_CONSTANT_ROOM_REUSE",
     // Whether indirect calls are bounded while a compute program is missing (`crate::unwritten`).
     "LARP_INDIRECT_MISSING_GUARD",
     // Which threads translate recorded lists; scheduling only, not a PSO input.
@@ -2742,6 +2754,9 @@ mod tests {
         assert!(RUNTIME_ONLY.contains(&"LARP_DIRTY_UPLOAD"));
         assert!(!affects_blobs(OsStr::new("LARP_DIRTY_UPLOAD")));
         assert!(!affects_blobs(OsStr::new("LARP_CLEAN_EXIT")));
+        assert!(!affects_blobs(OsStr::new("LARP_CONSTANT_FIT")));
+        assert!(!affects_blobs(OsStr::new("LARP_CONSTANT_ROOM")));
+        assert!(!affects_blobs(OsStr::new("LARP_CONSTANT_ROOM_REUSE")));
         assert!(!affects_blobs(OsStr::new("LARP_DRIVER_CACHE_FILL")));
         assert!(!affects_blobs(OsStr::new("LARP_ENTRY_TYPE_GUARD")));
         assert!(!affects_blobs(OsStr::new("LARP_DRAW_SEARCH_GUARD")));
@@ -2824,7 +2839,11 @@ mod tests {
         }
         assert!(RUNTIME_ONLY.contains(&"LARP_LAZY_BARRIERS"));
         assert!(!affects_blobs(OsStr::new("LARP_LAZY_BARRIERS")));
+        assert!(RUNTIME_ONLY.contains(&"LARP_RESET_STALE_SWEEP"));
+        assert!(!affects_blobs(OsStr::new("LARP_RESET_STALE_SWEEP")));
         assert!(!affects_blobs(OsStr::new("LARP_DETAIL_POINTS_GUARD")));
+        assert!(!affects_blobs(OsStr::new("LARP_QUEUE_TURN")));
+        assert!(!affects_blobs(OsStr::new("LARP_ELEMENT_POOL_GUARD")));
         assert!(RUNTIME_ONLY.contains(&"LARP_TITLE_BIT35_GUARD"));
         assert!(!affects_blobs(OsStr::new("LARP_TITLE_BIT35_GUARD")));
         assert!(RUNTIME_ONLY.contains(&"LARP_D3D12_BIT35_GUARD"));

@@ -161,6 +161,7 @@ mod ray_counters;
 mod record_stats;
 pub mod reflex;
 pub mod regions;
+mod released;
 mod residency;
 pub mod resource;
 mod ring;

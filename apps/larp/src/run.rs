@@ -379,6 +379,10 @@ pub fn run(
     crate::hooks::wcheap_final(&hash, image.base());
     // SAFETY: the mapped title image, never unmapped; no title thread runs yet.
     unsafe { larp_loader::detail_points::install(&hash, image.base()) };
+    // SAFETY: as above.
+    unsafe { larp_loader::queue_turn::install(&hash, image.base()) };
+    // SAFETY: as above.
+    unsafe { larp_loader::element_pool::install(&hash, image.base()) };
     // SAFETY: the mapped title image, never unmapped; no title thread runs yet.
     unsafe { larp_loader::title_bit35_guard::install(&hash, image.base(), image.info().size_of_image as usize) };
     // SAFETY: the mapped title image, never unmapped; no title thread runs yet.
@@ -462,6 +466,9 @@ pub fn run(
     #[cfg(feature = "diagnostics")]
     crate::hooks::speech(&hash, image.base());
     crate::hooks::video_planes(&hash, image.base());
+    // SAFETY: the mapped image before title execution. This same record
+    // plan is installed next, or the stock count stays in place.
+    unsafe { crate::constant_room::install(&hash, image.base(), record_room.as_ref()) };
     if let Some(plan) = record_room {
         // SAFETY: this is the image loaded from the plan's input, before title execution.
         unsafe { plan.install(&image) };

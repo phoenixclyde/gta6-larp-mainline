@@ -445,6 +445,86 @@ impl Host {
     }
 }
 
+/// Switch for the stale texture descriptor sweeps (`LARP_RESET_STALE_SWEEP=1`).
+/// Off by default: a slot has no sign of its own that the title is done with
+/// it, so nothing proves that a list recorded after the texture's release
+/// does not pick the slot by its old index (review of #1458).
+pub(crate) fn stale_sweep_enabled() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| larp_core::switch::asked("LARP_RESET_STALE_SWEEP") == Some(true))
+}
+
+/// Schedules post-frame-reset stale texture descriptor sweeps when
+/// `regions::pool_placements()` advances past its initial placement, whether
+/// or not alias-pool heap sharing (`poolheap`) is enabled.
+///
+/// Waits [`Self::WAIT_FRAMES`] frames after each reset (matching `slotfree`'s
+/// unsubmitted-list horizon) before the first sweep so recorded, unsubmitted
+/// command lists from before the reset cannot lose a texture descriptor.
+/// Steady-state cost when idle: relaxed atomic loads (`pool_placements`,
+/// `seen`, `due`).
+struct StaleSchedule {
+    seen: std::sync::atomic::AtomicU64,
+    ready_frame: std::sync::atomic::AtomicU64,
+    due: std::sync::atomic::AtomicU64,
+    left: std::sync::atomic::AtomicU64,
+}
+
+impl StaleSchedule {
+    /// Frames to wait after a pool replacement before the first stale-texture
+    /// sweep (`crate::released`: pre-reset recorded lists have been submitted
+    /// by then, and what was released at the reset is old enough).
+    const WAIT_FRAMES: u64 = crate::released::FRAMES;
+    /// Follow-up delays (ms) after the first post-reset look: +1s, +3s, +7s.
+    const STEPS_MS: [u64; 3] = [1_000, 2_000, 4_000];
+
+    fn new() -> Self {
+        Self {
+            seen: std::sync::atomic::AtomicU64::new(0),
+            ready_frame: std::sync::atomic::AtomicU64::new(0),
+            due: std::sync::atomic::AtomicU64::new(u64::MAX),
+            left: std::sync::atomic::AtomicU64::new(0),
+        }
+    }
+
+    /// Returns true if a stale-texture sweep is due for `placement` at `frame`
+    /// and `now` ms. Called under `Host::submitted`.
+    fn check(&self, placement: u64, frame: u64, now: u64) -> bool {
+        let seen = self.seen.load(Ordering::Relaxed);
+        if placement > seen {
+            self.seen.store(placement, Ordering::Relaxed);
+            if placement > 1 {
+                self.ready_frame
+                    .store(frame.saturating_add(Self::WAIT_FRAMES), Ordering::Relaxed);
+                self.left.store(Self::STEPS_MS.len() as u64 + 1, Ordering::Relaxed);
+                self.due.store(now, Ordering::Relaxed);
+            }
+            return false;
+        }
+        if self.due.load(Ordering::Relaxed) > now {
+            return false;
+        }
+        let left = self.left.load(Ordering::Relaxed);
+        if left == 0 {
+            self.due.store(u64::MAX, Ordering::Relaxed);
+            return false;
+        }
+        if left == Self::STEPS_MS.len() as u64 + 1 && frame < self.ready_frame.load(Ordering::Relaxed) {
+            return false;
+        }
+        let next = left - 1;
+        self.left.store(next, Ordering::Relaxed);
+        let due = if next > 0 {
+            let idx = Self::STEPS_MS.len() - next as usize;
+            now.saturating_add(Self::STEPS_MS[idx])
+        } else {
+            u64::MAX
+        };
+        self.due.store(due, Ordering::Relaxed);
+        true
+    }
+}
+
 pub(crate) struct Host {
     pub(crate) device: ID3D12Device,
     features: DeviceFeatures,
@@ -456,6 +536,7 @@ pub(crate) struct Host {
     /// (`dlssfg::Presenting::show`). Never held across CPU preparation.
     graphics_turn: GraphicsTurn,
     warm_pipeline_release: WarmPipelineRelease,
+    stale_sweep: StaleSchedule,
     /// Each queue's fence, signalled behind what goes to it.
     fences: [ID3D12Fence; 2],
     /// The last value signalled on each queue's fence, behind the
@@ -8587,6 +8668,7 @@ fn create() -> windows::core::Result<Host> {
             object_repeat_interval: std::sync::atomic::AtomicU64::default(),
             graphics_turn: GraphicsTurn::default(),
             warm_pipeline_release: WarmPipelineRelease(None),
+            stale_sweep: StaleSchedule::new(),
             signalled: [const { std::sync::atomic::AtomicU64::new(0) }; 2],
             waited: Mutex::new([0; 2]),
             ordered: [const { std::sync::atomic::AtomicU64::new(0) }; 2],
@@ -25165,29 +25247,69 @@ impl Host {
     }
 
     /// Has the heaps of the alias pool's layouts the title replaced let go
-    /// (`crate::poolheap` `replaced_due`): the view slots that still show a
-    /// resource placed there are made again from their records. The flights
-    /// are settled first, only if there is such a slot: none reads a slot
-    /// while it is written. Called under the submission lock, whose value is
-    /// `submitted`, at time `now` ([`now_ms`]).
+    /// (`crate::poolheap` `replaced_due`) and, after a frame reset
+    /// (`regions::pool_placements()` advancing past the initial placement) or
+    /// once enough textures were released while held (`crate::released`),
+    /// clears stale non-pool texture descriptor slots as well so committed
+    /// textures and alias-pool textures (`LARP_ALIAS_SHARE=0`) are not pinned
+    /// indefinitely. Buffer slots are left to the heap pass. The flights are
+    /// settled first, only if there is at least one slot to remake. Called
+    /// under `self.submitted`, at time `now` ([`now_ms`]).
     fn let_replaced_pools_go(&self, submitted: &mut [u64; 2], now: u64, fresh: &mut crate::descriptor::host::Refreshes) {
-        let Some(heaps) = crate::poolheap::replaced_due(now) else { return };
-        let slots = crate::descriptor::slots_placed_in(&heaps);
-        let let_go = if slots.is_empty() {
-            vec![0; heaps.len()]
+        self.let_replaced_pools_go_with_frame(submitted, now, crate::frame::current(), fresh);
+    }
+
+    fn let_replaced_pools_go_with_frame(
+        &self,
+        submitted: &mut [u64; 2],
+        now: u64,
+        frame: u64,
+        fresh: &mut crate::descriptor::host::Refreshes,
+    ) {
+        let placement = crate::regions::pool_placements();
+        let sweep_stale =
+            stale_sweep_enabled() && crate::released::look(self.stale_sweep.check(placement, frame, now), now, frame);
+        let heaps = crate::poolheap::replaced_due(now);
+        if heaps.is_none() && !sweep_stale {
+            return;
+        }
+        let began = sweep_stale.then(std::time::Instant::now);
+        let heaps_slice = heaps.as_deref().unwrap_or(&[]);
+        let slots = crate::descriptor::slots_placed_in(heaps_slice, sweep_stale.then_some(frame));
+        let (let_go, stale_let_go) = if slots.is_empty() {
+            (vec![0; heaps_slice.len()], 0)
         } else {
             self.settle(submitted, WHY_POOL);
-            crate::descriptor::remake_placed_in(&slots, &heaps, fresh)
+            crate::descriptor::remake_placed_in(&slots, heaps_slice, sweep_stale.then_some(frame), fresh)
         };
-        crate::poolheap::replaced_looked(now, &heaps, &let_go);
+        if let Some(began) = began {
+            let elapsed_ms = began.elapsed().as_millis() as u64;
+            if stale_let_go > 0 || elapsed_ms >= 5 {
+                tracing::info!(
+                    placement,
+                    stale_let_go,
+                    elapsed_ms,
+                    "stale view slots let go of released textures"
+                );
+            }
+        }
+        if let Some(heaps) = heaps {
+            crate::poolheap::replaced_looked(now, &heaps, &let_go);
+        }
     }
 
     /// [`Host::let_replaced_pools_go`] at time `now`, as a submission then
     /// would.
     #[cfg(test)]
     pub(crate) fn let_replaced_pools_go_at(&self, now: u64) {
+        self.let_replaced_pools_go_at_frame(now, crate::frame::current());
+    }
+
+    /// [`Host::let_replaced_pools_go`] at time `now` and `frame`.
+    #[cfg(test)]
+    pub(crate) fn let_replaced_pools_go_at_frame(&self, now: u64, frame: u64) {
         let mut submitted = lock_submitted(&self.submitted);
-        self.let_replaced_pools_go(&mut submitted, now, &mut Vec::new());
+        self.let_replaced_pools_go_with_frame(&mut submitted, now, frame, &mut Vec::new());
     }
 
     fn lock_submission(&self, prep: SubmissionPrep) -> LockedSubmission<'_> {
@@ -46119,6 +46241,45 @@ mod wave_override_tests {
         let (wave, warns) = warned(|| wave_override(Some("32"), None, None, false, 32, 64));
         assert_eq!(wave, 32);
         assert!(warns.is_empty());
+    }
+
+    #[test]
+    fn stale_schedule_skips_initial_placement_and_sweeps_replacements_with_backoff() {
+        let schedule = super::StaleSchedule::new();
+        // Before any alias pool placement and on the first (world-entry) placement: no sweep.
+        assert!(!schedule.check(0, 0, 100));
+        assert!(!schedule.check(1, 0, 200));
+        assert!(!schedule.check(1, 10, 10_000));
+
+        // First replacement (1 -> 2) at frame 10: waits 3 frames for pre-reset
+        // recorded lists to submit, then sweeps and follows up at +1s, +3s, +7s.
+        assert!(!schedule.check(2, 10, 10_000));
+        assert!(!schedule.check(2, 11, 10_016));
+        assert!(!schedule.check(2, 12, 10_033));
+        assert!(schedule.check(2, 13, 10_050));
+        assert!(!schedule.check(2, 14, 11_049));
+        assert!(schedule.check(2, 15, 11_050));
+        assert!(!schedule.check(2, 20, 13_049));
+        assert!(schedule.check(2, 21, 13_050));
+        assert!(!schedule.check(2, 30, 17_049));
+        assert!(schedule.check(2, 31, 17_050));
+        assert!(!schedule.check(2, 32, 17_051));
+        assert!(!schedule.check(2, 100, 100_000));
+
+        // A later replacement restarts the 3-frame wait + backoff schedule.
+        assert!(!schedule.check(3, 100, 200_000));
+        assert!(!schedule.check(3, 102, 200_033));
+        assert!(schedule.check(3, 103, 200_050));
+        assert!(!schedule.check(3, 104, 200_550));
+        assert!(schedule.check(3, 105, 201_050));
+
+        // Jumping directly from 0 -> 2 schedules the same 3-frame wait + backoff.
+        let jumped = super::StaleSchedule::new();
+        assert!(!jumped.check(2, 5, 5_000));
+        assert!(!jumped.check(2, 7, 5_033));
+        assert!(jumped.check(2, 8, 5_050));
+        assert!(!jumped.check(2, 9, 6_049));
+        assert!(jumped.check(2, 10, 6_050));
     }
 
     #[test]

@@ -28,6 +28,7 @@ mod agility;
 mod benchsave;
 mod census;
 mod check_files;
+mod constant_room;
 mod copyback;
 mod doctor;
 mod fast_defaults;

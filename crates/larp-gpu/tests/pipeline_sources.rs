@@ -59,6 +59,7 @@ const NON_DESCRIPTOR_MODULES: &[(&str, &str)] = &[
     ("queues", "runtime graphics/compute host queue routing and cross-queue fence ordering"),
     ("ray_counters", "which host view of the traced rays' counters a bound replacement gets; runtime descriptors, not PSO descriptions"),
     ("regions", "memory region alias tracking"),
+    ("released", "when the title released a texture view slots still show"),
     ("residency", "MakeResident / Evict paging manager"),
     ("rr", "ray reconstruction's G-buffer bind capture and guide conversion at the upscaler dispatch, not shader/PSO naming"),
     ("safecopy", "diagnostics-only safe buffer copy helpers"),

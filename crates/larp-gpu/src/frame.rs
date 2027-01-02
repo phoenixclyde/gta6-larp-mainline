@@ -370,6 +370,12 @@ pub fn current() -> u64 {
     FRAME.load(Ordering::Relaxed)
 }
 
+/// As if `frame` frames had begun, for a test in a process of its own.
+#[cfg(test)]
+pub(crate) fn set_current(frame: u64) {
+    FRAME.store(frame, Ordering::Relaxed);
+}
+
 /// The event kinds told apart: origin, vblank, flip with any later kind.
 const KINDS: usize = 3;
 

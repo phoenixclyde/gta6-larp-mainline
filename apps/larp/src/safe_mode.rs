@@ -1021,6 +1021,26 @@ pub fn plan(safe: bool, strict: bool, cache_dir: &Path, given: Given) -> Plan {
             why: "keep the ordinary alias-copy scratch lifetime",
         },
         Override {
+            var: "LARP_ELEMENT_POOL_GUARD",
+            value: "0".to_owned(),
+            why: "leave the title's full element pool check unchanged",
+        },
+        Override {
+            var: "LARP_CONSTANT_FIT",
+            value: "0".to_owned(),
+            why: "reserve space for the maximum draw record count",
+        },
+        Override {
+            var: "LARP_CONSTANT_ROOM",
+            value: "0".to_owned(),
+            why: "the title makes the heap for its materials itself",
+        },
+        Override {
+            var: "LARP_QUEUE_TURN",
+            value: "0".to_owned(),
+            why: "a thread waits to put into a queue as the title wrote it",
+        },
+        Override {
             var: "LARP_ALIAS_SPLIT_KINDS",
             value: "0".to_owned(),
             why: "buffers and textures share heaps where the card allows it",
@@ -1541,7 +1561,9 @@ mod tests {
         assert_eq!(value(&plan, "LARP_LAMP_DISPATCH_PARTS"), Some("0"));
         assert_eq!(value(&plan, "LARP_FG_PICTURE_REUSE"), Some("0"));
         assert_eq!(value(&plan, "LARP_FG_HUDLESS_LAZY"), Some("0"));
+        assert_eq!(value(&plan, "LARP_CONSTANT_ROOM"), Some("0"));
         assert_eq!(value(&plan, "LARP_DISPLAY_MODE"), Some("windowed"));
+        assert_eq!(value(&plan, "LARP_CONSTANT_FIT"), Some("0"));
         assert_eq!(value(&plan, "LARP_SL_UI_IDLE_SPARES"), Some("0"));
         assert_eq!(value(&plan, "LARP_SL_INPUT_IDLE_TRIM"), Some("0"));
         assert_eq!(
@@ -1806,6 +1828,18 @@ mod tests {
     }
 
     #[test]
+    fn recovery_leaves_both_the_queue_and_pool_unchanged() {
+        for var in ["LARP_QUEUE_TURN", "LARP_ELEMENT_POOL_GUARD"] {
+            assert_eq!(value(&plan(false, false, &cache(), Given::default()), var), None);
+            for (safe, strict) in [(true, false), (false, true), (true, true)] {
+                let p = plan(safe, strict, &cache(), Given::default());
+                assert_eq!(value(&p, var), Some("0"));
+                assert_eq!(value(&p.from_previous_crash(false), var), Some("0"));
+            }
+        }
+    }
+
+    #[test]
     fn the_banner_lists_every_override_budget_and_console() {
         let text = banner(&safe_plan());
         for important in [
@@ -1814,6 +1848,7 @@ mod tests {
             "LARP_NO_MODS=1",
             "LARP_JOB_WAKE_REPAIR=0",
             "LARP_MFG_UNLOCKER=0",
+            "LARP_QUEUE_TURN=0",
             "LARP_STABILISE_LAZY_HISTORY=0",
             "LARP_ADAPTIVE_CARD_HEAPS=0",
             "LARP_LOCAL_SPARE_PRESSURE_TRIM=0",
