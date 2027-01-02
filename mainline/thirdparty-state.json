@@ -1,15 +1,20 @@
 {
-  "generated": "2027-01-01T08:22:10Z",
+  "generated": "2027-01-02T07:45:46Z",
   "repos": {
     "JaxeMaster/Jaxe": {
       "branch": "main",
-      "head": "0523286f8520cb299d831b7bebf0907417024e32",
+      "head": "6e2d54981a08b8ab232e0c5042710b4e955f6f5c",
       "name": "JaxeMaster/Jaxe"
     },
     "LadrilloEnBici/Allan": {
       "branch": "main",
       "head": "b31fca6d3284cfa87fc57cb4c3672353c4cecf0a",
       "name": "LadrilloEnBici/Allan"
+    },
+    "OpenNeuralRendering/OpenRR": {
+      "branch": "main",
+      "head": "73dcf0af9f04c38c8558870694c48c0499cd78fb",
+      "name": "OpenNeuralRendering/OpenRR"
     },
     "VGLALALA/vodka-rdna": {
       "branch": "main",
@@ -18,7 +23,7 @@
     },
     "VictoryX-dev/Revive": {
       "branch": "main",
-      "head": "b3ee9f0377fec61bffbae369a85d8c05e0457e29",
+      "head": "110ebe1e30a35935642b59948bb5aed7bd15adca",
       "name": "VictoryX-dev/Revive"
     },
     "WERFESR/PANDIK-WERFESR-SHADDER": {
@@ -26,10 +31,25 @@
       "head": "6c68f8644bb21dc9e5200f60d892a15935f32ea0",
       "name": "WERFESR/PANDIK-WERFESR-SHADDER"
     },
+    "aiyou26/Larp-Aurora": {
+      "branch": "main",
+      "head": "c55cf0feacdf62a427cc985647d7f7fc0a3ca09a",
+      "name": "aiyou26/Larp-Aurora"
+    },
     "apxllxz/Aetos": {
       "branch": "main",
       "head": "61f0ea8e2098099aaf2127ecfd9dfefe7422df91",
       "name": "apxllxz/Aetos"
+    },
+    "bbb2b/MagicNative-AMD": {
+      "branch": "main",
+      "head": "033b654c0cbdbe9b510db2f7a73a0134c5aea7ee",
+      "name": "bbb2b/MagicNative-AMD"
+    },
+    "epsilon-a/LMB-Smoove": {
+      "branch": "main",
+      "head": "e6f73b7302bcfd9786ceb089e023f4c156d7961b",
+      "name": "epsilon-a/LMB-Smoove"
     },
     "fabionfsc/sixseven": {
       "branch": "main",
@@ -38,17 +58,27 @@
     },
     "gabztoo/LumeGX-RDNA1": {
       "branch": "main",
-      "head": "36f05f5cc0b5e08b2a1464f3119eda99ac70a251",
+      "head": "5bd43a71047dc35c417f3f826b594303a975a684",
       "name": "gabztoo/LumeGX-RDNA1"
+    },
+    "ka1qux/clancy-larp": {
+      "branch": "main",
+      "head": "a0127f5f4fe4c46349347608d78598429b93988d",
+      "name": "ka1qux/clancy-larp"
     },
     "larp-more-better/larp-more-better": {
       "branch": "main",
       "head": "8e9044a022072158ce0f7ff0b7ecd2151727cf10",
       "name": "larp-more-better/larp-more-better"
     },
+    "larpxiaohu/xiaohu-launcher": {
+      "branch": "main",
+      "head": "8355757834ad7363924043b53ef6947589752431",
+      "name": "larpxiaohu/xiaohu-launcher"
+    },
     "recompdev/tequila": {
       "branch": "main",
-      "head": "156812b6f3e60a0e2d64b6d2520353837cd9ad59",
+      "head": "415e0594132a6dd2e3f059bea0c0dfc1babaac51",
       "name": "recompdev/tequila"
     },
     "sanzaru-js/BedLarp": {
@@ -65,6 +95,11 @@
       "branch": "main",
       "head": "5ec975fd09055924487d044bc670bedd8020f10b",
       "name": "wizard369op/wizardslop"
+    },
+    "xSavunBeyHD/redline": {
+      "branch": "main",
+      "head": "f4addfc7d6db35680dcca007f7d6948eb6c8d6fd",
+      "name": "xSavunBeyHD/redline"
     }
   }
 }
