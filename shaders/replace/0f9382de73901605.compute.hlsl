@@ -1,4 +1,8 @@
 // 0f9382de73901605, compute: ScreenProbes_TraceRays_BVH_Shared_ShaderBinning. Its console code is f76abe011ea678b3's (the
+//
+// Departure from the console code: which 32-lane wave of the thread group this thread is in comes from its
+// group index (WaveReadLaneFirst(gl_LocalInvocationIndex) & ~31), not from a shared counter the waves add to.
+// AMD's driver can count a wave twice there; adapted from tequila be52c67138 (r3d / 3DpCode 7781e173, GPL-3.0-or-later).
 // listings differ only in the container's words at 0x00-0x14), and this file is that program's replacement.
 // The screen probes' rays through the scene's ray-tracing structure: one walk per probe ray whose candidate body is the
 // shader-binning record lookup (site 1), then two walks with a facing body (sites 2 and 3).
@@ -82,9 +86,11 @@ RWBuffer<float4> heap_RWBuffer_float4(uint i) { RWBuffer<float4> r = ResourceDes
 RWByteAddressBuffer heap_RWByteAddressBuffer(uint i) { RWByteAddressBuffer r = ResourceDescriptorHeap[i]; return r; }
 
 static uint3 gl_WorkGroupID;
+static uint gl_LocalInvocationIndex;
 struct SPIRV_Cross_Input
 {
     uint3 gl_WorkGroupID : SV_GroupID;
+    uint gl_LocalInvocationIndex : SV_GroupIndex;
 };
 
 groupshared uint _50[1027];
@@ -104,11 +110,7 @@ void comp_main()
 {
     uint4 _63 = asuint(_46_m0[2u]);
     uint _65 = gl_WorkGroupID.x + _63.x;
-    _50[1026u] = 0u;
-    GroupMemoryBarrierWithGroupSync();
-    uint _77;
-    InterlockedAdd(_50[1026u], (WaveGetLaneIndex() == 0u) ? 32u : 0u, _77);
-    uint _78 = WaveReadLaneFirst(_77);
+    uint _78 = WaveReadLaneFirst(gl_LocalInvocationIndex) & ~31u;
     uint _81 = (_78 + WaveGetLaneIndex()) % 64u;
     uint4 _86 = asuint(_46_m0[1u]);
     uint _87 = _86.y;
@@ -3408,5 +3410,6 @@ void comp_main()
 void main(SPIRV_Cross_Input stage_input)
 {
     gl_WorkGroupID = stage_input.gl_WorkGroupID;
+    gl_LocalInvocationIndex = stage_input.gl_LocalInvocationIndex;
     comp_main();
 }

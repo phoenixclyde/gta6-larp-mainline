@@ -39,6 +39,7 @@ mod hooks;
 mod host_name;
 mod hud_virtual;
 mod inspect;
+mod long_noise;
 #[cfg(windows)]
 mod mi_abort;
 mod mips;

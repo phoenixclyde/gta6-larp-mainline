@@ -1,4 +1,8 @@
 // 4e816e1ef600ddcf, compute: TraceShadowRays_Fullres (wave64, 64-bit node test; one query site, no candidate
+//
+// Departure from the console code: which 32-lane wave of the thread group this thread is in comes from its
+// group index (WaveReadLaneFirst(gl_LocalInvocationIndex) & ~31), not from a shared counter the waves add to.
+// AMD's driver can count a wave twice there; adapted from tequila be52c67138 (r3d / 3DpCode 7781e173, GPL-3.0-or-later).
 // body). Per pixel of an 8 x 8 tile one shadow ray from the pixel's position toward the light of the tile's
 // record, t max the light distance less the record's margins, clipped to the light's box where the record has
 // one, less a normal-bias term (0x124c-0x13b4); an any-hit search. The tile's lanes then reduce the occluder
@@ -84,9 +88,11 @@ bool ray_valid(RayDesc r)
 }
 
 static uint3 gl_WorkGroupID;
+static uint gl_LocalInvocationIndex;
 struct SPIRV_Cross_Input
 {
     uint3 gl_WorkGroupID : SV_GroupID;
+    uint gl_LocalInvocationIndex : SV_GroupIndex;
 };
 
 // Dword 0: the program's own (console LDS dword 0: 0xc4, 0x1ef0, 0x2238, 0x2334); dword 1: the host waves'
@@ -107,11 +113,7 @@ float2 spvUnpackHalf2x16(uint value)
 void comp_main()
 {
     uint4 _78 = asuint(_58_m0[1u]);
-    _65[1u] = 0u;
-    GroupMemoryBarrierWithGroupSync();
-    uint _93;
-    InterlockedAdd(_65[1u], (WaveGetLaneIndex() == 0u) ? 32u : 0u, _93);
-    uint _94 = WaveReadLaneFirst(_93);
+    uint _94 = WaveReadLaneFirst(gl_LocalInvocationIndex) & ~31u;
     uint _96 = (_94 + WaveGetLaneIndex()) % 8u;
     uint _101 = ((_94 + WaveGetLaneIndex()) / 8u) % 8u;
     uint _102 = _78.y;
@@ -2199,5 +2201,6 @@ void comp_main()
 void main(SPIRV_Cross_Input stage_input)
 {
     gl_WorkGroupID = stage_input.gl_WorkGroupID;
+    gl_LocalInvocationIndex = stage_input.gl_LocalInvocationIndex;
     comp_main();
 }

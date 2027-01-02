@@ -3046,6 +3046,13 @@ extern "system" fn frame_token_posting(token: u64) -> u64 {
 
 /// The number of the frame the render thread is at, for [`frame_numbering`].
 static FRAME_NUMBER: AtomicU32 = AtomicU32::new(0);
+/// Whether [`frame_numbering`] last stood in for the title's own count (TAA off under DLSS, FSR or DittoSR):
+/// the frame constants at `+0x5f0` are then not the engine's own eight-count (`crate::long_noise` stays out).
+static FRAME_NUMBER_SUBSTITUTED: AtomicBool = AtomicBool::new(false);
+/// Whether the title's frame number is being substituted (`crate::long_noise`: leave such a block alone).
+pub(crate) fn frame_number_substituted() -> bool {
+    FRAME_NUMBER_SUBSTITUTED.load(Ordering::Acquire)
+}
 /// The title's function for it as it was, and where the title has whether its own anti-aliasing is on.
 static TITLES_FRAME_NUMBER: AtomicUsize = AtomicUsize::new(0);
 static TITLES_TAA: AtomicUsize = AtomicUsize::new(0);
@@ -3061,7 +3068,13 @@ extern "system" fn frame_numbering() -> u32 {
             (TITLES_TAA.load(Ordering::Acquire) as *const u8).read_volatile(),
         )
     };
-    if taa != 1 && larp_gpu::dlss::external_active() { FRAME_NUMBER.load(Ordering::Relaxed) } else { original() }
+    if taa != 1 && larp_gpu::dlss::external_active() {
+        FRAME_NUMBER_SUBSTITUTED.store(true, Ordering::Release);
+        FRAME_NUMBER.load(Ordering::Relaxed)
+    } else {
+        FRAME_NUMBER_SUBSTITUTED.store(false, Ordering::Release);
+        original()
+    }
 }
 
 /// Detours the title's number of the frame. Call before the title runs, after [`reflex`], whose hook counts the frames.
@@ -3455,13 +3468,29 @@ fn watched_ring_locked(ring: usize, lock: *const u8) {
 /// In place of `tex_unlock(lock)`: the end of the write window is told,
 /// then the function runs with the lock's mode left for the Unmap it makes
 /// (the texture events take it there: `tex_lock` never passes the mode to
-/// the API), and the mode is taken back after it.
+/// the API), and the mode is taken back after it. A lock over a non-texture
+/// block of 2,048 bytes is handed to `long_noise` (the frame constants at
+/// `+0x5f0`: the noise's frame count goes on to 64) unless the frame number
+/// has been substituted (`frame_number_substituted`).
 extern "system" fn tex_unlocking(lock: *mut u8) -> u64 {
     // SAFETY: as above, one argument; `rax` is passed back as it comes.
     let original: extern "system" fn(*mut u8) -> u64 =
         unsafe { std::mem::transmute(TEX_UNLOCK.load(Ordering::Acquire)) };
     // SAFETY: the lock the title passed, alive for this call.
     let l = unsafe { lock_at(lock) };
+    if l.mode != 1
+        && !frame_number_substituted()
+        && let Some(r) = &l.resource
+        && r.mem_flags & 0x1F80 != 0x980
+    {
+        // The object and the bytes written, as the lock has them. A lock of a part of a buffer is no block of the frame's.
+        // SAFETY: the lock's 64 bytes; it is open still, and to write.
+        unsafe {
+            let (object, range) = (lock.add(0x30).cast::<usize>().read_unaligned(), lock.add(0x20).cast::<[u64; 2]>().read_unaligned());
+            let len = if l.size >= r.len { r.len as u64 } else { 0 };
+            crate::long_noise::hand_over(l.ptr, object, len, range);
+        }
+    }
     larp_hle::wcheap::unlocking(l);
     larp_hle::texevents::unlocking(Some(l.mode));
     let result = original(lock);

@@ -1,4 +1,8 @@
 // caf96a3229145fa6, compute: CollisionRaytraced, the collision of each record of a buffer of moving
+//
+// Departure from the console code: which 32-lane wave of the thread group this thread is in comes from its
+// group index (WaveReadLaneFirst(gl_LocalInvocationIndex) & ~31), not from a shared counter the waves add to.
+// AMD's driver can count a wave twice there; adapted from tequila be52c67138 (r3d / 3DpCode 7781e173, GPL-3.0-or-later).
 // points (96 bytes a record, the table at root parameter 1 +0x140) with the scene: one ray from the
 // point's previous position (table +0x20) toward its record position, and on a hit the record is
 // moved back along the hit triangle's interpolated vertex normal, its velocity reflected, and flags
@@ -83,9 +87,11 @@ Texture2D<float4> heap_tex2d(uint i) { Texture2D<float4> r = ResourceDescriptorH
 Texture2D<float4> heap_tex2d_nu(uint i) { Texture2D<float4> r = ResourceDescriptorHeap[NonUniformResourceIndex(i)]; return r; }
 
 static uint3 gl_WorkGroupID;
+static uint gl_LocalInvocationIndex;
 struct SPIRV_Cross_Input
 {
     uint3 gl_WorkGroupID : SV_GroupID;
+    uint gl_LocalInvocationIndex : SV_GroupIndex;
 };
 
 // The host top level of the structure view this program traces (caf96a3229145fa6.compute.views):
@@ -322,11 +328,7 @@ bool candidate_decision(uint contribution, uint geometry, uint primitive, float 
 void comp_main()
 {
     uint4 _74 = asuint(_52_m0[2u]);
-    _61[1026u] = 0u;
-    GroupMemoryBarrierWithGroupSync();
-    uint _88;
-    InterlockedAdd(_61[1026u], (WaveGetLaneIndex() == 0u) ? 32u : 0u, _88);
-    uint _89 = WaveReadLaneFirst(_88);
+    uint _89 = WaveReadLaneFirst(gl_LocalInvocationIndex) & ~31u;
     uint4 _97 = asuint(_52_m0[1u]);
     uint _98 = _97.y;
     uint _99 = _97.z;
@@ -4938,5 +4940,6 @@ void comp_main()
 void main(SPIRV_Cross_Input stage_input)
 {
     gl_WorkGroupID = stage_input.gl_WorkGroupID;
+    gl_LocalInvocationIndex = stage_input.gl_LocalInvocationIndex;
     comp_main();
 }

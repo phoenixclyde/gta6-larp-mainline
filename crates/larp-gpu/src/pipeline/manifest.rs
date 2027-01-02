@@ -314,6 +314,9 @@ const RUNTIME_ONLY: &[&str] = &[
     // Global unordered-access barrier around the two far-light gathers on AMD's Windows
     // driver (Clancy `de8f57a85a4ba315`): host-side waits only, no PSO input.
     "LARP_RT_GATHER_BARRIER",
+    // Ray tracing's idle sparse chunks stay mapped until memory is short (Clancy STAYS_MAPPED
+    // idea): tile mapping only, no pipeline or shader input.
+    "LARP_RT_STAYS_MAPPED",
     "LARP_CARD_TIMES",
     // Which views of a table a draw makes with an end (`host` `hit_record_ends`): no shader or PSO.
     "LARP_HIT_RECORD_ENDS",
@@ -542,6 +545,9 @@ const RUNTIME_ONLY: &[&str] = &[
     // Readback item block dump (`copyback` `buffers`): writes the block bytes
     // for analysis only, never a pipeline's description or translation.
     "LARP_PHOTO_DUMP",
+    // Frame constants dither/noise count 8 to 64 (`long_noise`): CPU-side word at +0x5f0 of the frame's
+    // constants, no pipeline description, root signature or shader follows from it.
+    "LARP_LONG_NOISE",
     // Destination check of bottom-of-pipe writes (`queue`): report only,
     // never a pipeline input.
     "LARP_WRITE_DEST_CHECK",
@@ -2756,13 +2762,15 @@ mod tests {
         assert!(!affects_blobs(OsStr::new("LARP_PHOTO_LAYOUT")));
         assert!(RUNTIME_ONLY.contains(&"LARP_PHOTO_DUMP"));
         assert!(!affects_blobs(OsStr::new("LARP_PHOTO_DUMP")));
+        assert!(RUNTIME_ONLY.contains(&"LARP_LONG_NOISE"));
+        assert!(!affects_blobs(OsStr::new("LARP_LONG_NOISE")));
         assert!(RUNTIME_ONLY.contains(&"LARP_WRITE_DEST_CHECK"));
         assert!(!affects_blobs(OsStr::new("LARP_WRITE_DEST_CHECK")));
         assert!(RUNTIME_ONLY.contains(&"LARP_ALLOW_TAA_OFF"));
         assert!(!affects_blobs(OsStr::new("LARP_ALLOW_TAA_OFF")));
         assert!(RUNTIME_ONLY.contains(&"LARP_FRAME_NUMBER"));
         assert!(!affects_blobs(OsStr::new("LARP_FRAME_NUMBER")));
-        for name in ["LARP_RT_SERIAL_BUILDS", "LARP_RT_BUILD_LOG", "LARP_RT_HOLD_FRAMES", "LARP_RT_GATHER_BARRIER", "LARP_NO_LETTERBOX", "LARP_FG_SPIN_US", "LARP_RESIDENCY_IDLE_LOW", "LARP_DUALSENSE", "LARP_DLSS_INT8_DIR", "LARP_DSTORAGE_FILE_READS"] {
+        for name in ["LARP_RT_SERIAL_BUILDS", "LARP_RT_BUILD_LOG", "LARP_RT_HOLD_FRAMES", "LARP_RT_GATHER_BARRIER", "LARP_RT_STAYS_MAPPED", "LARP_NO_LETTERBOX", "LARP_FG_SPIN_US", "LARP_RESIDENCY_IDLE_LOW", "LARP_DUALSENSE", "LARP_DLSS_INT8_DIR", "LARP_DSTORAGE_FILE_READS"] {
             assert!(RUNTIME_ONLY.contains(&name), "{name}");
             assert!(!affects_blobs(OsStr::new(name)), "{name}");
         }

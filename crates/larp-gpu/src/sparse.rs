@@ -98,6 +98,23 @@ fn idle_by_full_card() -> bool {
     *ON.get_or_init(|| larp_core::switch::on("LARP_SPARSE_IDLE_FULL_CARD"))
 }
 
+/// `LARP_RT_STAYS_MAPPED`: idle chunks of ray tracing's memory (`Class::Structures`,
+/// `Class::Positions`) are not unmapped just because they are idle; only memory pressure
+/// (`short`) takes them back, after [`IDLE_US`]. Clancy's `STAYS_MAPPED` idea (its native
+/// engine keeps its own mapper; this layer's `UpdateTileMappings` is the counterpart here).
+/// AMD on Windows only; off unless asked.
+fn rt_stays_mapped() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        larp_core::switch::asked("LARP_RT_STAYS_MAPPED") == Some(true) && crate::host::is_amd_on_windows()
+    })
+}
+
+/// Whether `class` is one `LARP_RT_STAYS_MAPPED` holds mapped until memory is short.
+fn stays_mapped(class: Class) -> bool {
+    matches!(class, Class::Structures | Class::Positions) && rt_stays_mapped()
+}
+
 /// What a buffer is for, for the counts.
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[repr(usize)]
@@ -805,6 +822,7 @@ fn release_in<T, R>(
     let mut r = mutex.lock().unwrap_or_else(|e| e.into_inner());
     let Registry { buffers, to_map, idle, .. } = &mut *r;
     let Some(entry) = buffers.get_mut(&id) else { return freed };
+    let stays = stays_mapped(entry.class);
     let mut stamp = None;
     for c in first..=last {
         let Some(k) = entry.chunks.get_mut(&c) else { continue };
@@ -815,7 +833,9 @@ fn release_in<T, R>(
         if k.mapped {
             let at = *stamp.get_or_insert_with(&mut now);
             k.idle_at = Some(at);
-            idle.push_back((at, id, c));
+            if !stays {
+                idle.push_back((at, id, c));
+            }
             // Release: pairs with the Acquire load in `send()`, publishing `idle` entries.
             pending.store(true, Ordering::Release);
         } else if let Some(removed) = entry.chunks.remove(&c) {
@@ -859,6 +879,8 @@ struct Op<R = ID3D12Resource, H = ID3D12Heap> {
 /// (`Host::submit`, under the submission lock): every taken chunk mapped; every chunk idle for
 /// [`IDLE_US`], and every mapped chunk of a buffer that ended, mapped to NULL, its piece going
 /// back once this submission has finished (and an ended buffer with it).
+/// With `LARP_RT_STAYS_MAPPED`, ray tracing's idle chunks are not in `idle` and go the same way
+/// only while memory is `short`.
 pub(crate) fn send(host: &crate::host::Host) {
     if !PENDING.load(Ordering::Acquire) {
         return;
@@ -919,6 +941,40 @@ pub(crate) fn send(host: &crate::host::Host) {
             UNMAPS[class].fetch_add(1, Ordering::Relaxed);
             HELD[class].fetch_sub(e.chunk, Ordering::Relaxed);
         }
+        // `LARP_RT_STAYS_MAPPED`: ray tracing's idle chunks are not in `idle`; what has been idle
+        // for [`IDLE_US`] is handed back only while memory is `short` (the pressure the idle
+        // queue's short grace answers too).
+        if rt_stays_mapped() {
+            let look = || short(crate::cardmem::pressure_level(), idle_by_full_card(), crate::cardmem::small_card_full);
+            if look() {
+                let giving: Vec<(u64, u32)> = buffers
+                    .iter()
+                    .filter(|(_, e)| matches!(e.class, Class::Structures | Class::Positions))
+                    .flat_map(|(&id, e)| {
+                        e.chunks
+                            .iter()
+                            .filter(|(_, k)| k.mapped && k.users == 0 && k.idle_at.is_some_and(|at| now.saturating_sub(at) >= IDLE_US))
+                            .map(move |(&c, _)| (id, c))
+                    })
+                    .collect();
+                for (id, c) in giving {
+                    let Some(e) = buffers.get_mut(&id).filter(|e| !e.dead) else { continue };
+                    let Some(k) = e.chunks.remove(&c) else { continue };
+                    let tiles = (e.chunk / TILE) as u32;
+                    let op = Op { resource: e.resource.0.clone(), tile: c * tiles, tiles, heap: None };
+                    if uses_copy_queue(e.class) {
+                        geom_unmaps.push(op);
+                    } else {
+                        unmaps.push(op);
+                    }
+                    back.push(k.tiles);
+                    let class = e.class as usize;
+                    MAPPED[class].fetch_sub(1, Ordering::Relaxed);
+                    UNMAPS[class].fetch_add(1, Ordering::Relaxed);
+                    HELD[class].fetch_sub(e.chunk, Ordering::Relaxed);
+                }
+            }
+        }
         for id in std::mem::take(dead) {
             let Some(e) = buffers.remove(&id) else { continue };
             let (tiles, class) = ((e.chunk / TILE) as u32, e.class as usize);
@@ -939,7 +995,11 @@ pub(crate) fn send(host: &crate::host::Host) {
             BUFFERS[class].fetch_sub(1, Ordering::Relaxed);
             ended.push(e.resource.0);
         }
-        PENDING.store(!to_map.is_empty() || !idle.is_empty() || !dead.is_empty(), Ordering::Release);
+        let stays_idle = rt_stays_mapped()
+            && buffers.values().any(|e| {
+                matches!(e.class, Class::Structures | Class::Positions) && e.chunks.values().any(|k| k.mapped && k.users == 0)
+            });
+        PENDING.store(!to_map.is_empty() || !idle.is_empty() || !dead.is_empty() || stays_idle, Ordering::Release);
     }
     if !unmaps.is_empty() {
         host.tiles_send(true, |queue| update(queue, &mut unmaps));
