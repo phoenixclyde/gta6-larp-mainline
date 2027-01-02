@@ -461,6 +461,7 @@ fn finish_write_back(
 /// or from the base without one, to the bottom cursor), the buffers of
 /// heaps 4 and 5 as the card's own, the transient pool, and the flip.
 extern "system" fn flipping() -> u64 {
+    larp_loader::spare_jobs::look();
     // SAFETY: the function as it was.
     let original: extern "system" fn() -> u64 = unsafe { original(FLIP) };
     // The tick's frame is built: its number goes to the render thread.

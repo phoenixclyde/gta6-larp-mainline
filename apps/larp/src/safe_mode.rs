@@ -1006,6 +1006,16 @@ pub fn plan(safe: bool, strict: bool, cache_dir: &Path, given: Given) -> Plan {
             why: "the title's job worker goes to sleep as the title wrote it",
         },
         Override {
+            var: "LARP_DRAW_SEARCH_GUARD",
+            value: "0".to_owned(),
+            why: "the title searches its draw table as it was written",
+        },
+        Override {
+            var: "LARP_SPARE_JOBS",
+            value: "0".to_owned(),
+            why: "the title works with the jobs of its own pool only",
+        },
+        Override {
             var: "LARP_ALIAS_THROUGH_IDLE_TRIM",
             value: "0".to_owned(),
             why: "keep the ordinary alias-copy scratch lifetime",
@@ -1517,6 +1527,8 @@ mod tests {
         let plan = safe_plan();
         assert_eq!(value(&plan, "LARP_RR_IDLE_GUIDES_TRIM"), Some("0"));
         assert_eq!(value(&plan, "LARP_BIND_SPARE_TRIM"), Some("0"));
+        assert_eq!(value(&plan, "LARP_SPARE_JOBS"), Some("0"));
+        assert_eq!(value(&plan, "LARP_DRAW_SEARCH_GUARD"), Some("0"));
         assert_eq!(value(&plan, "LARP_NO_MODS"), Some("1"));
         assert_eq!(value(&plan, "LARP_STABILISE_LAZY_HISTORY"), Some("0"));
         assert_eq!(value(&plan, "LARP_MFG_UNLOCKER"), Some("0"));

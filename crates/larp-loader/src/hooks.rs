@@ -108,6 +108,11 @@ const KNOWN_ENDS: &[KnownEnd] = &[
         what_helps: "start again from the last save; if LARP_STALE_JOB_GUARD=0 is in your settings, remove it, and if it is not, add your zip-logs to a report",
     },
     KnownEnd {
+        rvas: &[0x54a19],
+        cause: "the title's pool of jobs ran empty and stayed so: every thread that could give a job back waited for one itself; with LARP_SPARE_JOBS=1, off by default, larp has jobs of its own stand in",
+        what_helps: "start again from the last save; if it comes again, you can try LARP_SPARE_JOBS=1, and add your zip-logs to a report",
+    },
+    KnownEnd {
         rvas: &[0x8f67e7],
         cause: "a parallel batch of the title's job system found its small pool of contexts empty and broke at once instead of waiting; under Proton the pool is full most seconds of play, and a batch started during a hitch can find it empty a few milliseconds before a context comes back",
         what_helps: "larp catches the empty-pool form of this break and waits up to 5 s for a context. A crash here means none came back in time, or the break came another way (for example with rsi zero), which larp leaves alone. A timeout can be summarized in play.log as `frame batch pool: N empty takes timed out after 5000 ms`, but a background reporter writes that line and the game may end first. Add your zip-logs to issue #2989",
@@ -120,7 +125,7 @@ const KNOWN_ENDS: &[KnownEnd] = &[
     KnownEnd {
         rvas: &[0x2215c35, WATCHDOG_TRAP],
         cause: "the title's 30-second watchdog ended the run because its main loop stood still (usually pipelines compiling for the first time, or a slow disk)",
-        what_helps: "start again: the pipelines compiled so far are kept. LARP_STACKS_AT_KILL=1 shows what stood still; LARP_TITLE_WATCHDOG=0 tells the watchdog to quit",
+        what_helps: "start again: the pipelines compiled so far are kept. play.log lists where every thread stood (`stacks of ... threads as the title ends itself`), so add your zip-logs to a report; LARP_TITLE_WATCHDOG=0 tells the watchdog to quit",
     },
 ];
 

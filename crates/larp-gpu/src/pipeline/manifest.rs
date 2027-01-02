@@ -238,6 +238,10 @@ const RUNTIME_ONLY: &[&str] = &[
     "LARP_EXPOSURE_WAIT",
     // What the title is told of a pack entry without a type (`larp_loader::entry_type`).
     "LARP_ENTRY_TYPE_GUARD",
+    // A search of the title without an end, and its pool of jobs found empty
+    // (`larp_loader::draw_search`, `larp_loader::spare_jobs`).
+    "LARP_DRAW_SEARCH_GUARD",
+    "LARP_SPARE_JOBS",
     "LARP_DSTORAGE_CACHE_ZLIB",
     "LARP_LAZY_BARRIERS",
     // Whether a vehicle's list of detail points stays as short as its reader
@@ -2740,6 +2744,8 @@ mod tests {
         assert!(!affects_blobs(OsStr::new("LARP_CLEAN_EXIT")));
         assert!(!affects_blobs(OsStr::new("LARP_DRIVER_CACHE_FILL")));
         assert!(!affects_blobs(OsStr::new("LARP_ENTRY_TYPE_GUARD")));
+        assert!(!affects_blobs(OsStr::new("LARP_DRAW_SEARCH_GUARD")));
+        assert!(!affects_blobs(OsStr::new("LARP_SPARE_JOBS")));
         assert!(!affects_blobs(OsStr::new("LARP_ASYNC_SAVE_COMMITS")));
         assert!(!affects_blobs(OsStr::new("LARP_EMPTY_READS")));
         assert!(!affects_blobs(OsStr::new("LARP_TORN_DOWN_GUARDS")));
