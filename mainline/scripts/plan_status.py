@@ -14,7 +14,7 @@ Policy (2026-12-20, operator): `docs/TUNING-PLAN.md` is the ONLY task authority.
 
 Ledger row format (in the markdown table under '## 0. 任务总账'):
   | T-001 | 组 | 事项 | 优先级 | 状态 | 来源/依据 | 跟踪记录 | 更新 |
-States: DONE DOING NEXT TODO BLOCKED CANCELLED
+States: DONE DOING NEXT TODO BLOCKED POOL CANCELLED
 Priority: P0 > P1 > P2 > P3 > P4
 
 Usage:
@@ -33,9 +33,12 @@ import re
 import sys
 import time
 
-STATES = ("DONE", "DOING", "NEXT", "TODO", "BLOCKED", "CANCELLED")
+STATES = ("DONE", "DOING", "NEXT", "TODO", "BLOCKED", "POOL", "CANCELLED")
 PRIOS = ("P0", "P1", "P2", "P3", "P4")
-STATE_RANK = {"DOING": 0, "NEXT": 1, "TODO": 2, "BLOCKED": 3, "DONE": 4, "CANCELLED": 5}
+STATE_RANK = {"DOING": 0, "NEXT": 1, "TODO": 2, "BLOCKED": 3, "POOL": 4, "DONE": 5, "CANCELLED": 6}
+# POOL = candidate pool / backlog: kept in the ledger, NOT in the exec queue,
+# NOT counted in the completion denominator.
+NON_ACTIVE = ("CANCELLED", "POOL")
 ROW_RE = re.compile(r"^\|\s*(T-\d{3})\s*\|")
 ID_RE = re.compile(r"^T-\d{3}$")
 
@@ -101,10 +104,16 @@ def compute(rows):
 
 def queue_lines(rows):
     order = sorted(rows, key=lambda r: (PRIOS.index(r["prio"]), STATE_RANK[r["state"]], r["id"]))
+    exe = [r for r in order if r["state"] != "POOL"]
+    pool = [r for r in order if r["state"] == "POOL"]
     out = ["| # | ID | 优先级 | 状态 | 事项 | 跟踪记录 |", "|---|---|---|---|---|---|"]
-    for i, r in enumerate(order, 1):
+    for i, r in enumerate(exe, 1):
         out.append("| %d | %s | %s | %s | %s | %s |" % (i, r["id"], r["prio"], r["state"], r["item"], r["record"]))
-    return out, order
+    if pool:
+        out.append("")
+        out.append("候选池 POOL（未入队、不计完成率，仅留档；%d 项）：%s" % (
+            len(pool), " ".join(r["id"][2:] for r in pool)))
+    return out, exe, pool
 
 
 def replace_block(text, tag, lines):
@@ -150,25 +159,30 @@ def main():
     if not rows:
         errors.append("no T-### ledger rows found")
     counts, n, binary, weighted = compute(rows)
-    qlines, order = queue_lines(rows)
-    # validation: generated queue must contain exactly all ledger IDs
+    qlines, order, pool = queue_lines(rows)
+    # validation: generated queue must contain exactly all non-POOL ledger IDs
+    exec_ids = [r["id"] for r in rows if r["state"] != "POOL"]
     qids = [r["id"] for r in order]
-    if len(qids) != len(rows):
+    if len(qids) != len(exec_ids):
         errors.append("queue/ledger size mismatch")
     if len(set(qids)) != len(qids):
         errors.append("queue has duplicate ids")
     prev_q = get_block(text, "QUEUE") or ""
     prev_ids = re.findall(r"\|\s*(T-\d{3})\s*\|", prev_q)
-    if not render and set(prev_ids) != set(r["id"] for r in rows):
+    if not render and set(prev_ids) != set(exec_ids):
         errors.append("queue block out of sync with ledger (run --render)")
 
     now = time.strftime("%Y-%m-%d %H:%M")
     print("== plan_status: %s ==" % plan)
+    exec_n = n - counts["POOL"]
+    exec_pct = (100.0 * counts["DONE"] / exec_n) if exec_n else 0.0
     print("ledger: %d items | active(excl CANCELLED): %d | %s" % (
         len(rows), n, " ".join("%s=%d" % (s, counts[s]) for s in STATES)))
-    print("completion: binary DONE/active = %.1f%% | weighted(DONE+0.5*DOING)/active = %.1f%%" % (binary, weighted))
+    print("completion: full DONE/active = %.1f%% | weighted = %.1f%% | exec(excl POOL) DONE/%d = %.1f%%" % (binary, weighted, exec_n, exec_pct))
     p0 = [r["id"] for r in order if r["prio"] == "P0" and r["state"] not in ("DONE", "CANCELLED")]
     p1 = [r["id"] for r in order if r["prio"] == "P1" and r["state"] not in ("DONE", "CANCELLED")]
+    nxt = [r["id"] for r in order if r["state"] == "NEXT"]
+    print("NEXT (queue head): %s" % (", ".join(nxt) or "none"))
     print("open P0: %s" % (", ".join(p0) or "none"))
     print("open P1: %s" % (", ".join(p1) or "none"))
 
@@ -180,11 +194,11 @@ def main():
 
     if render:
         prog = ["Last computed: **%s** (by `mainline/scripts/plan_status.py`)" % now, ""]
-        prog.append("- 总事项: %d（有效 %d，取消 %d）" % (len(rows), n, counts["CANCELLED"]))
+        prog.append("- 总事项: %d（有效 %d，取消 %d，候选池 POOL %d）" % (len(rows), n, counts["CANCELLED"], counts["POOL"]))
         prog.append("- 状态: " + " · ".join("%s %d" % (s, counts[s]) for s in STATES))
         prog.append("- **总完成百分比（DONE/有效）: %.1f%%**；加权（DONE+0.5·DOING）: %.1f%%" % (binary, weighted))
-        prog.append("- 未完成: DOING %d / NEXT %d / TODO %d / BLOCKED %d" % (
-            counts["DOING"], counts["NEXT"], counts["TODO"], counts["BLOCKED"]))
+        prog.append("- 执行队列未完成: DOING %d / NEXT %d / TODO %d / BLOCKED %d（POOL 候选池 %d 项另计）" % (
+            counts["DOING"], counts["NEXT"], counts["TODO"], counts["BLOCKED"], counts["POOL"]))
         text = replace_block(text, "QUEUE", qlines)
         text = replace_block(text, "PROGRESS", prog)
         hist = history_rows(text)
@@ -198,7 +212,12 @@ def main():
             f.write(text)
         print("rendered: queue(%d) + progress + history(%d rows) -> %s" % (len(rows), len(hist), plan))
 
-    print("== PASS ==" if not errors else "== FAIL ==")
+    if errors:
+        for e in errors:
+            print("ERROR:", e)
+        print("== FAIL ==")
+        return 2
+    print("== PASS ==")
     return 0 if not errors else 2
 
 
