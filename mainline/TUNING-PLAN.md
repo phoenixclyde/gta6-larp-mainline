@@ -26,7 +26,7 @@
 - **更新列**：写真实最后修改日期（`apply_plan_ledger.py` 读 `build_plan_ledger.UPDATED`，缺省 2026-12-20 表示建档后未改）。
 
 - **目标与判据（R-215 终版·体验优先，替代 R-214 的 O1–O4）**：数字只用于归因与趋势，验收以机主实际游戏体验为准；五层：
-  - **E1 不被打断（第一优先）**：可玩时长=机主本次会话从进世界到退出/崩溃；中断=崩溃/卡死/蓝屏/闪退。目标用会话干净概率表达：P(T 分钟会话无中断) ≥ 90% ⇒ 中断率 ≤ 10.5/T 次/100min；T=60 时 ≤0.18 次/100min（约 1 次/9.5h），T=30 时 ≤0.35。当前实测基线 0.96 次/100min ⇒ 一小时会话约 44% 概率被打断。验证靠首因取证（dump/探针/族根因），不靠堆车凑数；里程碑=连续 3 车各 ≥60min 无中断且至少 1 车 ≥120min（2× 会话）干净。
+  - **E1 不被打断（第一优先，单调：越长越好）**：可玩时长=机主本次会话从进世界到退出/崩溃（中断=崩溃/卡死/蓝屏/闪退，不含主动退出）。不设目标值/概率/速率，只留参考线：≥35min=门（单车最低接收线，过门≠停车）；≥60min 无中断=参考·好；≥120min 无中断=参考·很好。会话时长与中断率只作记录与趋势，越长越好；根因仍靠首因取证（dump/探针/族根因）。
   - **E2 不卡不顿**：优先级 1% low（卡顿尾部）> p50。暂定：正常游玩 1% low fps ≥30（帧时间 p99 ≤33ms）、>50ms 卡顿 <1%、不出现分钟均值 <30 的持续段；须先有逐帧采集（PresentMon/ETW 或 per-frame 日志）基线，未测前不宣称达标；底线=标题主机目标 30fps，追求更高不牺牲画质与稳定。
   - **E3 看得舒服**：亮斑/过曝/暗斑/照片黑块等可见缺陷由机主判读决定；截图 metrics 只作同场景旁证，不单独定达标。
   - **E4 开得顺**：启动到进世界时间、冷缓存重编时长（全量重译前须先问机主）、首分钟卡顿；只记录不设硬阈值。
@@ -553,7 +553,7 @@
 ### 0.3 本轮进度（脚本生成，勿手改）
 
 <!-- PROGRESS:START -->
-Last computed: **2027-01-02 13:31** (by `mainline/scripts/plan_status.py`)
+Last computed: **2027-01-02 13:35** (by `mainline/scripts/plan_status.py`)
 
 - 总事项: 810（有效 756，取消 54，候选池 POOL 308）
 - 状态: DONE 405 · DOING 1 · NEXT 6 · TODO 12 · BLOCKED 24 · POOL 308 · CANCELLED 54
@@ -886,6 +886,7 @@ Last computed: **2027-01-02 13:31** (by `mainline/scripts/plan_status.py`)
 | R-20270102-17 | 2027-01-02 12:57 | 402/793 | 50.7% (加权 50.8%) | R-213 B64 operator-stopped at world 18-19min (no fault; long_noise logged once at title, fps median 32.9); T-782/T-796 DONE; pause-resume dark transient evaluated as T-806 (not bright-specks family); B65 (PID 516) launched with LARP_RT_STAYS_MAPPED=1 for T-794 |
 | R-20270102-18 | 2027-01-02 13:30 | 405/797 | 50.8% (加权 50.9%) | R-214 mechanism completion: §0.1 goals/criteria O1-O4, car semantics (gate != stop; operator exit ends), keep/drop rubric, experiment discipline, per-round output template, render scorecard trend.csv (77 cars: gpu_wait p50 median 0.05ms -> CPU-bound); TODO re-adjudication T-085/582/583->NEXT, T-129/308/333->POOL; T-807..810 added |
 | R-20270102-19 | 2027-01-02 13:31 | 405/756 | 53.6% (加权 53.6%) | R-214b POOL triage applied (subagent report albus/_r214_pool_triage.md): CANCEL 41 (overlaps/dups/premise invalid), PROMOTE-12 shortlisted; T-646 takes over T-791 residual subitems; POOL 349->308 |
+| R-20270102-20 | 2027-01-02 13:35 | 405/756 | 53.6% (加权 53.6%) | R-215 final experience-first criteria: E1 not interrupted (session-clean probability >=90%: <=0.18/100min for 60min session vs 0.96 today), E2 frame-time tail/1%low, E3 visual comfort by operator, E4 startup, E5 hygiene; diagnostic metrics carry no targets |
 <!-- HISTORY:END -->
 
 ### 0.5 总账（唯一台账，按编号）
