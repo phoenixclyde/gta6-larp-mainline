@@ -905,6 +905,7 @@ fn build_ours(
             SourceAccelerationStructureData: 0,
             ScratchAccelerationStructureData: scratch.GetGPUVirtualAddress(),
         };
+        list.note_ray_build(&desc.Inputs);
         l4.BuildRaytracingAccelerationStructure(&desc, None);
         if intel {
             list.list.ResourceBarrier(&[uav_barrier_for(&structure)]);
@@ -6857,6 +6858,7 @@ fn record_jobs(
                 #[cfg(feature = "diagnostics")]
                 l.note_op(|| build_marker(n));
             }
+            l.note_ray_build(&desc.Inputs);
             l4.BuildRaytracingAccelerationStructure(desc, info.as_ref().map(std::slice::from_ref));
         }
         crate::barriers::mark_dirty(l, crate::barriers::DIRTY_ALL);

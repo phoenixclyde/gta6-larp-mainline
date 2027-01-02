@@ -26298,9 +26298,10 @@ impl Host {
                 if done < p.BreadcrumbCount && !p.pCommandHistory.is_null() {
                     let history =
                         std::slice::from_raw_parts(p.pCommandHistory, p.BreadcrumbCount as usize);
+                    let op = history[done as usize];
                     text.push_str(&format!(
-                        "; a list stopped at command {done} of {} (op {})",
-                        p.BreadcrumbCount, history[done as usize].0
+                        "; a list stopped at command {done} of {} (op {}) {}",
+                        p.BreadcrumbCount, op.0, breadcrumb_kind(op)
                     ));
                     let list = p.pCommandList.as_ref().map(|l| l.as_raw());
                     let run = runs.iter().find(|r| Some(r.list.as_raw()) == list);
@@ -27900,13 +27901,25 @@ impl HostList {
     /// the program the title's draw or dispatch about to be recorded runs
     /// (`what`: its kind and the pipeline's name), as [`HostList::note_op`]
     /// notes the whole command in a diagnostics build. Called where that
-    /// is, so the report reads the two alike; with nothing else noted, a
-    /// command of the layer's own has no marker before it.
+    /// is, so the report reads the two alike. Ray builds also use this
+    /// path to identify their inputs when the runtime reports a stop.
     #[cfg(not(feature = "diagnostics"))]
     pub(crate) fn note_program(&self, what: impl FnOnce() -> String) {
         if dred_on() {
             self.marker(what(), None);
         }
+    }
+
+    /// DRED reports the same operation for both levels and for updates.
+    /// Name what is actually being submitted after any fallback to a build.
+    pub(crate) fn note_ray_build(&self, inputs: &D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS) {
+        if !dred_on() {
+            return;
+        }
+        #[cfg(feature = "diagnostics")]
+        self.note_op(|| ray_build_text(inputs));
+        #[cfg(not(feature = "diagnostics"))]
+        self.note_program(|| ray_build_text(inputs));
     }
 
     /// A marker command with `what` as its text, and the text kept in the
@@ -40184,6 +40197,38 @@ fn fault_in(va: u64, (start, bytes): (u64, u64)) -> String {
     }
 }
 
+fn ray_build_text(inputs: &D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS) -> String {
+    let top = inputs.Type == D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL;
+    let (level, unit) = if top { ("TLAS", "instances") } else { ("BLAS", "geometries") };
+    let update = inputs.Flags.0 & D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PERFORM_UPDATE.0 != 0;
+    let mode = if update { "update" } else { "build" };
+    format!("{level} [{mode}] {unit}={} flags={:#x}", inputs.NumDescs, inputs.Flags.0)
+}
+
+/// The runtime can supply an operation even for a list without our markers.
+/// Keep the raw number beside the name for operations we do not recognize.
+fn breadcrumb_kind(op: D3D12_AUTO_BREADCRUMB_OP) -> &'static str {
+    match op {
+        D3D12_AUTO_BREADCRUMB_OP_BUILDRAYTRACINGACCELERATIONSTRUCTURE => "ray build",
+        D3D12_AUTO_BREADCRUMB_OP_COPYRAYTRACINGACCELERATIONSTRUCTURE => "ray copy",
+        D3D12_AUTO_BREADCRUMB_OP_EMITRAYTRACINGACCELERATIONSTRUCTUREPOSTBUILDINFO => "ray postbuild",
+        D3D12_AUTO_BREADCRUMB_OP_RESOURCEBARRIER => "legacy barrier",
+        D3D12_AUTO_BREADCRUMB_OP_BARRIER => "enhanced barrier",
+        D3D12_AUTO_BREADCRUMB_OP_DISPATCH => "dispatch",
+        D3D12_AUTO_BREADCRUMB_OP_DISPATCHMESH => "mesh dispatch",
+        D3D12_AUTO_BREADCRUMB_OP_DISPATCHRAYS => "ray dispatch",
+        D3D12_AUTO_BREADCRUMB_OP_EXECUTEINDIRECT => "indirect",
+        D3D12_AUTO_BREADCRUMB_OP_DRAWINSTANCED => "draw",
+        D3D12_AUTO_BREADCRUMB_OP_DRAWINDEXEDINSTANCED => "indexed draw",
+        D3D12_AUTO_BREADCRUMB_OP_COPYBUFFERREGION => "buffer copy",
+        D3D12_AUTO_BREADCRUMB_OP_COPYTEXTUREREGION => "texture copy",
+        D3D12_AUTO_BREADCRUMB_OP_COPYRESOURCE => "resource copy",
+        D3D12_AUTO_BREADCRUMB_OP_COPYTILES => "tile copy",
+        D3D12_AUTO_BREADCRUMB_OP_SETMARKER => "marker",
+        _ => "other",
+    }
+}
+
 /// `ResourceBarrier` records the legacy op and `Barrier` (enhanced barriers,
 /// which carry the title's own barriers) the newer one; both delimit work in
 /// flight on the GPU.
@@ -40259,7 +40304,9 @@ fn in_flight(history: &[D3D12_AUTO_BREADCRUMB_OP], markers: &[(u32, String)], do
             continue;
         }
         shown += 1;
-        text.push_str(&format!("; command {i} (op {}): {}", op.0, marker.unwrap_or("no marker")));
+        text.push_str(&format!(
+            "; command {i} (op {}) {}: {}", op.0, breadcrumb_kind(op), marker.unwrap_or("no marker")
+        ));
     }
     if all > shown {
         const PROGRAMS: usize = 24;
@@ -40319,6 +40366,34 @@ mod in_flight_tests {
 
     fn report(history: &[D3D12_AUTO_BREADCRUMB_OP], done: usize) -> String {
         in_flight(history, &[], done)
+    }
+
+    #[test]
+    fn a_ray_build_stands_out_among_unmarked_commands_at_a_barrier() {
+        use super::D3D12_AUTO_BREADCRUMB_OP_BUILDRAYTRACINGACCELERATIONSTRUCTURE as BUILD;
+        let text = report(&[LEGACY, DISPATCH, BUILD, ENHANCED], 3);
+        assert!(text.contains("dispatch: no marker"), "{text}");
+        assert!(text.contains("ray build: no marker"), "{text}");
+        assert!(text.contains("enhanced barrier: no marker"), "{text}");
+        assert!(!text.contains("legacy barrier"), "{text}");
+        assert_eq!(super::breadcrumb_kind(D3D12_AUTO_BREADCRUMB_OP(-1)), "other");
+    }
+
+    #[test]
+    fn a_ray_build_marker_names_the_host_level_mode_and_count() {
+        use super::{
+            D3D12_AUTO_BREADCRUMB_OP_BUILDRAYTRACINGACCELERATIONSTRUCTURE as BUILD,
+            D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS as Inputs,
+            D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PERFORM_UPDATE as UPDATE,
+            D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL as BOTTOM,
+            D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL as TOP, ray_build_text,
+        };
+        let bottom = Inputs { Type: BOTTOM, NumDescs: 3, ..Default::default() };
+        let top = Inputs { Type: TOP, NumDescs: 12, Flags: UPDATE, ..Default::default() };
+        let markers = [(0, ray_build_text(&bottom)), (2, ray_build_text(&top))];
+        let text = in_flight(&[MARKER, BUILD, MARKER, BUILD], &markers, 3);
+        assert!(text.contains("ray build: BLAS [build] geometries=3 flags=0x0"), "{text}");
+        assert!(text.contains("ray build: TLAS [update] instances=12 flags=0x20"), "{text}");
     }
 
     /// A stop late in a long run of draws names the draws around it, and counts those far
@@ -40450,9 +40525,9 @@ mod in_flight_tests {
         ];
         let text = in_flight(&history, &markers, 4);
         assert_eq!(window(&text), "0..11", "{text}");
-        assert!(text.contains("; command 4 (op 45): no marker"), "{text}");
-        assert!(text.contains("command 1 (op 3): draw [vertex 1111111111111111, pixel aaaaaaaaaaaaaaaa]"), "{text}");
-        assert!(text.contains("command 6 (op 3): draw [vertex ed734c953c0eac78, pixel 5b224bc191a49362]"), "{text}");
+        assert!(text.contains("; command 4 (op 45) enhanced barrier: no marker"), "{text}");
+        assert!(text.contains("command 1 (op 3) draw: draw [vertex 1111111111111111, pixel aaaaaaaaaaaaaaaa]"), "{text}");
+        assert!(text.contains("command 6 (op 3) draw: draw [vertex ed734c953c0eac78, pixel 5b224bc191a49362]"), "{text}");
         assert_eq!(listed(&text), [1, 3, 4, 6, 8, 10], "{text}");
         assert!(!text.contains("deadbeefdeadbeef"), "leaked past the second barrier: {text}");
     }
@@ -40467,14 +40542,14 @@ mod in_flight_tests {
         let text = in_flight(&consecutive, &markers, 0);
         assert_eq!(window(&text), "0..4", "{text}");
         assert_eq!(listed(&text), [0, 3], "{text}");
-        assert!(text.contains("command 3 (op 6): dispatch [compute d36148c34da53e8c]"), "{text}");
+        assert!(text.contains("command 3 (op 6) dispatch: dispatch [compute d36148c34da53e8c]"), "{text}");
 
         let trailing = [MARKER, DRAW, ENHANCED];
         let trailing_markers = vec![(0, "draw [vertex 1111111111111111, pixel 3ded230430ee2590]".to_owned())];
         let text = in_flight(&trailing, &trailing_markers, 2);
         assert_eq!(window(&text), "0..3", "{text}");
         assert_eq!(listed(&text), [1, 2], "{text}");
-        assert!(text.contains("command 1 (op 3): draw [vertex 1111111111111111, pixel 3ded230430ee2590]"), "{text}");
+        assert!(text.contains("command 1 (op 3) draw: draw [vertex 1111111111111111, pixel 3ded230430ee2590]"), "{text}");
     }
 
     /// Whichever barrier of a trailing run DRED names, the draw before it stays named.
@@ -40487,7 +40562,7 @@ mod in_flight_tests {
             assert_eq!(window(&text), "0..4", "done={done}: {text}");
             assert!(listed(&text).contains(&1), "done={done}: {text}");
             assert!(
-                text.contains("command 1 (op 3): draw [vertex 1111111111111111, pixel 3ded230430ee2590]"),
+                text.contains("command 1 (op 3) draw: draw [vertex 1111111111111111, pixel 3ded230430ee2590]"),
                 "done={done}: {text}"
             );
         }
@@ -40509,7 +40584,7 @@ mod in_flight_tests {
         let text = in_flight(&history, &markers, 15);
         assert_eq!(window(&text), "0..18", "{text}");
         assert_eq!(listed(&text), [1, 15, 17], "{text}");
-        assert!(text.contains("command 15 (op 45): no marker"), "{text}");
+        assert!(text.contains("command 15 (op 45) enhanced barrier: no marker"), "{text}");
 
         // Stopping on a draw right after the run must not walk back across it.
         let text = in_flight(&history, &markers, 17);
